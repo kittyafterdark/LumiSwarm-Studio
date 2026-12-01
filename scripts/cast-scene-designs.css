@@ -90,3 +90,7 @@
  .ss-cast-design[data-cast-preset="afterglow-letterbox"] .afterglow-caption-letterbox{margin-left:20%;}
  .ss-cast-design[data-cast-preset="afterglow-letterbox"][data-cast-side="right"] .afterglow-caption-letterbox{margin-left:4%;margin-right:20%;}
 }
+
+/* Matte bars must not occupy the atmosphere compositor's ::before layer. */
+.ss-cast-design .atelier-curated .afterglow-letterbox::before,.ss-cast-design .atelier-curated .afterglow-letterbox::after{content:none;}
+.ss-cast-design .atelier-curated .afterglow-letterbox .letterbox-mattes{position:absolute;inset:0;z-index:4;pointer-events:none;box-shadow:inset 0 38px #090a0f,inset 0 -38px #090a0f;}

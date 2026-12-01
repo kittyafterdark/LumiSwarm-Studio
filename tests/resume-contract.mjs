@@ -36,15 +36,14 @@ const ctx={sendToBackend:message=>sent.push(message),messages:{renderWidget({wid
 const inline=new TaggedImageController(ctx,defaultStudioBehavior(),()=>{},()=>false,()=>{})
 const job={id:'saved-job',chatId:'chat',messageId:'message',slot:'one',status:'ready',inserted:true,imageUrl:'/api/v1/images/saved',alt:'Scene',prompt:'portrait'}
 inline.onMessage({type:'tagged_image_jobs_result',data:[job]})
-assert.equal(widgets.size,1)
-assert.match([...widgets.values()][0],/alt="Scene"/)
+assert.equal(widgets.size,0,'Committed inline artwork waits for native rendering')
 inline.onMessage({type:'tagged_image_jobs_result',data:[job]})
-assert.equal(widgets.size,1,'Repeat recovery does not duplicate images')
+assert.equal(widgets.size,0,'Repeat snapshots never mount a recovered bitmap')
 assert.equal(sent.length,0,'Recovery neither regenerates nor edits messages')
 const figure=document.createElement('figure');figure.dataset.swarmStudioImage='true';figure.dataset.swarmStudioJobId=job.id;document.body.append(figure)
 await new Promise(resolve=>originalTimeout(resolve,0))
-assert.equal(widgets.size,0,'Native persisted image replaces fallback')
-figure.remove();inline.onMessage({type:'tagged_image_jobs_result',data:[job]});inline.destroy()
+assert.equal(widgets.size,0,'Native persisted image remains the only rendering surface')
+figure.remove();inline.onMessage({type:'tagged_image_jobs_result',data:[job]});assert.equal(widgets.size,0,'Virtualized native artwork never mounts a recovery iframe');inline.destroy()
 assert.equal(widgets.size,0,'Unload cleans widgets and observer')
 // Discovery requests are isolated to the parser; stale and disposed replies are ignored.
 const discoveryCalls=[];let resolveOld

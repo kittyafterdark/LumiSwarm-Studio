@@ -23,7 +23,7 @@ function openStudioInpaint(
   sourcePrompt: string,
   submit: (edit: StudioInpaintEdit) => boolean,
   stop: () => void,
-  replace?: (imageId: string) => Promise<void>,
+  replace?: (imageId: string, submitted?:{width:number;height:number;mask:Uint8Array}) => Promise<void>,
   acceptLabel?: string,
   initialSelection?: {width:number;height:number;mask:Uint8Array},
 ): StudioInpaintSession {
@@ -183,6 +183,7 @@ function openStudioInpaint(
   let rendering = false
   let replacing = false
   let variantId = ""
+  let submittedSelection:{width:number;height:number;mask:Uint8Array}|undefined
   let masked = false
   let maskVisible = true
   let tool: "brush" | "erase" | "lasso" | "pan" = "brush"
@@ -447,6 +448,7 @@ function openStudioInpaint(
         width: mask.width, height: mask.height, feather: Number(feather.input.value),
         settings: settings.value === "source" ? "source" : "studio",
       })) {
+        if(initialSelection){const rgba=output.getImageData(0,0,mask.width,mask.height).data;submittedSelection={width:mask.width,height:mask.height,mask:Uint8Array.from({length:mask.width*mask.height},(_,i)=>rgba[i*4])}}
         compare.hidden = true
         variantId = ""
         useInChat.hidden = true
@@ -466,7 +468,7 @@ function openStudioInpaint(
     refresh()
     status.textContent = acceptLabel ? "Loading variant in Edit…" : "Replacing the chat image…"
     try {
-      await replace(variantId)
+      await replace(variantId,submittedSelection)
       if (dialog.open) dialog.close()
     } catch (error) {
       if (!dialog.open) return

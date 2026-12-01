@@ -387,7 +387,7 @@ class StoryTheaterController {
       for(const name of ['auxclick','submit','change','input'] as const)projection.addEventListener(name,e=>{e.preventDefault();e.stopPropagation()})
       projection.addEventListener('pointerdown',()=>{if(this.playing)this.pause()},{passive:true});projection.addEventListener('wheel',()=>{if(this.playing)this.pause()},{passive:true})
     }
-    if(f.kind==='cast'){const card=sr.querySelector<HTMLElement>('[data-swarm-cast]');if(card)theaterMoodPaint(card,this.mood(f,art),true);const preset=card?.dataset.castPreset||'';outer.dataset.composition=CAST_PRESENTATION_INDEX.get(preset)?.composition||'other';projection.dataset.density=outer.dataset.composition==='scene'?'scene':'graphic';projection.dataset.dock=String(art.dockCards!==false)}return outer
+    if(f.kind==='cast'){const card=sr.querySelector<HTMLElement>('[data-swarm-cast]');if(card){theaterMoodPaint(card,this.mood(f,art),true);if(f.locationVariant&&f.scene&&CAST_PRESENTATION_INDEX.get(card.dataset.castPreset||'')?.composition==='scene')card.style.setProperty('--cast-world',`url(${JSON.stringify(f.scene)})`)}const preset=card?.dataset.castPreset||'';outer.dataset.composition=CAST_PRESENTATION_INDEX.get(preset)?.composition||'other';projection.dataset.density=outer.dataset.composition==='scene'?'scene':'graphic';projection.dataset.dock=String(art.dockCards!==false)}return outer
   }
   private artPreview(p:TheaterArtPreset,kind:TheaterKind,custom?:TheaterArtSettings):HTMLElement{
     const holder=document.createElement('div');holder.className='art-thumb';const mini=document.createElement('div');mini.className='art-mini';const shell=document.createElement('div');shell.className='shell';const art=custom||theaterCleanArt({preset:p.id,cast:p.id==='original'?'original':'recommended'});theaterArtPaint(shell,art);shell.dataset.frame='editorial';shell.dataset.island='bare';const f=this.frames.find(x=>x.kind===kind&& (kind!=='cast'||x.content.querySelector('[data-swarm-cast]')))||this.frames.find(x=>x.kind===kind);const scene=document.createElement('div');scene.className='scenery';const sceneUrl=f?.scene||this.frames.find(x=>x.scene)?.scene;const pattern=document.createElement('div');pattern.className='stagecraft-pattern';const light=document.createElement('div');light.className='stagecraft-light';shell.append(scene,pattern,light);theaterStageScenery(shell,f?{...f,scene:sceneUrl||''}:undefined,art);theaterMoodPaint(shell,this.mood(f,art));const stage=document.createElement('div');stage.className='stage';const frame=document.createElement('div');frame.className='frame';frame.dataset.kind=kind;const label=document.createElement('div');label.className='page-label';label.textContent=theaterArtLabel(p,kind);frame.append(label);
@@ -453,7 +453,16 @@ class StoryTheaterController {
   private sceneryBoundary(){const f=this.frames[this.index];if(!f)return '';let i=this.index;while(i>0&&!this.frames[i].sceneBoundary)i--;return this.frames[i].key+'|'+(f.sceneKey||f.scene)}
   private sceneryOverride(){return this.scenerySource==='svg'||this.scenerySource==='none'||this.scenerySource==='library'&&!!this.scenerySelection}
   private reconcileScenery(){if(this.sceneryOverride()&&!this.sceneryPinned&&this.sceneryAnchor!==this.sceneryBoundary()){this.scenerySource='story';this.scenerySelection=null;this.sceneryAnchor='';this.sceneryPinned=false}}
-  private sceneryFrame(f:TheaterFrame|undefined):TheaterFrame|undefined{if(!f||!this.sceneryOverride())return f;return {...f,scene:this.scenerySource==='library'&&this.scenerySelection?theaterLibraryImage(this.scenerySelection.id):'',manualSceneName:this.scenerySource==='library'?this.scenerySelection?.name:undefined}}
+  private sceneryFrame(f:TheaterFrame|undefined):TheaterFrame|undefined{
+    if(!f)return f
+    if(this.sceneryOverride())return {...f,scene:this.scenerySource==='library'&&this.scenerySelection?theaterLibraryImage(this.scenerySelection.id):'',manualSceneName:this.scenerySource==='library'?this.scenerySelection?.name:undefined,nativeLighting:false}
+    if(f.sceneKey==='none')return f
+    const id=f.scene.match(/\/api\/v1\/images\/([\w-]+)(?:$|[?#])/)?.[1]||''
+    const fromKey=this.resolveStoryScene(this.chatId,f.sceneKey||id),known=fromKey&&(!id||fromKey.id===id||Object.values(fromKey.variants||{}).includes(id))?fromKey:this.resolveStoryScene(this.chatId,id);if(!known?.variants||!known.key)return f
+    const art=this.sceneryArt(this.activeArt()),mood=this.mood(f,art),weather=art.fxMode==='manual'?'':f.fx?.weather?.effect||''
+    const resolved=castLocationImage({key:known.key,id:known.id,name:known.name||known.key,aliases:[],variants:known.variants},mood?.key,weather)
+    return resolved?{...f,scene:theaterLibraryImage(resolved.id),nativeLighting:resolved.nativeLighting,locationVariant:true}:f
+  }
   private sceneryArt(art:TheaterArtSettings):TheaterArtSettings{
     if(this.scenerySource==='none')return {...art,scenery:'none'};
     if(this.scenerySource==='svg'){const pattern=theaterStageDefaults(art).scenery;return {...art,scenery:pattern==='none'?'celestial':pattern,sceneryPlacement:'replacement'}}

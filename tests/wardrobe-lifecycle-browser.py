@@ -11,6 +11,11 @@ with sync_playwright() as pw:
  browser=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
  for width in [w for w in (1440,390,320) if not os.environ.get('WARDROBE_LIFECYCLE_WIDTH') or w==int(os.environ['WARDROBE_LIFECYCLE_WIDTH'])]:
   page=browser.new_page(viewport={'width':width,'height':860 if width>320 else 690});page.set_default_timeout(7000);errors=[];page.on('pageerror',lambda err:errors.append(str(err)))
+  def roster_click(selector):
+   toggle=page.locator('[data-cast-action="roster-open"]')
+   if toggle.is_visible():
+    toggle.click();page.locator('dialog[data-cast-modal="roster"]').locator(selector).click()
+   else:page.locator('.workspace>.roster').locator(selector).click()
   page.route('**/api/v1/images/**',lambda route:route.fulfill(content_type='image/png',body=ART))
   page.set_content('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><base href="http://cast.local/"></head><body style="margin:0;background:#15131a;color:#f0eaf2;font:14px system-ui"><div class="ss-shell" style="--ss-canvas-bg:#14131a;--ss-panel-bg:#1c1923;--ss-panel-hi:#292532;--ss-text:#efe9f3;--ss-muted:#b4a9c2;--ss-accent:#c9aef5;--ss-accent-soft:#3d304c;--ss-accent-line:#8177b3;--ss-outline:#555064;--ss-border-subtle:#383441;--ss-field-bg:#282432;--ss-primary-bg:#c9aef5;--ss-primary-ink:#1c1624"><div class="ss-cast-workspace" id="cast" style="width:100%;height:calc(100dvh - 12px);overflow:auto"></div></div></body></html>''')
   page.add_script_tag(content=JS)
@@ -37,7 +42,7 @@ with sync_playwright() as pw:
   }''')
   page.locator('.cast-card[data-id="broad"]').wait_for()
   page.evaluate('''()=>{mock.library=t.castRegistryAttach(mock.library,"k","third","linked-k","link");mock.library.members.find(m=>m.id==="linked-k").preferredWardrobe="recovery";mock.library=t.cleanCastLibrary(mock.library);for(const cb of mock.callbacks)cb({type:"cast_library_changed",registryChanged:true,library:mock.library})}''')
-  page.locator('.cast-card[data-id="broad"]').click();page.locator('[data-cast-action="member"][data-id="k"]').click();page.locator('[data-wardrobe="recovery"]').click()
+  page.locator('.cast-card[data-id="broad"]').click();roster_click('[data-cast-action="member"][data-id="k"]');page.locator('[data-wardrobe="recovery"]').click()
   page.locator('[data-cast-action="registry-prefer-wardrobe"]').click();page.wait_for_function('member("k").preferredWardrobe==="recovery"')
   manage=page.locator('[data-cast-action="wardrobe-manage"][data-outfit-key="recovery"]')
   manage.click();d=page.locator('#ss-cast-dialog');expect(d).to_be_visible();expect(d.get_by_text('Affects 2 linked casts: Epilogue, Recovery AU.')).to_be_visible();expect(d.get_by_role('button',name='Remove globally',exact=True)).to_be_disabled();expect(d.get_by_label('Replacement starting outfit')).to_have_value('default')

@@ -30,6 +30,7 @@ assert.match(bridge, /const parameters = \{ \.\.\.connection\.default_parameters
 console.log('Actual Lumiverse Swarm provider metadata passthrough, HTTP/WS builder and bridge contract: PASS (mock request; no live generation)');
 
 assert.equal(probe.buildBody('session-fixture',{prompt:'fixture',parameters:{rawRequestOverride:'{"donotsave":true}'}}).donotsave,true);
+for(const graph of [{comfyworkflowraw:'{"1":{"class_type":"SaveImage"}}'},{comfyuicustomworkflow:'saved-fixture'}]){const body=probe.buildBody('session-fixture',{prompt:'fixture',parameters:{rawRequestOverride:JSON.stringify({...graph,donotsave:true})}});assert.equal(body.donotsave,true);for(const [k,v] of Object.entries(graph))assert.equal(body[k],v);}
 const fetchStart=provider.indexOf('  private async fetchImage(');assert.ok(fetchStart>0);
 const fetchEnd=provider.indexOf('\n  }',fetchStart)+5;assert.ok(fetchEnd>fetchStart);
 const FetchProbe=new Function(transpile('class FetchProbe { '+provider.slice(fetchStart,fetchEnd).replace('private async fetchImage','async fetchImage')+' }')+';return FetchProbe;')();

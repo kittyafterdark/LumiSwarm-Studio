@@ -1,7 +1,7 @@
 // Image Studio | AI upscale workbench. One reusable dialog, not another inspector overlay.
 interface StudioUpscaleSelection {
   mode: "model" | "saved" | "custom"
-  factor: 2 | 3 | 4
+  factor: 1 | 2 | 3 | 4
   model: string
   workflow: string
   imageParam: string
@@ -49,7 +49,7 @@ function openStudioUpscale(
           <div data-upscale="model-panel" class="ss-upscale-fields">
             <label class="ss-field"><span>Upscaler model</span><select class="ss-select" data-upscale="model"><option value="">Discovering installed models…</option></select></label>
             <p class="ss-upscale-tip" data-upscale="model-hint">Uses the installed model’s real detail reconstruction. A 4× model can produce a crisp 2× final image.</p>
-            <label class="ss-field"><span>Output size</span><select class="ss-select" data-upscale="factor"><option value="2">2× · Recommended</option><option value="3">3×</option><option value="4">4×</option></select></label>
+            <label class="ss-field"><span>Output size</span><select class="ss-select" data-upscale="factor"><option value="1">1× · Same-size enhancement</option><option value="2" selected>2× · Recommended</option><option value="3">3×</option><option value="4">4×</option></select></label>
           </div>
           <div data-upscale="saved-panel" class="ss-upscale-fields" hidden>
             <label class="ss-field"><span>SwarmUI workflow</span><select class="ss-select" data-upscale="workflow"><option value="">Choose saved workflow…</option></select></label>
@@ -143,7 +143,7 @@ function openStudioUpscale(
   dialog.addEventListener("close", () => { dialog.remove(); onClose() })
   run.addEventListener("click", () => {
     if (busy || loading || run.disabled) return
-    const selection: StudioUpscaleSelection = { mode: mode(), factor: Number(factor.value) as 2 | 3 | 4,
+    const selection: StudioUpscaleSelection = { mode: mode(), factor: Number(factor.value) as 1 | 2 | 3 | 4,
       model: model.value, workflow: workflow.value, imageParam: imageParam.value, graph: graph.value }
     if (selection.mode === "custom") {
       try {
@@ -171,13 +171,13 @@ function openStudioUpscale(
       preferredImageParam = typeof prefs.imageParam === "string" ? prefs.imageParam : ""
       model.value = installed.includes(prefs.model) ? prefs.model : installed.includes(data?.recommended) ? data.recommended : installed[0] || ""
       workflow.value = saved.includes(prefs.workflow) ? prefs.workflow : ""
-      factor.value = String([2, 3, 4].includes(Number(prefs.factor)) ? Number(prefs.factor) : 2)
+      factor.value = String([1, 2, 3, 4].includes(Number(prefs.factor)) ? Number(prefs.factor) : 2)
       graph.value = typeof prefs.graph === "string" ? prefs.graph : ""
       const preferred = modes.find(input => input.value === prefs.mode)
       if (preferred) preferred.checked = true
       if (workflow.value) onWorkflow(workflow.value)
       get<HTMLElement>("model-hint").textContent = choices.length
-        ? `Detected ${choices.length} AI model${choices.length === 1 ? "" : "s"} on SwarmUI. The selected model runs before exact-size output scaling.`
+        ? `Detected ${choices.length} AI model${choices.length === 1 ? "" : "s"} on SwarmUI. The selected model runs before exact-size Lanczos resampling. 1× keeps the original dimensions. The model’s intermediate image may still be large.`
         : data?.modelError ? `Discovery failed: ${String(data.modelError).slice(0, 300)}` : "No AI models exposed by SwarmUI. Install one in upscale_models and refresh your backend."
       update()
     },

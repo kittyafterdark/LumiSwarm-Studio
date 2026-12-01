@@ -12,6 +12,8 @@ interface StudioExpressionRow {
   image: StudioExpressionImage | null
   drafts: Set<string>
   state?: "queued" | "working" | "failed"
+  optimizationNote?: string
+  recipeNote?: string
 }
 
 // Import external packs without trusting archive paths or requiring a third-party
@@ -139,6 +141,9 @@ function openCharacterExpressions(
     stacks?: StackPreset[]
     deleteDrafts: boolean
     pickImage: (kind: "reference" | "saved", initialId: string, choose: (image: StudioExpressionImage) => void) => void
+    optimize?: (image:StudioExpressionImage,force:boolean,signal:AbortSignal)=>Promise<StudioExpressionImage&{optimized:boolean;reason?:string;originalBytes?:number;encodedBytes?:number}>
+    saveLocalPNG: (png:string,sourceId:string,label:string,progress:(message:string)=>void,signal:AbortSignal) => Promise<StudioExpressionImage>
+    finalize?: {connectionId:string;services:FinalizeProcessingServices;workingSource:(id:string)=>Promise<{image:StudioExpressionImage;record:GenerationDetails|null}>;refresh:()=>void}
     request: (type: string, fields: Record<string, unknown>, progress?: StudioExpressionProgress, signal?: AbortSignal) => Promise<any>
     refresh: () => void
   },
@@ -254,7 +259,7 @@ function openCharacterExpressions(
   syncMethods(true)
   const storedMethod=options.cast?.member.settings?.workshop?.method
   if(storedMethod!==undefined&&[...method.options].some(option=>option.value===storedMethod))method.value=storedMethod
-  const enhanceFactor = select([["2", "2×"], ["3", "3×"], ["4", "4×"]])
+  const enhanceFactor = select([["2", "2×"], ["1", "1× · Same size"], ["3", "3×"], ["4", "4×"]])
   const enhanceFactorField = fields("Output scale", enhanceFactor)
   const sendPrefix = element("input", "ss-input")
   sendPrefix.type = "text"
@@ -315,11 +320,30 @@ function openCharacterExpressions(
       enhanceLoadFailed = true
     } finally {
       loadingEnhance = false
-      if (!disposed && stage === 1) {
+      if (!disposed && stage === 1 && !finishingRecipeName && !busy) {
         render()
         if (!upscaleChecked && !enhanceLoadFailed) void checkUpscaleModel()
       }
     }
+  }
+  let finishingRecipeName = ""
+  let finishingRecipes: FinalizeRecipe[] = []
+  let finishingRecipesLoaded = false
+  let finishingRecipesLoading = false
+  let finishingRecipesError = ""
+  let finishingCommitConflict = false
+  const selectedFinishingRecipe = () => finishingRecipes.find(recipe=>recipe.name===finishingRecipeName)
+  const loadFinishingRecipes = async (force=false) => {
+    if(!options.finalize||finishingRecipesLoading||(!force&&finishingRecipesLoaded))return
+    finishingRecipesLoading=true;finishingRecipesError=""
+    if(!disposed&&stage===1&&!busy)render()
+    try {
+      const result=await options.finalize.services.recipes()
+      if(!Array.isArray(result))throw new Error("Could not read saved Finalize recipes.")
+      finishingRecipes=result.map(finalizeRecipe)
+      finishingRecipesLoaded=true
+    } catch(error) { finishingRecipesLoaded=false;finishingRecipesError=error instanceof Error?error.message:String(error) }
+    finally { finishingRecipesLoading=false;if(!disposed&&stage===1&&!busy)render() }
   }
   const backgroundMode = select([["builtin", "Built-in · BiRefNet"], ["custom", "Custom graph"], ["saved", "Saved SwarmUI workflow"]])
   const backgroundWorkflow = select([["", "Choose a saved workflow"], ...options.workflows.map(item => [item.name, item.name] as [string, string])])
@@ -448,10 +472,12 @@ function openCharacterExpressions(
     member.referenceImageId = reference?.id || ""
     member.images = Object.fromEntries(rows.filter(row => row.image).map(row => [castExpressionKey(row.label).toLowerCase(), row.image!]))
     const captured=structuredClone(member)
-    saveTask = saveTask.then(() => options.cast!.save(captured)).catch(error => {
+    const operation = saveTask.then(() => options.cast!.save(captured))
+    saveTask = operation.catch(error => {
       saved = ""
       saveStatus.textContent = error instanceof Error ? error.message : "Could not save Cast images. Close to retry."
     })
+    return operation
   }
   const setSnapshot = (settings: StudioExpressionSet) => JSON.stringify({ settings, ...(options.cast && { images: options.cast.member.images, referenceImageId: reference?.id || "" }) })
   const saveSet = () => {
@@ -570,7 +596,7 @@ function openCharacterExpressions(
       }
     })
   }
-  const bankId = () => `bank-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const bankId = () => `bank-${createRequestId()}`
   const upsertBank = (label: string, direction: string): StudioExpressionBankEntry | null => {
     if (!bankAvailable) return null
     if (EXPRESSION_SPREAD.some(([name]) => name === label.toLowerCase())) return null
@@ -1045,11 +1071,16 @@ function openCharacterExpressions(
   let activeRun: { source: StudioExpressionAction; controller: AbortController } | null = null
   let disposed = false
   const names = ["Generate", "Enhance", "Remove background", options.cast ? "Save to cast member" : "Send to Lumiverse"]
-  const setImage = (row: typeof rows[number], image: StudioExpressionImage) => {
-    if (row.image && created.has(row.image.id)) row.drafts.add(row.image.id)
+  const setImage = (row: typeof rows[number], image: StudioExpressionImage,retainSource=false) => {
+    if (row.image) {
+      if(retainSource)row.drafts.delete(row.image.id)
+      else if(created.has(row.image.id))row.drafts.add(row.image.id)
+    }
     created.add(image.id)
     row.image = image
-    saveCastImages()
+    row.optimizationNote=undefined
+    row.recipeNote=undefined
+    return saveCastImages()
   }
   const run = async (work: (signal: AbortSignal) => Promise<void>, source?: StudioExpressionAction) => {
     if (busy || disposed || closing) return
@@ -1174,14 +1205,107 @@ function openCharacterExpressions(
       ctx.drawImage(bitmap,0,0);const pixels=ctx.getImageData(0,0,w,h)
       if(!editDespill(pixels.data,w,h,new Uint8Array(w*h),channel,.7))return image
       ctx.putImageData(pixels,0,0);signal.throwIfAborted()
-      const png=canvas.toDataURL("image/png");if(png.length>7_500_000)throw new Error("Despill output exceeds the upload limit; open the cutout in Edit to finish manually.")
+      status.textContent="Encoding despill PNG…"
+      const png=await encodeLocalPNG(canvas).finally(()=>{canvas.width=canvas.height=1});signal.throwIfAborted()
       // An upload already dispatched may complete even after Stop. Preserve the
       // returned derivative instead of losing the saved result.
-      return await options.request("save_local_edit",{png,sourceId:image.id,label:`${options.folder.name} ${label} despill`})
+      return await options.saveLocalPNG(png,image.id,`${options.folder.name} ${label} despill`,message=>{status.textContent=message},signal)
     }finally{bitmap.close()}
   }
+  const processRecipe = (targets:StudioExpressionRow[],source:StudioExpressionAction) => {
+    const integration=options.finalize,recipe=selectedFinishingRecipe()
+    if(!integration||!recipe||finishingRecipesLoading||!finishingRecipesLoaded||finishingCommitConflict||!targets.length||busy||closing)return
+    // Freeze the recipe and the selected source list for this run. Saved recipes
+    // may be edited in another Studio after this point without changing our chain.
+    const snapshot=finalizeRecipe(recipe), jobs=targets.filter(row=>row.image).map(row=>({row,source:{...row.image!}}))
+    if(!jobs.length)return
+    saveSet()
+    const previouslyFailed=new Set(jobs.filter(({row})=>row.state==="failed").map(({row})=>row))
+    for(const {row} of jobs){row.state="queued";row.recipeNote=undefined}
+    void run(async signal=>{
+      const services=integration.services
+      let completed=0,failures=0,warnings=0,lastError="",refresh=false
+      const settled=()=>{for(const {row} of jobs)if(row.state==="queued"||row.state==="working")row.state=previouslyFailed.has(row)?"failed":undefined}
+      try {
+        await saveTask;signal.throwIfAborted()
+        if(options.cast&&settingsAvailable&&!saved)throw new Error("Cast settings could not be saved. Reopen the wardrobe before processing.")
+        const stages=finalizeRecipeStagesForWorkspace(snapshot)
+        const providerStages=stages.some(stage=>stage.kind!=="despill")
+        if(providerStages&&!integration.connectionId)throw new Error("Choose a renderer connection before running this recipe.")
+        status.textContent="Checking Finalize recipe…"
+        const caps=providerStages?await services.capabilities(integration.connectionId):null
+        signal.throwIfAborted()
+        // Validate provider requirements before creating derivatives. Actual
+        // per-source model/prompt and architecture are checked below/by host.
+        for(const stage of stages){const issue=finalizeStageAvailability(stage,null,caps);if(issue&&issue!=="Local pixel operation")throw new Error(`${FINALIZE_LABELS[stage.kind]}: ${issue}`)}
+        for(const [index,{row,source:original}] of jobs.entries()){
+          if(disposed||signal.aborted||finishingCommitConflict)break
+          row.state="working";render()
+          const prefix=`${row.label} · ${index+1}/${jobs.length}`
+          const update=(message:string,preview?:string)=>{
+            if(disposed||signal.aborted)return
+            status.textContent=`${prefix} · ${message}`
+            const tile=progressTiles.get(row);if(!tile)return
+            tile.caption.textContent=message
+            if(preview){tile.image.src=preview;tile.image.hidden=false}
+          }
+          const protectedIds=[original.id]
+          const protect=()=>{try{services.protect(protectedIds)}catch{}}
+          protect();const leaseTimer=window.setInterval(protect,120_000)
+          try{
+            update("Reading source recipe…")
+            const source=await integration.workingSource(original.id);signal.throwIfAborted()
+            const config=finalizeConfig(source.record)
+            // Never use an unrelated Generate prompt for a portrait with no
+            // recorded context. Non-diffusion stages do not require one.
+            for(const stage of stages){const issue=finalizeStageAvailability(stage,config,caps);if(issue&&issue!=="Local pixel operation")throw new Error(`${FINALIZE_LABELS[stage.kind]}: ${issue}${!config.model||!config.prompt.trim()?" · source has no recorded render context":""}`)}
+            let working:CurrentImage={...source.image,src:source.image.url,label:row.label,details:source.record}
+            protectedIds.push(source.image.id);protect()
+            for(const [stageIndex,stage] of stages.entries()){
+              signal.throwIfAborted()
+              const label=`${stageIndex+1}/${stages.length} · ${FINALIZE_LABELS[stage.kind]}`
+              update(label)
+              const tile=progressTiles.get(row);if(tile){tile.bar.removeAttribute("value");tile.image.src=working.url||working.src;tile.image.hidden=false}
+              const progress=(message:string,preview?:string)=>{
+                update(`${label} · ${message}`,preview)
+                const tile=progressTiles.get(row),match=/^(\d+)\/(\d+)$/.exec(message)
+                if(!signal.aborted&&tile&&match&&Number(match[2])>0){tile.bar.max=Number(match[2]);tile.bar.value=Math.min(Number(match[1]),tile.bar.max)}
+              }
+              refresh=true
+              const output=stage.kind==="despill"?await services.despill(working,stage,signal,progress):await services.run(working,stage,config,integration.connectionId,signal,progress)
+              if(!output.id||!(output.url||output.src))throw new Error("Processing did not return a saved derivative.")
+              working=output;protectedIds.push(output.id);protect();signal.throwIfAborted()
+            }
+            let deliveryWarning=""
+            if(services.optimize){
+              update("Optimizing final delivery…")
+              try{
+                const result=await services.optimize(working,snapshot.optimizeWebp===true,signal);signal.throwIfAborted()
+                if(result.optimized){working=result.image;if(working.id){protectedIds.push(working.id);protect()}}
+                else if(snapshot.optimizeWebp&&result.reason==="unavailable")deliveryWarning="WebP unavailable; finished original retained."
+              }catch(error){if(signal.aborted)throw error;deliveryWarning=`WebP not produced; finished original retained. ${error instanceof Error?error.message:String(error)}`}
+            }
+            signal.throwIfAborted();if(disposed)break
+            if(!working.id||row.image?.id!==original.id)throw new Error("Expression changed during processing. Finished artwork remains in Library.")
+            // Only terminal outputs become the expression, and acknowledge the
+            // existing revision-checked save before counting a Cast replacement.
+            const result={id:working.id,url:working.url||working.src}
+            try{await setImage(row,result,true)}catch(error){finishingCommitConflict=true;throw new Error(`Finished copy saved in Library; Cast replacement not confirmed. Reopen before retrying. ${error instanceof Error?error.message:String(error)}`)}
+            if(options.cast){saved=setSnapshot(getSettings());saveStatus.textContent="Set saved to your account"}
+            row.state=undefined;row.recipeNote=`${snapshot.name} · finished${deliveryWarning?" · "+deliveryWarning:" · original retained"}`
+            completed++;if(deliveryWarning)warnings++
+          }catch(error){
+            if(signal.aborted||disposed){row.recipeNote="Stopped · saved derivatives retained in Library.";break}
+            row.state="failed";failures++;lastError=error instanceof Error?error.message:String(error);row.recipeNote=lastError
+          }finally{window.clearInterval(leaseTimer);try{services.protect([],true)}catch{}}
+        }
+        status.textContent=`${signal.aborted?"Stopped · ":""}${completed}/${jobs.length} finished${failures?` · ${failures} failed · ${lastError}`:""}${warnings?` · ${warnings} delivery warnings`:""} · originals retained`
+      }finally{settled();if(refresh)try{integration.refresh()}catch{}}
+    },source)
+  }
   const process = (targets: StudioExpressionRow[], source: StudioExpressionAction) => {
-    if (!targets.length || busy || closing) return
+    if(stage===1&&finishingRecipeName){processRecipe(targets,source);return}
+    if (!targets.length || busy || closing || finishingCommitConflict) return
     saveSet()
     const previouslyFailed = new Set(targets.filter(row => row.state === "failed"))
     for (const row of targets) row.state = "queued"
@@ -1252,9 +1376,58 @@ function openCharacterExpressions(
         : failures ? `${failures} failed. ${lastError}` : `${targets.length} expression${targets.length === 1 ? "" : "s"} saved.`
     }, source)
   }
+  const optimizeRows = async (targets:StudioExpressionRow[],force:boolean,signal:AbortSignal) => {
+    if(!options.optimize)return
+    await saveTask
+    const pending:{row:StudioExpressionRow;source:StudioExpressionImage;result:StudioExpressionImage&{originalBytes?:number;encodedBytes?:number}}[]=[]
+    let count=0,failures=0,skipped=0,before=0,after=0,conflicts=0
+    const skipLabels:Record<string,string>={"already-webp":"Already WebP","not-smaller":"Original is smaller","unsupported-format":"Unsupported format","animated":"Animated image retained","disabled":"Optimization disabled","unavailable":"Optimization unavailable; original retained"}
+    for(const [index,row] of targets.entries()){
+      if(signal.aborted)break
+      const source=row.image;if(!source)continue
+      status.textContent=`Optimizing ${row.label} · ${index+1} of ${targets.length}`
+      row.optimizationNote=undefined
+      try{
+        const result=await options.optimize(source,force,signal)
+        if(result.optimized&&row.image?.id===source.id){pending.push({row,source,result});row.optimizationNote="Optimized copy ready; awaiting save."}
+        else {skipped++;row.optimizationNote=skipLabels[result.reason||""]||"Original retained"}
+      }catch(error){if(signal.aborted)break;failures++;row.optimizationNote=error instanceof Error?error.message:String(error)}
+    }
+    if(signal.aborted){for(const item of pending)item.row.optimizationNote="Optimized copy retained; not applied.";status.textContent="Stopped · original references retained; completed copies remain in Library.";return}
+    if(pending.length){
+      let applied:CastDeliveryReplacementResult[]=[]
+      try{
+        if(options.cast?.replaceOptimized){
+          status.textContent="Saving optimized expression references…"
+          applied=await options.cast.replaceOptimized(pending.map(({row,source,result})=>({label:castExpressionKey(row.label).toLowerCase(),sourceId:source.id,imageId:result.id})))
+        }else if(options.cast){
+          const member=structuredClone(options.cast.member)
+          for(const {row,result} of pending)member.images[castExpressionKey(row.label).toLowerCase()]={id:result.id,url:result.url}
+          await options.cast.save(member)
+          applied=pending.map(({row})=>({label:castExpressionKey(row.label).toLowerCase(),applied:true}))
+        }else applied=pending.map(({row})=>({label:castExpressionKey(row.label).toLowerCase(),applied:true}))
+      }catch(error){const reason=error instanceof Error?error.message:String(error);applied=pending.map(({row})=>({label:castExpressionKey(row.label).toLowerCase(),applied:false,reason}))}
+      for(const {row,source,result} of pending){
+        const outcome=applied.find(item=>item.label===castExpressionKey(row.label).toLowerCase())
+        if(!outcome?.applied){conflicts++;row.optimizationNote=outcome?.reason||"Replacement not confirmed; optimized copy retained.";continue}
+        row.drafts.delete(source.id);row.image={id:result.id,url:result.url};row.optimizationNote="Optimized · original retained";count++;before+=result.originalBytes||0;after+=result.encodedBytes||0
+      }
+      if(options.cast){
+        options.cast.member.images=Object.fromEntries(rows.filter(row=>row.image).map(row=>[castExpressionKey(row.label).toLowerCase(),row.image!]))
+        // Only update the saved snapshot if earlier settings were confirmed.
+        if(saved)saved=setSnapshot(getSettings())
+      }
+    }
+    const summary=`${count} optimized · ${Math.round(before/1024)} → ${Math.round(after/1024)} KiB · originals retained${skipped?` · ${skipped} skipped`:""}${failures?` · ${failures} failed`:""}${conflicts?` · ${conflicts} not applied`:""}`
+    if(force||failures||conflicts)status.textContent=summary
+    if(!force&&conflicts)throw new Error(summary+". Reopen the wardrobe before publishing; optimized copies are retained.")
+  }
   const publish = () => void run(async signal => {
+    if(finishingCommitConflict)throw new Error("Cast replacement was not confirmed. Reopen this wardrobe before publishing.")
     const ready = rows.filter(row => row.selected && row.image)
     const prefix = sendPrefix.value.trim()
+    await optimizeRows(options.cast?rows.filter(row=>row.image):ready,false,signal)
+    signal.throwIfAborted()
     if (options.cast) {
       if (prefix && !castKey(prefix)) throw new Error("Use a prefix with letters, numbers, underscores, or hyphens.")
       await saveTask
@@ -1320,7 +1493,7 @@ function openCharacterExpressions(
   const changeStage = (index: number) => {
     inlineEdit = null
     stage = index
-    if (stage === 1) void loadEnhanceOptions()
+    if (stage === 1) {if(!finishingRecipeName)void loadEnhanceOptions();void loadFinishingRecipes()}
     if (stage === 2 && backgroundMode.value === "builtin" && !modelChecked) void checkModel()
     for (const row of rows) row.state = undefined
     status.textContent = ""
@@ -1389,7 +1562,7 @@ function openCharacterExpressions(
   }
   const stageHeadings = [
     ["01 / Build your set", "Expression gallery", "Choose expressions, refine their directions, and render or attach a saved portrait."],
-    ["02 / Enhance", "Refine your portraits", "Enhance selected outputs with the active AI Upscale setup."],
+    ["02 / Enhance", "Refine your portraits", "Enhance with AI Upscale or run a saved Finalize recipe."],
     ["03 / Background removal", "Prepare clean cutouts", "Remove backgrounds from finished portraits, or skip this step."],
     ["04 / Publish expressions", "Ready for your character", "Review your expression names and send selected portraits to Lumiverse."],
   ] as const
@@ -1449,17 +1622,49 @@ function openCharacterExpressions(
       settings.classList.add("ss-expression-config-settings")
       config.append(settings)
     } else if (stage === 1) {
-      const copy = element("div", "ss-expression-config-copy")
-      copy.append(element("strong", "", "AI Upscale"), element("p", "ss-muted", loadingEnhance ? "Loading your enhancement setup…"
-        : enhanceLoadFailed ? "Could not read upscale settings."
-        : enhanceMode === "model" ? "Connected model enhancement" : enhanceMode ? "Resolution set by your saved workflow" : "Configure AI Upscale for this connection first."))
-      config.append(copy, upscaleSetup)
-      if (enhanceMode === "model") { enhanceFactor.disabled = disabled; config.append(enhanceFactorField) }
-      if (enhanceLoadFailed) config.append(action("Retry", () => {
-        enhanceMode = null
-        upscaleChecked = false
-        void loadEnhanceOptions()
-      }))
+      config.classList.add("ss-expression-enhance-config")
+      if(options.finalize){
+        const recipeControls=element("div","ss-expression-recipe-controls")
+        const recipePicker=element("div","ss-expression-recipe-picker")
+        const choices:[string,string][]=[["","Manual · AI Upscale"],...finishingRecipes.map(recipe=>[recipe.name,recipe.name] as [string,string])]
+        if(finishingRecipeName&&!finishingRecipes.some(recipe=>recipe.name===finishingRecipeName))choices.push([finishingRecipeName,`${finishingRecipeName} · unavailable`])
+        const picker=select(choices);picker.value=finishingRecipeName;picker.disabled=disabled
+        picker.dataset.expressionFocus="finishing-recipe"
+        picker.onchange=()=>{finishingRecipeName=picker.value;for(const row of rows)row.state=undefined;if(!finishingRecipeName)void loadEnhanceOptions();render()}
+        recipePicker.append(fields("Processing recipe",picker))
+        const reload=action("Refresh recipes",()=>void loadFinishingRecipes(true))
+        reload.classList.add("ss-expression-recipe-refresh")
+        reload.disabled=disabled||finishingRecipesLoading
+        reload.title=finishingRecipesLoading?"Loading recipes…":"Refresh recipes"
+        reload.setAttribute("aria-label","Refresh recipes")
+        reload.setAttribute("aria-busy",String(finishingRecipesLoading))
+        reload.dataset.expressionFocus="refresh-finishing-recipes"
+        reload.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M20 12a8 8 0 0 0-13.66-5.66L4 8M4 12a8 8 0 0 0 13.66 5.66L20 16"/></svg>'
+        recipePicker.append(reload);recipeControls.append(recipePicker)
+        if(finishingRecipesLoading)recipeControls.append(element("p","ss-muted ss-expression-recipe-note","Loading saved recipes…"))
+        else if(finishingRecipesError)recipeControls.append(element("p","ss-muted ss-expression-recipe-note",finishingRecipesError))
+        else if(finishingRecipesLoaded&&!finishingRecipes.length)recipeControls.append(element("p","ss-muted ss-expression-recipe-note","Save a recipe in Finalize to use it here."))
+        config.append(recipeControls)
+      }else config.classList.add("ss-expression-enhance-manual-only")
+      const processing=element("div","ss-expression-enhance-body")
+      if(finishingRecipeName){
+        const recipe=selectedFinishingRecipe(),copy=element("div","ss-expression-config-copy ss-expression-recipe-summary")
+        const enabled=recipe?.stages.filter(stage=>stage.enabled)||[]
+        copy.append(element("strong","",recipe?"Recipe stages":"Recipe unavailable"),element("p","ss-expression-recipe-chain",enabled.length?enabled.map(stage=>FINALIZE_LABELS[stage.kind]).join(" → ")+(recipe?.optimizeWebp?" → WebP":""):"Choose a saved recipe with enabled stages."),element("p","ss-muted","Uses each portrait's saved render context. Only completed chains replace expressions. Next goes straight to Publish; manual cutout remains available."))
+        if(finishingCommitConflict)copy.append(element("p","ss-muted","Cast replacement was not confirmed. Reopen this wardrobe before retrying."))
+        processing.append(copy)
+      }else{
+        processing.classList.add("ss-expression-enhance-manual")
+        processing.append(upscaleSetup)
+        if (loadingEnhance||enhanceLoadFailed||!enhanceMode) processing.append(element("p","ss-muted ss-expression-enhance-note",loadingEnhance?"Loading your enhancement setup…":enhanceLoadFailed?"Could not read upscale settings.":"Configure AI Upscale for this connection first."))
+        if (enhanceMode === "model") { enhanceFactor.disabled = disabled; processing.append(enhanceFactorField) }
+        if (enhanceLoadFailed) processing.append(action("Retry", () => {
+          enhanceMode = null
+          upscaleChecked = false
+          void loadEnhanceOptions()
+        }))
+      }
+      config.append(processing)
     } else if (stage === 2) {
       config.append(fields("Background-removal workflow", backgroundMode))
       if (backgroundMode.value === "builtin") config.append(modelSetup)
@@ -1672,12 +1877,14 @@ function openCharacterExpressions(
         body.append(bodyTitle)
         body.append(element("p", "ss-muted", stage === 0 ? row.direction : row.image ? `Output · ${row.image.id}` : "No output"))
       }
+      if(stage!==0&&row.recipeNote){const note=element("p","ss-muted ss-expression-recipe-note",row.recipeNote);note.title=row.recipeNote;note.dataset.expressionRecipeResult="true";body.append(note)}
       if (stage === 3) {
         const mapping = element("div", "ss-expression-card-mapping")
         const outputName = element("code", "", sendPrefix.value.trim() ? `${sendPrefix.value.trim()}-${row.label}` : row.label)
         outputName.dataset.expressionMapName = row.label
         mapping.append(element("span", "", "Maps as"), outputName)
         body.append(mapping)
+        if(row.optimizationNote){const note=element("p","ss-muted",row.optimizationNote);note.title=row.optimizationNote;note.dataset.expressionOptimization="true";body.append(note)}
       }
       const cardActions = element("div", "ss-expression-card-actions")
       if (stage === 0) {
@@ -1723,7 +1930,9 @@ function openCharacterExpressions(
           });alt.title="Create an independent alternate expression slot";alt.setAttribute("aria-label",`Add alternate for ${row.label}`);alt.disabled=disabled||rows.length>=EXPRESSION_SPREAD.length+EXPRESSION_CUSTOM_LIMIT;alt.classList.add("ss-expression-card-alt");cardActions.append(alt)
         }
         }
-      } else if (row.image) cardActions.append(action("Inspect image", () => openInspector(row)))
+      } else if (row.image) {cardActions.append(action("Inspect image", () => openInspector(row)))
+        if(stage===3&&options.optimize){const optimize=action("WebP",()=>void run(signal=>optimizeRows([row],true,signal),row));optimize.disabled=disabled||finishingCommitConflict;optimize.title=`Optimize ${row.label} without regeneration`;cardActions.append(optimize)}
+      }
       card.append(art, body, cardActions)
       return card
     })
@@ -1731,23 +1940,27 @@ function openCharacterExpressions(
     actions.replaceChildren()
     if (stage < 3) {
       const customBackground = stage === 2 && backgroundMode.value === "custom"
-      const canProcess = stage === 1 ? Boolean(enhanceMode) : stage !== 2 || (backgroundMode.value === "builtin" ? !installTask
-        : customBackground ? Boolean(backgroundGraph.value.trim()) : Boolean(backgroundWorkflow.value && imageInput.value))
-      const runSelected = runButton(`${names[stage]} selected`, "selected", () => process(selected, "selected"), disabled || !selected.length || !canProcess, true)
-      const runAll = runButton(`${names[stage]} all`, "all", () => process(selectable, "all"), disabled || !selectable.length || !canProcess)
+      const recipeMode=stage===1&&Boolean(finishingRecipeName)
+      const canRecipe=Boolean(finishingRecipesLoaded&&!finishingRecipesLoading&&!finishingCommitConflict&&selectedFinishingRecipe()?.stages.some(stage=>stage.enabled))
+      const canProcess = !finishingCommitConflict && (stage === 1 ? (recipeMode?canRecipe:Boolean(enhanceMode)) : stage !== 2 || (backgroundMode.value === "builtin" ? !installTask
+        : customBackground ? Boolean(backgroundGraph.value.trim()) : Boolean(backgroundWorkflow.value && imageInput.value)))
+      const verb=recipeMode?"Finalize":names[stage]
+      const runSelected = runButton(`${verb} selected`, "selected", () => process(selected, "selected"), disabled || !selected.length || !canProcess, true)
+      const runAll = runButton(`${verb} all`, "all", () => process(selectable, "all"), disabled || !selectable.length || !canProcess)
       if (customBackground) {
         runSelected.dataset.backgroundAction = selected.length ? "ready" : "empty"
         runAll.dataset.backgroundAction = selectable.length ? "ready" : "empty"
       }
       const failed = selectable.filter(row => row.state === "failed")
       const retry = runButton("Retry failed", "failed", () => process(failed, "failed"), disabled || !canProcess || !failed.length)
-      const next = action("Next / Skip", () => changeStage(stage + 1))
+      const next = action(recipeMode?"Next / Publish":"Next / Skip", () => changeStage(recipeMode?3:stage + 1))
       next.disabled = disabled
       actions.append(runSelected, runAll)
       if (failed.length || activeRun?.source === "failed") actions.append(retry)
       actions.append(next)
     } else {
-      actions.append(runButton(options.cast ? "Save to cast member" : "Send selected", "send", publish, disabled || (options.cast ? !rows.some(row => row.image) : !selected.length), true))
+      if(options.optimize)actions.append(runButton("Optimize selected", "selected", ()=>void run(signal=>optimizeRows(rows.filter(row=>row.selected&&row.image),true,signal),"selected"),disabled||finishingCommitConflict||!rows.some(row=>row.selected&&row.image)))
+      actions.append(runButton(options.cast ? "Save to cast member" : "Send selected", "send", publish, disabled || finishingCommitConflict || (options.cast ? !rows.some(row => row.image) : !selected.length), true))
     }
     status.textContent = `${selected.length} selected of ${rows.length} expressions · ${ready} ready`
     syncQuickActions()

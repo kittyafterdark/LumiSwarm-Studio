@@ -11,7 +11,7 @@ interface StudioActivitySnapshot {
 }
 
 class MiniPlayerController {
-  private readonly backgroundActivity = new CastBackgroundActivityTracker()
+  private readonly backgroundActivity:CastBackgroundActivityTracker
   private readonly stopPositionPersistence: () => void
   private readonly ctx: FrontendContext
   private readonly widget: any
@@ -72,6 +72,9 @@ class MiniPlayerController {
   private quickConnection: any | null = null
   private quickConnections: any[] = []
   private readonly quickModelLabels = new Map<string, string>()
+  private quickLabelsRequestId = ""
+  private quickLabelsConnectionId = ""
+  private quickLabelsPendingConnectionId = ""
   private quickCanAppend = false
   private quickPending: GenerationDetails | null = null
   private quickConfirm: ((prompt: string, negativePrompt: string) => void) | null = null
@@ -104,8 +107,10 @@ class MiniPlayerController {
     behavior: StudioBehavior,
     onBehaviorChange: (behavior: StudioBehavior) => void,
     private readonly openTheater?: () => void,
+    backgroundActivity = new CastBackgroundActivityTracker(),
   ) {
     this.ctx = ctx
+    this.backgroundActivity = backgroundActivity
     this.widget = widget
     this.stopPositionPersistence = persistNativeMiniplayerPosition(widget)
     this.root = widget.root
@@ -411,9 +416,10 @@ class MiniPlayerController {
   }
 
   backgroundJobsSnapshot(): CastBackgroundActivity[] { return this.backgroundActivity.snapshot() }
+  refreshBackgroundActivity():void { this.render() }
 
   bootstrap(): void {
-    this.ctx.sendToBackend({ type: "bootstrap", requestId: this.bootstrapRequestId })
+    this.ctx.sendToBackend({ type: "bootstrap", requestId: this.bootstrapRequestId, deferModels: true })
     this.ctx.sendToBackend({ type: "list_cast_background_jobs", requestId: createRequestId() })
     this.ctx.sendToBackend({ type: "list_cast_genesis_activity", requestId: createRequestId() })
   }
@@ -443,7 +449,7 @@ class MiniPlayerController {
     this.render()
   }
 
-  progress(jobId: string, preview: string, step: number, totalSteps: number): void {
+  progress(jobId: string, preview: string, step: number, totalSteps: number, phase = ""): void {
     if (this.snapshotValue.jobId && jobId && this.snapshotValue.jobId !== jobId) return
     this.state = "running"
     const requestedSteps = Number(this.quickPending?.parameters?.steps || this.snapshotValue.draft?.details.parameters?.steps)
@@ -462,9 +468,9 @@ class MiniPlayerController {
       preview: preview || this.snapshotValue.preview,
       step: hasTotal ? Math.min(safeStep, resolvedTotal) : safeStep,
       totalSteps: resolvedTotal,
-      status: hasTotal
+      status: phase || (hasTotal
         ? `Rendering · ${Math.round(Math.min(safeStep, resolvedTotal))} / ${Math.round(resolvedTotal)}`
-        : "Preparing workflow…",
+        : "Preparing workflow…"),
     }
     this.render()
   }
@@ -618,10 +624,13 @@ class MiniPlayerController {
       const swarmConnections = connections.filter((connection: any) => String(connection?.provider || "").toLowerCase() === "swarmui")
       this.quickConnections = swarmConnections
       this.quickConnection = swarmConnections.find((connection: any) => connection?.is_default) || swarmConnections[0] || null
-      // The bootstrap's chatVisuals payload already carries friendly model
-      // labels. Reuse these instead of requesting the entire metadata catalog.
+      // Older hosts may still include labels in bootstrap. Reuse them for the
+      // selected connection rather than rediscovering their catalog.
       const models = Array.isArray(data.chatVisuals?.models) ? data.chatVisuals.models : []
-      this.quickModelLabels.clear()
+      if (models.length) {
+        this.quickModelLabels.clear()
+        this.quickLabelsConnectionId = String(data.chatVisuals?.studioConnectionId || this.quickConnection?.id || "")
+      }
       for (const item of models) {
         const id = String(item?.id || "").trim()
         const label = String(item?.label || "").trim()
@@ -632,7 +641,21 @@ class MiniPlayerController {
       this.quickCanAppend = Boolean(data.activeChat?.id && data.permissions?.chatMutation)
       const characterId = String(data.activeChat?.character_id || "").trim()
       this.characterAvatarUrl = characterId ? `/api/v1/characters/${encodeURIComponent(characterId)}/avatar?size=sm` : ""
+      if (this.quickView === "composer") this.ensureQuickModelLabels()
       this.render()
+      return
+    }
+    if (this.quickLabelsRequestId && payload?.requestId === this.quickLabelsRequestId && ["quick_model_labels_result", "studio_error"].includes(payload?.type)) {
+      this.quickLabelsRequestId = ""
+      if (payload.type === "quick_model_labels_result" && data.connectionId === this.quickLabelsPendingConnectionId) {
+        this.quickLabelsConnectionId = data.connectionId
+        this.quickModelLabels.clear()
+        for (const item of Array.isArray(data.models) ? data.models : []) {
+          const id = String(item?.id || "").trim(), label = String(item?.label || "").trim()
+          if (id && label && label !== id && !/\.safetensors$/i.test(label)) this.quickModelLabels.set(id.toLowerCase(), label)
+        }
+        this.render()
+      }
       return
     }
     if (payload?.type === "generation_started") {
@@ -730,7 +753,7 @@ class MiniPlayerController {
       const tagged = [...this.activeTaggedAttempts.values()].includes(jobId)
       const progress = tagged ? this.taggedLivePreviews.accept(jobId, data) : data
       if (!this.snapshotValue.active || !this.snapshotValue.jobId || jobId !== this.snapshotValue.jobId) return
-      this.progress(jobId, typeof progress.preview === "string" ? progress.preview : "", Number(progress.step) || 0, Number(progress.totalSteps) || 0)
+      this.progress(jobId, typeof progress.preview === "string" ? progress.preview : "", Number(progress.step) || 0, Number(progress.totalSteps) || 0, typeof progress.phase === "string" ? progress.phase : "")
       return
     }
     if (payload?.type === "generation_result") {
@@ -741,6 +764,13 @@ class MiniPlayerController {
       const taggedJobId = String(data?.taggedJob?.clientJobId || "")
       this.settleTaggedJob(taggedJobId, String(data?.taggedJob?.id || ""))
       this.syncTaggedOutput(data)
+      return
+    }
+    if (payload?.type === "inline_finalize_completed") {
+      const deleted = Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : []
+      if (this.snapshotValue.latestImage?.id && deleted.includes(this.snapshotValue.latestImage.id) && data.finalId && data.finalUrl) {
+        this.syncTaggedOutput({ result: { imageId: data.finalId, imageUrl: data.finalUrl }, record: data.record })
+      }
       return
     }
     if (payload?.type === "output_appended_to_chat") {
@@ -950,8 +980,19 @@ class MiniPlayerController {
     }, 560)
   }
 
+  private ensureQuickModelLabels(): void {
+    const connection = this.quickConnections.find(candidate => String(candidate?.id || "") === String(this.snapshotValue.draft?.connectionId || "")) || this.quickConnection
+    const id = String(connection?.id || "")
+    if (!id || this.quickLabelsConnectionId === id || (this.quickLabelsRequestId && this.quickLabelsPendingConnectionId === id)) return
+    this.quickLabelsRequestId = createRequestId()
+    this.quickLabelsPendingConnectionId = id
+    try { this.ctx.sendToBackend({ type: "get_quick_model_labels", requestId: this.quickLabelsRequestId, connectionId: id }) }
+    catch { this.quickLabelsRequestId = "" }
+  }
+
   private openQuickCreate(): void {
     this.quickView = "composer"
+    this.ensureQuickModelLabels()
     this.resizeWidget()
     this.render()
   }
@@ -1713,7 +1754,7 @@ class MiniPlayerController {
         String(candidate?.id || "") === String(this.snapshotValue.draft?.connectionId || ""),
       ) || this.quickConnection
       const modelId = String(this.snapshotValue.draft?.details.model || activeConnection?.model || "").trim()
-      const friendlyModel = this.quickModelLabels.get(modelId.toLowerCase()) || ""
+      const friendlyModel = this.quickLabelsConnectionId === String(activeConnection?.id || "") ? this.quickModelLabels.get(modelId.toLowerCase()) || "" : ""
       connection.textContent = friendlyModel
         || (activeConnection ? String(activeConnection.name || "SwarmUI") : "No Lumiverse SwarmUI connection found")
       const modelLabel = this.previewSurface?.querySelector<HTMLElement>('[data-role="mini-easel-model"]')

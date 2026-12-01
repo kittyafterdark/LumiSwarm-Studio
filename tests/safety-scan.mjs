@@ -18,4 +18,9 @@ const blocked = checks.filter(([, pattern]) => pattern.test(source)).map(([label
 assert.deepEqual(blocked, [])
 assert.match(source, /showCompletionToast\s*===\s*true/)
 assert.match(source, /\/Output\//)
-console.log("backend safety patterns: clear")
+const frontend = await readFile(new URL("../dist/frontend.js", import.meta.url), "utf8")
+for (const bundle of [source, frontend]) {
+  assert.doesNotMatch(bundle, /\brandomUUID\b/, "Use the host UUID API, not a blocked runtime UUID reference")
+  assert.doesNotMatch(bundle, /localBackendUuid|bytes\[6\]\s*=.*0x40/, "Do not ship a handwritten UUID implementation")
+}
+console.log("backend safety patterns and bundled UUID audit: clear")

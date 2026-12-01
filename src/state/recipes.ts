@@ -16,6 +16,15 @@ interface StudioRenderStyle {
   positiveAppend?: string
   negativeAppend?: string
 }
+interface RenderStyleReceipt { id: string; name: string; source: "workspace" | "character" | "look"; inherited?: boolean }
+function renderStyleReceipt(style: StudioRenderStyle | undefined, source: RenderStyleReceipt["source"]): RenderStyleReceipt | undefined {
+  return style ? {id:style.id,name:style.name,source} : undefined
+}
+function cleanRenderStyleReceipt(raw: unknown): RenderStyleReceipt | undefined {
+  const value=recipeRecord(raw)
+  if (typeof value.id!=="string" || !value.id || typeof value.name!=="string" || !value.name || !["workspace","character","look"].includes(value.source)) return undefined
+  return {id:value.id.slice(0,200),name:value.name.slice(0,100),source:value.source,...(value.inherited===true?{inherited:true}:{})}
+}
 function recipeRecord(value: unknown): Record<string, any> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {}
 }

@@ -5,6 +5,58 @@ interface StudioAssetMetadata { [key: string]: string; studio_schema: string; st
 interface StudioAssetClaim { metadata: StudioAssetMetadata; assetId: string; imageId: string; swarmPath: string; swarmPathVerified: boolean; scope: string; serverOrigin: string }
 const studioAssetWrites = new Map<string, Promise<void>>()
 const STUDIO_ASSETS_FILE = "studio-assets-v1.json"
+const STUDIO_RETENTION_FILE = "studio-output-retention.json"
+const studioRetentionWrites = new Map<string, Promise<unknown>>()
+
+// Independent of render profiles, connection choices, and automation configuration.
+// Serialize migration and preference writes for each account. Dispatch waits for
+// any already received preference change, without sharing state between users.
+function withStudioRetentionLock<T>(userId: string | undefined, work: () => Promise<T>): Promise<T> {
+  const key = userId || ""
+  const task = (studioRetentionWrites.get(key) || Promise.resolve()).catch(() => {}).then(work)
+  studioRetentionWrites.set(key, task)
+  return task.finally(() => { if (studioRetentionWrites.get(key) === task) studioRetentionWrites.delete(key) })
+}
+async function readStudioRetention(userId?: string, migrate = false): Promise<boolean | undefined> {
+  return withStudioRetentionLock(userId, async () => {
+    const value = asRecord(await spindle.userStorage.getJson(STUDIO_RETENTION_FILE, { fallback: null, userId }))
+    if (typeof value.skipSwarmSave === "boolean") return value.skipSwarmSave
+    if (!migrate) return undefined
+    // Older releases stored this flag only in the current generation profile.
+    const profile = asRecord(await spindle.userStorage.getJson("studio-generation-profile.json", { fallback: null, userId }))
+    const parameters = asRecord(asRecord(profile.input).parameters)
+    let enabled = false
+    try {
+      const raw = asRecord(JSON.parse(asString(parameters.rawRequestOverride) || "{}"))
+      enabled = asRecord(raw.param_map || raw).donotsave === true
+    } catch { /* malformed legacy JSON is not a retention preference */ }
+    if (!enabled) return undefined
+    await spindle.userStorage.setJson(STUDIO_RETENTION_FILE, { skipSwarmSave: true }, { userId })
+    return true
+  })
+}
+async function writeStudioRetention(value: unknown, userId?: string): Promise<boolean> {
+  if (typeof value !== "boolean") throw new Error("Choose a valid output retention preference.")
+  return withStudioRetentionLock(userId, async () => {
+    await spindle.userStorage.setJson(STUDIO_RETENTION_FILE, { skipSwarmSave: value }, { userId })
+    return value
+  })
+}
+
+const STUDIO_OPTIMIZATION_FILE="studio-output-optimization.json"
+interface StudioOptimization {autoOptimize:boolean;webpQuality:number}
+function cleanStudioOptimization(value:unknown):StudioOptimization {
+  const raw=asRecord(value),quality=raw.webpQuality
+  return {autoOptimize:raw.autoOptimize===true,webpQuality:typeof quality==="number"&&Number.isInteger(quality)&&quality>=70&&quality<=100?quality:95}
+}
+async function readStudioOptimization(userId?:string):Promise<StudioOptimization>{
+  return withStudioRetentionLock(userId,async()=>cleanStudioOptimization(await spindle.userStorage.getJson(STUDIO_OPTIMIZATION_FILE,{fallback:null,userId})))
+}
+async function writeStudioOptimization(value:unknown,userId?:string):Promise<StudioOptimization>{
+  const raw=asRecord(value),clean=cleanStudioOptimization(raw)
+  if(typeof raw.autoOptimize!=="boolean"||raw.webpQuality!==clean.webpQuality)throw new Error("Choose a valid WebP quality and optimization preference.")
+  return withStudioRetentionLock(userId,async()=>{await spindle.userStorage.setJson(STUDIO_OPTIMIZATION_FILE,clean,{userId});return clean})
+}
 
 function studioTagFromMetadata(value: unknown): JsonObject {
   const root = parseSwarmImageMetadata(value) || {}
@@ -35,15 +87,31 @@ async function tagStudioGeneration(input: JsonObject, userId?: string): Promise<
     studio_surface: asString(input.studioSurface) || (asString(input.studioStage).startsWith("expression_") ? "expression" : asString(input.studioStage) === "inline_illustration" ? "inline" : "main_studio"),
     studio_retention: "candidate", studio_created_at: String(Date.now()),
     ...(asString(input.studioGenesisJob)||asString(parent?.metadata?.studio_genesis_job)?{studio_genesis_job:asString(input.studioGenesisJob)||asString(parent?.metadata?.studio_genesis_job),studio_cast_group:asString(input.studioCastGroup)||asString(parent?.metadata?.studio_cast_group)}:{}),
-    ...(asString(input.studioStage)==="cast_background"?{studio_cast_group:asString(input.studioCastGroup),studio_background_key:asString(input.studioBackgroundKey)}:{}),
+    ...(asString(input.studioStage)==="cast_background"?{studio_cast_group:asString(input.studioCastGroup),studio_background_key:asString(input.studioBackgroundKey),...(castLocationVariant(input.studioBackgroundVariant)?{studio_background_variant:asString(input.studioBackgroundVariant)}:{})}:{}),
   }
   const parameters = { ...asRecord(input.parameters) }
   let override = parameters.rawRequestOverride ? JSON.parse(asString(parameters.rawRequestOverride)) : {}
   if (!override || typeof override !== "object" || Array.isArray(override)) throw new Error("Raw Request Override must be a JSON object.")
   // Match the provider's supported preset-export unwrapping before adding metadata.
   override = asRecord(override.param_map || override)
-  if (override.donotsave === true && parameters.workflow) throw new Error("Generate without saving is supported for native Swarm renders. Disable it before running a custom Comfy workflow.")
-  if (override.donotsave === true) metadata.studio_storage = "lumi_only"
+  const directGraph = Boolean(parameters.workflow && typeof parameters.workflow === "object")
+  const graph = directGraph || Object.keys(override).some(key => /^comfy(?:uicustomworkflow|workflowraw)$/i.test(key) && override[key])
+  const local = ["local_edit","delivery_optimized"].includes(metadata.studio_stage)
+  const preference = local ? undefined : await readStudioRetention(userId)
+  // Album Genesis has its own explicit draft-retention option. Global Lumi-only
+  // applies to all requests; switching it off restores that opt-in behavior.
+  const genesisNativeNoSave = Boolean(asString(input.studioGenesisJob)) && !graph && override.donotsave === true
+  if (typeof preference === "boolean" && !genesisNativeNoSave) {
+    for (const key of Object.keys(override)) if (key.toLowerCase().replace(/[^a-z0-9]/g, "") === "donotsave") delete override[key]
+  }
+  if (preference === true && !directGraph) override.donotsave = true
+  // The direct Comfy transport bypasses Swarm's save callback entirely.
+  if (preference === true && directGraph) metadata.studio_storage = "workflow_managed"
+  // Preserve the legacy guard for manually authored raw no-save overrides.
+  if (!local && preference !== true && override.donotsave === true && parameters.workflow) throw new Error("Generate without saving is supported for native Swarm renders. Disable it before running a custom Comfy workflow.")
+  // Swarm's API honors donotsave on returned outputs regardless of workflow;
+  // arbitrary graph nodes may write independent files. Do not claim those are absent.
+  if (override.donotsave === true) metadata.studio_storage = graph ? "swarm_no_save_requested" : "lumi_only"
   override.extra_metadata = { ...asRecord(override.extra_metadata), ...metadata }
   parameters.rawRequestOverride = JSON.stringify(override)
   input.parameters = parameters
@@ -55,7 +123,7 @@ async function rememberStudioAsset(result: any, record: GenerationRecord, input:
   if (!metadata?.studio_asset_id || !record.imageId) return
   const key = userId || ""
   const task = (studioAssetWrites.get(key) || Promise.resolve()).catch(() => {}).then(async () => {
-    const local = metadata.studio_stage === "local_edit"
+    const local = ["local_edit","delivery_optimized"].includes(metadata.studio_stage)
     const connection = local ? null : await boundedStudioRead(() => getConnection(asString(input.connection_id), userId))
     const token = connection && spindle.permissions.has("cors_proxy") ? await boundedStudioRead(() => getMetadataToken(connection.id, userId)) : null
     const outputScope = connection ? sessions.get(sessionKey(userId, connection.id, Boolean(token)))?.outputScope || "" : ""
@@ -306,15 +374,6 @@ async function studioReferenceLinkAction(action: string, raw: unknown, userId?: 
     busy: Boolean(current?.busy), sentAt: current?.sentAt || 0, claimCount: current?.claimCount ?? null, publisherVersion: 2, error: current?.error || "" }
 }
 
-// Older hosts and synchronous saved-look normalization use local entropy.
-function localBackendUuid(): string {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
 async function backendUuid(): Promise<string> {
   if (!spindle.uuid || typeof spindle.uuid.v4 !== "function") throw new Error("Swarm Studio requires Lumiverse uuid-v1. Update the host.")
   return await spindle.uuid.v4()
@@ -383,6 +442,7 @@ interface StackPreset {
 }
 
 interface GenerationRecord {
+  renderStyle?: RenderStyleReceipt
   manualLore?: ManualLoreSelection[]
   manualLoreDiagnostics?: string[]
   studioMetadata?: StudioAssetMetadata
@@ -468,6 +528,7 @@ interface SwarmOptions {
   canManagePresets: boolean
   workflows: SwarmWorkflowSummary[]
   workflowError: string
+  workflowCatalogDeferred?: boolean
 }
 
 interface OutputFolder {
@@ -563,6 +624,7 @@ interface TagAutomationConfig {
   stripUserOnlyLoraStack: boolean
   autoPrintCharacterPositive: boolean
   autoFinalizeInline: boolean
+  inlineFinalizeRecipe: string
   deleteDrafts?: boolean
   requiredImageMin: number
   requiredImageMax: number
@@ -754,7 +816,8 @@ function rememberTaggedTerminal(key: string, candidate: TaggedTerminalSource): b
   return true
 }
 // Session-local, bounded, account-scoped trace capture. Never read host log files.
-// The same structured records go to the console and this independent buffer.
+// Scoped traces belong to Studio Diagnostics, not the host info log.
+// Unscoped callbacks have no safe account capture and remain console-only.
 const studioDiagnosticLimit = 1000
 const studioDiagnosticScopeLimit = 8
 const studioDiagnosticCharacterLimit = 512 * 1024
@@ -778,7 +841,9 @@ function recordStudioDiagnostic(kind: "timing" | "inline", fields: JsonObject, u
       }
     }
   } catch { /* Capture cannot affect the provider or attachment. */ }
-  try { spindle.log.info(line) } catch { /* Console failure cannot affect capture. */ }
+  if (!userId) {
+    try { spindle.log.info(line) } catch { /* Console failure cannot affect capture. */ }
+  }
 }
 function readStudioDiagnostics(userId: string | undefined, captureId: unknown, after: unknown): JsonObject {
   const capture = userId ? studioDiagnosticCaptures.get(userId) : undefined
@@ -1427,6 +1492,7 @@ async function runLoraDownloadJob(job: LoraDownloadJob): Promise<void> {
         message: `Connecting Lumiverse to SwarmUI for ${currentLoraDownloadLabel(job)}…`,
       })
       await relayPreparedLoraDownload(job, prepared)
+      invalidateConnectionCatalog(job.connectionId, job.userId)
       job.index += 1
       job.currentProgress = 1
       job.overallProgress = job.index / job.items.length
@@ -1826,6 +1892,7 @@ async function loadSwarmOptions(
   connection: SwarmConnection,
   token: string | null,
   userId?: string,
+  deferWorkflows = false,
 ): Promise<SwarmOptions> {
   const baseUrl = normalizeBaseUrl(connection.api_url)
   const sessionId = await getSession(connection, token, userId)
@@ -1842,7 +1909,7 @@ async function loadSwarmOptions(
       token,
       "preset listing request",
     ),
-    listSwarmWorkflows(connection, token, sessionId)
+    deferWorkflows ? Promise.resolve({ workflows: [] as SwarmWorkflowSummary[], error: "" }) : listSwarmWorkflows(connection, token, sessionId)
       .then((workflows) => ({ workflows, error: "" }))
       .catch((error) => ({
         workflows: [] as SwarmWorkflowSummary[],
@@ -1867,6 +1934,7 @@ async function loadSwarmOptions(
     canManagePresets: userPermissions.includes("manage_presets"),
     workflows: workflowResult.workflows,
     workflowError: workflowResult.error,
+    workflowCatalogDeferred: deferWorkflows,
   }
 }
 
@@ -2179,7 +2247,8 @@ function cleanCharacterLooks(value: unknown): CharacterVisualLook[] {
     const requestedId = asString(item.id).trim().slice(0, 120)
     const name = asString(item.name).trim().slice(0, 80)
     if (!name) return []
-    const id = requestedId || (name.toLowerCase() === "default" ? "default" : localBackendUuid())
+    const id = requestedId || (name.toLowerCase() === "default" ? "default" : "")
+    if (!id) throw new Error("Character look must have a persisted ID before normalization.")
     if (seen.has(id)) return []
     seen.add(id)
     return [{
@@ -2272,7 +2341,8 @@ function cleanOutputFolders(value: unknown): OutputFolder[] {
     const characterId = asString(rawBinding.characterId).trim().slice(0, 200)
     // v0.15.21 and earlier stored chat-scoped bindings. Their character ID is
     // enough to migrate them into a single reusable character visual folder.
-    const looks = cleanCharacterLooks(rawBinding.looks)
+    const looks = (rawBinding.type === "character" || rawBinding.type === "chat") && characterId
+      ? cleanCharacterLooks(rawBinding.looks) : []
     const requestedActiveLookId = asString(rawBinding.activeLookId).trim()
     const binding: OutputFolderBinding | null =
       (rawBinding.type === "character" || rawBinding.type === "chat") && characterId
@@ -2351,17 +2421,52 @@ function cleanOutputFolders(value: unknown): OutputFolder[] {
   return [favoritesFolder, ...ordinary.slice(0, Math.max(0, OUTPUT_FOLDER_LIMIT - 1))]
 }
 
+// Repair only missing legacy look IDs; never replace an existing persisted ID.
+// The migration is saved before exposing the new IDs, so repeated or concurrent
+// reads cannot generate a different identity for the same saved look.
+async function migrateLegacyLookIds(value: unknown): Promise<{ value: unknown; changed: boolean }> {
+  if (!Array.isArray(value)) return { value, changed: false }
+  let changed = false
+  const seenFolders = new Set<string>()
+  const folders = value.slice()
+  for (let i = 0; i < Math.min(folders.length, OUTPUT_FOLDER_LIMIT); i++) {
+    const folder = asRecord(folders[i]), folderId = asString(folder.id).trim()
+    if (!folderId || !asString(folder.name).trim() || seenFolders.has(folderId)) continue
+    seenFolders.add(folderId)
+    const binding = asRecord(folder.binding)
+    if ((binding.type !== "character" && binding.type !== "chat") || !asString(binding.characterId).trim() || !Array.isArray(binding.looks)) continue
+    const looks = binding.looks.slice()
+    let repaired = false
+    for (let j = 0; j < Math.min(looks.length, 48); j++) {
+      const look = asRecord(looks[j]), name = asString(look.name).trim()
+      if (!name || asString(look.id).trim() || name.toLowerCase() === "default") continue
+      looks[j] = { ...look, id: await backendUuid() }
+      repaired = true
+    }
+    if (repaired) { folders[i] = { ...folder, binding: { ...binding, looks } }; changed = true }
+  }
+  return { value: changed ? folders : value, changed }
+}
+
+function outputFolderStorageLock(userId?: string): string { return `output-folders-storage:${userId || "default"}` }
 async function loadOutputFolders(userId?: string): Promise<OutputFolder[]> {
-  return cleanOutputFolders(await spindle.userStorage.getJson(OUTPUT_FOLDERS_FILE, {
-    fallback: [],
-    userId,
-  }))
+  return withTaggedMessageFinalizeLock(outputFolderStorageLock(userId), async () => {
+    const raw = await spindle.userStorage.getJson(OUTPUT_FOLDERS_FILE, { fallback: [], userId })
+    const migrated = await migrateLegacyLookIds(raw)
+    const cleaned = cleanOutputFolders(migrated.value)
+    // Preserve unknown legacy fields instead of normalizing the entire file on read.
+    if (migrated.changed) await spindle.userStorage.setJson(OUTPUT_FOLDERS_FILE, migrated.value, { indent: 2, userId })
+    return cleaned
+  })
 }
 
 async function persistOutputFolders(folders: OutputFolder[], userId?: string): Promise<OutputFolder[]> {
-  const cleaned = cleanOutputFolders(folders)
-  await spindle.userStorage.setJson(OUTPUT_FOLDERS_FILE, cleaned, { indent: 2, userId })
-  return cleaned
+  return withTaggedMessageFinalizeLock(outputFolderStorageLock(userId), async () => {
+    const migrated = await migrateLegacyLookIds(folders)
+    const cleaned = cleanOutputFolders(migrated.value)
+    await spindle.userStorage.setJson(OUTPUT_FOLDERS_FILE, cleaned, { indent: 2, userId })
+    return cleaned
+  })
 }
 
 async function createOutputFolder(name: string, bindingType: string, userId?: string): Promise<OutputFolder[]> {
@@ -2893,6 +2998,70 @@ async function loadGenerationRecords(userId?: string): Promise<GenerationRecord[
   return Array.isArray(value) ? value.slice(0, GENERATION_RECORD_LIMIT) : []
 }
 
+interface StudioDeliveryResult {id:string;url:string;record?:GenerationRecord;optimized:boolean;originalBytes?:number;encodedBytes?:number;reason?:string}
+// Native Bun.Image is already used by the host's image pipeline. It is not
+// present on every Bun runtime; no dynamic module import or host-only API.
+async function encodeStudioWebp(bytes:Uint8Array,quality:number):Promise<Uint8Array>{
+  const native=(globalThis as unknown as {Bun?:{Image?:new (input:Uint8Array,options:{autoOrient:boolean})=>{webp(options:{quality:number}):{buffer():Promise<Uint8Array|ArrayBuffer>}}}}).Bun?.Image
+  if(typeof native!=="function")throw new Error("Native WebP encoding is unavailable on this host. Edit can still export WebP in the browser.")
+  const output=await new native(bytes,{autoOrient:false}).webp({quality}).buffer()
+  return output instanceof Uint8Array?output:new Uint8Array(output)
+}
+async function optimizeDeliveryImage(id:string,userId?:string,force=false,signal?:AbortSignal,quiet=true):Promise<StudioDeliveryResult>{
+  const unchanged:StudioDeliveryResult={id,url:`/api/v1/images/${encodeURIComponent(id)}`,optimized:false}
+  let preference:Awaited<ReturnType<typeof readStudioOptimization>>
+  try{preference=await readStudioOptimization(userId)}catch(error){if(!quiet)throw error;return {...unchanged,reason:"unavailable"}}
+  if(!force&&!preference.autoOptimize)return {...unchanged,reason:"disabled"}
+  const work=async():Promise<StudioDeliveryResult>=>{
+    signal?.throwIfAborted()
+    if(!castKey(id)||!spindle.permissions.has("images"))throw new Error("Choose a Studio image you own.")
+    // Explicit optimization creates a new owned copy, never mutates the source.
+    // Native imports are account-visible but not necessarily extension-owned.
+    // Automatic delivery stays restricted to Studio-owned outputs.
+    const source=await spindle.images.get(id,{onlyOwned:true,specificity:"full",userId})
+      || (force ? await spindle.images.get(id,{onlyOwned:false,specificity:"full",userId}) : null)
+    if(!source||source.id!==id)throw new Error("The original owned image is unavailable to this account (missing or inaccessible).")
+    const mime=asString(source.mime_type)
+    if(mime==="image/webp")return {...unchanged,reason:"already-webp"}
+    if(!["image/png","image/jpeg"].includes(mime))return {...unchanged,reason:"unsupported-format"}
+    if(typeof spindle.images.readBinary!=="function"||typeof spindle.images.upload!=="function")throw new Error("This host does not expose native image reads and uploads.")
+    // Reuse an already committed derivative of exactly this immutable source
+    // and quality; never recompress the derivative or delete its original.
+    const records=await loadGenerationRecords(userId),original=records.find(r=>r.imageId===id)
+    const existing=records.find(r=>r.initImageId===id&&r.studioMetadata?.studio_stage==="delivery_optimized"&&r.studioMetadata.studio_delivery_quality===String(preference.webpQuality))
+    if(existing?.imageId&&await spindle.images.get(existing.imageId,{onlyOwned:true,specificity:"sm",userId}))return {id:existing.imageId,url:existing.imageUrl,record:existing,optimized:true,originalBytes:Number(existing.studioMetadata?.studio_original_bytes)||undefined,encodedBytes:Number(existing.studioMetadata?.studio_encoded_bytes)||undefined,reason:"reused"}
+    const bytes:Uint8Array=await spindle.images.readBinary(id,userId)
+    signal?.throwIfAborted()
+    const size=encodedImageDimensions(bytes,mime)
+    if(!size||bytes.length>50*1024*1024||size.width*size.height>36_000_000||Math.max(size.width,size.height)>8192)throw new Error("Source exceeds the delivery optimizer safety limit.")
+    // Do not turn animated PNGs into a single frame.
+    if(mime==="image/png"){
+      const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+      for(let pos=8;pos+12<=bytes.length;){const length=view.getUint32(pos),type=String.fromCharCode(...bytes.subarray(pos+4,pos+8));if(type==="acTL")return {...unchanged,reason:"animated"};if(length>bytes.length-pos-12)break;if(type==="IDAT")break;pos+=length+12}
+    }
+    const encoded=await encodeStudioWebp(bytes,preference.webpQuality)
+    signal?.throwIfAborted()
+    const outSize=encodedImageDimensions(encoded,"image/webp")
+    if(!outSize||outSize.width!==size.width||outSize.height!==size.height)throw new Error("WebP encoder returned unexpected dimensions or invalid data.")
+    if(encoded.length>=bytes.length)return {...unchanged,reason:"not-smaller",originalBytes:bytes.length,encodedBytes:encoded.length}
+    const input:JsonObject={studioStage:"delivery_optimized",studioSurface:original?.studioMetadata?.studio_surface||"delivery",studioParentImageId:id,prompt:original?.prompt||"",negativePrompt:original?.negativePrompt||"",model:original?.model||"",parameters:{...asRecord(original?.parameters),width:size.width,height:size.height,rawRequestOverride:'{"donotsave":true}'}}
+    const metadata=await tagStudioGeneration(input,userId)
+    // Retain semantic location/Genesis lineage as well as the parent asset ID.
+    for(const key of ["studio_cast_group","studio_background_key","studio_background_variant","studio_genesis_job"]){const value=original?.studioMetadata?.[key];if(value)metadata[key]=value}
+    metadata.studio_storage="lumi_only";metadata.studio_delivery_source_image_id=id;metadata.studio_delivery_quality=String(preference.webpQuality);metadata.studio_original_bytes=String(bytes.length);metadata.studio_encoded_bytes=String(encoded.length)
+    signal?.throwIfAborted()
+    // Commit can complete after cancellation. Record it before returning; a
+    // caller still checks ownership/revision before changing its reference.
+    const uploaded=await spindle.images.upload({data:encoded,filename:(asString(source.original_filename).replace(/\.[^.]+$/,"")||"Artwork")+" - optimized.webp",mime_type:"image/webp",...(source.owner_chat_id?{owner_chat_id:source.owner_chat_id}:{}),...(source.owner_character_id?{owner_character_id:source.owner_character_id}:{})},userId)
+    const savedId=castKey(uploaded?.id);if(!savedId||savedId===id)throw new Error("Lumiverse did not return a distinct optimized image.")
+    const url=`/api/v1/images/${encodeURIComponent(savedId)}`
+    const record=await saveGenerationRecord({imageId:savedId,imageUrl:url,studioMetadata:metadata},input,{workflow:"WebP delivery optimization",initImageId:id,initImageLabel:"Original delivery source",renderStyle:original?.renderStyle,manualLore:original?.manualLore,manualLoreDiagnostics:original?.manualLoreDiagnostics},{totalMs:0,prep:"",generation:"",source:"measured",resolvedPrompt:original?.resolvedPrompt||"",resolvedNegativePrompt:original?.resolvedNegativePrompt||"",presets:original?.presets||[],swarmPath:"",swarmPathVerified:false,resolvedSeed:null},userId)
+    try{const folder=(await loadOutputFolders(userId)).find(item=>item.id!==FAVORITES_FOLDER_ID&&item.imageIds.includes(id));if(folder)await moveOutputToFolder(savedId,folder.id,userId)}catch(error){spindle.log.warn(`Optimized image saved; could not file copy: ${String(error)}`)}
+    return {id:savedId,url,record,optimized:true,originalBytes:bytes.length,encodedBytes:encoded.length}
+  }
+  try{return await withTaggedMessageFinalizeLock(`delivery:${userId||"default"}:${id}:${preference.webpQuality}`,work)}catch(error){if(signal?.aborted||!quiet)throw error;spindle.log.warn(`Delivery optimization skipped: ${String(error)}`);return {...unchanged,reason:"unavailable"}}
+}
+
 function sanitizeRawOverrideForRecord(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) return ""
   try {
@@ -2958,6 +3127,7 @@ async function saveGenerationRecord(
     : []
   const record: GenerationRecord = {
     studioMetadata: result?.studioMetadata,
+    renderStyle: cleanRenderStyleReceipt(hints.renderStyle),
     ...(Array.isArray(hints.manualLore) && hints.manualLore.length ? {manualLore: hints.manualLore as ManualLoreSelection[], manualLoreDiagnostics: stringList(hints.manualLoreDiagnostics, 128)} : {}),
     imageId: asString(result?.imageId),
     imageUrl: asString(result?.imageUrl),
@@ -3070,7 +3240,7 @@ async function loadLatestSwarmGenerationMetadata(
     swarmPathVerified: false,
     resolvedSeed: metadataNumber(inputParameters, "seed"),
   }
-  if (!spindle.permissions.has("cors_proxy")) return fallback
+  if (asRecord(input.studioMetadata).studio_storage === "lumi_only" || !spindle.permissions.has("cors_proxy")) return fallback
 
   let metadataTimer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -3268,7 +3438,8 @@ function normalizePromptSpaces(value: unknown): string {
   return text.replace(/\u2800/g, " ")
 }
 
-type ImageGenerationProgress = { step: number; totalSteps: number; preview: string; nodeId: string }
+type StudioProviderTrace = import("lumiverse-spindle-types").ImageGenStreamTraceDTO
+type ImageGenerationProgress = { step: number; totalSteps: number; preview: string; nodeId: string; phase?: string }
 
 // Diagnostic instrumentation only: no new timers, provider requests or awaits.
 function traceProviderTiming(action: string, fields: JsonObject, userId?: string): void {
@@ -3287,6 +3458,10 @@ function createProviderTiming(input: JsonObject, clientJobId: string, userId?: s
   let eventCount = 0, progressCount = 0, previewCount = 0, maxEventGapMs = 0, maxReadWaitMs = 0, maxForwardMs = 0
   let lastStep = 0, lastTotal = 0, previousStep: number | undefined, previousTotal: number | undefined, previousNode = ""
   let transport = "not-dispatched", phase = "metadata", nearEndSeen = false
+  let nativeTraceId = ""
+  let nativeLastProgressMs: number | undefined, nativeProviderEndMs: number | undefined
+  let nativeHostReturnedMs: number | undefined, nativeHostSavedMs: number | undefined
+  const nativeTime = (value: unknown): number | undefined => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
   const sinceDispatch = () => dispatchAt === undefined ? undefined : providerElapsed(dispatchAt)
   const emit = (action: string, fields: JsonObject = {}) => traceProviderTiming(action, { ...identity, elapsedMs: providerElapsed(started), sinceDispatchMs: sinceDispatch(), ...fields }, userId)
   return {
@@ -3314,10 +3489,26 @@ function createProviderTiming(input: JsonObject, clientJobId: string, userId?: s
         nearEndSeen = true; emit("provider-near-end", { step: data.step, totalSteps: data.totalSteps })
       }
     },
+    native(trace: StudioProviderTrace) {
+      if (!trace.traceId || nativeTraceId && trace.traceId !== nativeTraceId) return
+      nativeTraceId = trace.traceId
+      if (trace.action === "raw-progress-summary") nativeLastProgressMs = nativeTime(trace.details?.lastProgressMs)
+      // Older hosts complete fetching at return; newer hosts prefetch before batch settlement.
+      if (trace.action === "image-fetch-complete" || trace.action === "provider-result-ready") nativeProviderEndMs = nativeTime(trace.providerElapsedMs)
+      if (trace.action === "host-provider-returned") nativeHostReturnedMs = nativeTime(trace.hostElapsedMs)
+      if (trace.action === "host-persist-complete") nativeHostSavedMs = nativeTime(trace.hostElapsedMs)
+    },
     forward(start: number) { maxForwardMs = Math.max(maxForwardMs, providerElapsed(start)) },
     finish(outcome: "returned" | "aborted" | "error", result?: JsonObject) {
       const lastProgressToResultMs = lastProgressMs === undefined || dispatchAt === undefined ? undefined : Math.max(0, providerElapsed(dispatchAt) - lastProgressMs)
-      emit("provider-summary", { outcome, phase, transport, firstEventMs, firstProgressMs, lastProgressMs, firstPreviewMs,
+      // Add intervals within each monotonic clock; never subtract host and
+      // provider offsets or use worker receipt times as source timestamps.
+      const nativeLastProgressToSavedMs = outcome === "returned"
+        && nativeLastProgressMs !== undefined && nativeProviderEndMs !== undefined
+        && nativeHostReturnedMs !== undefined && nativeHostSavedMs !== undefined
+        && nativeProviderEndMs >= nativeLastProgressMs && nativeHostSavedMs >= nativeHostReturnedMs
+        ? nativeProviderEndMs - nativeLastProgressMs + nativeHostSavedMs - nativeHostReturnedMs : undefined
+      emit("provider-summary", { nativeLastProgressToSavedMs, outcome, phase, transport, firstEventMs, firstProgressMs, lastProgressMs, firstPreviewMs,
         eventCount, progressCount, previewCount, maxEventGapMs, maxReadWaitMs, maxForwardMs, lastStep, lastTotal,
         lastProgressToResultMs, imageId: asString(result?.imageId) || undefined })
     },
@@ -3381,6 +3572,7 @@ async function executeGenerationWithProgress(
   const generationInput = {
     ...providerInput,
     signal: controller.signal,
+    ...((spindle.host?.capabilities?.["image-gen-stream-trace-v1"] ?? 0) >= 1 ? { includeTrace: true } : {}),
   }
   timing.dispatch("stream")
   const iterator: any = await awaitGenerationTask(controller.signal, () => streamFactory.call(spindle.imageGen, generationInput))
@@ -3392,6 +3584,7 @@ async function executeGenerationWithProgress(
   let lastStep = 0
   let lastTotalSteps = 0
   let streamedResult: JsonObject | null = null
+  let imageAvailable = false
   while (true) {
     const readStarted = providerClock()
     const next = await awaitGenerationTask<any>(controller.signal, () => iterator.next())
@@ -3404,6 +3597,32 @@ async function executeGenerationWithProgress(
       throw new Error("Lumiverse's image generation stream ended without a final result.")
     }
     const chunk = asRecord(next.value)
+    if (chunk.type === "trace") {
+      const trace = chunk as unknown as StudioProviderTrace
+      timing.native(trace)
+      if (trace.action === "image-preview-ready") imageAvailable = true
+      // Retain only the public scalar timing contract in the account capture.
+      const details: JsonObject = {}
+      for (const [key, value] of Object.entries(asRecord(trace.details))) {
+        if (typeof value === "number" && Number.isFinite(value) || typeof value === "boolean") details[key] = value
+      }
+      timing.emit("native-provider-trace", { nativeAction: asString(trace.action), traceId: asString(trace.traceId),
+        hostElapsedMs: trace.hostElapsedMs, providerElapsedMs: trace.providerElapsedMs, details })
+      const phases: Record<string, string> = {
+        "session-start": "Connecting to SwarmUI…", "socket-open-start": "Opening progress stream…",
+        "request-sent": "Waiting for SwarmUI…", "first-progress-frame": "Rendering in SwarmUI…",
+        "image-frame": "Image ready · waiting for batch…", "image-preview-ready": "Image available · processing batch…", "batch-complete-frame": "Finishing SwarmUI batch…",
+        "socket-cleanup-start": "Closing progress stream…", "image-fetch-start": "Receiving image…",
+        "host-persist-start": "Saving image in Lumiverse…", "host-persist-complete": "Image saved · delivering result…",
+      }
+      const phase = phases[trace.action]
+      if (phase) {
+        const data: ImageGenerationProgress = { step: lastStep, totalSteps: lastTotalSteps, preview: "", nodeId: "", phase }
+        if (onProgress) onProgress(data)
+        else spindle.sendToFrontend({ type: "generation_progress", clientJobId, data }, userId)
+      }
+      continue
+    }
     const chunkData = asRecord(chunk.data)
     const nestedResult = asRecord(chunk.result)
     const dataResult = asRecord(chunkData.result)
@@ -3435,11 +3654,13 @@ async function executeGenerationWithProgress(
     const data: ImageGenerationProgress = {
       step,
       totalSteps,
+      ...(imageAvailable ? { phase: "Image available · processing batch…" } : {}),
       preview: metadataString(chunk, "preview", "imageDataUrl", "image_data_url")
         || metadataString(chunkData, "preview", "imageDataUrl", "image_data_url"),
       nodeId: metadataString(chunk, "nodeId", "node_id")
         || metadataString(chunkData, "nodeId", "node_id"),
     }
+    if (imageAvailable && data.preview) timing.emit("provider-image-preview-dispatch", { previewCharacters: data.preview.length })
     timing.progress(data, metadataNumber(chunk, "step") !== null || metadataNumber(chunkData, "step") !== null)
     const forwardStarted = providerClock()
     if (onProgress) onProgress(data)
@@ -3591,6 +3812,7 @@ function cleanTagAutomationConfig(value: unknown): TagAutomationConfig {
     stripUserOnlyLoraStack: record.stripUserOnlyLoraStack === true,
     autoPrintCharacterPositive: record.autoPrintCharacterPositive === true,
     autoFinalizeInline: record.autoFinalizeInline === true,
+    inlineFinalizeRecipe: inlineFinalizeRecipeName(record.inlineFinalizeRecipe),
     deleteDrafts: typeof record.deleteDrafts === "boolean" ? record.deleteDrafts : undefined,
     requiredImageMin,
     requiredImageMax,
@@ -3614,6 +3836,7 @@ async function loadTagAutomationConfig(userId?: string): Promise<TagAutomationCo
       stripUserOnlyLoraStack: false,
       autoPrintCharacterPositive: false,
       autoFinalizeInline: false,
+      inlineFinalizeRecipe: "",
       requiredImageMin: 0,
       requiredImageMax: 0,
       promptMode: "multi",
@@ -4194,6 +4417,7 @@ async function saveStudioGenerationProfile(
 ): Promise<StudioGenerationProfile | null> {
   const profile = sanitizeStudioProfile({ input, recordHints, updatedAt: Date.now() })
   if (!profile) return null
+  await readStudioRetention(userId, true)
   await spindle.userStorage.setJson(STUDIO_GENERATION_PROFILE_FILE, profile, { indent: 2, userId })
   await pushStudioProfileMacros(profile, userId)
   return profile
@@ -5297,7 +5521,7 @@ async function applyCharacterLayer(
   explicitPersonaOnly = false,
   connection?: SwarmConnection,
   explicitCount?: string,
-): Promise<{ family: ResolvedScenePromptFamily; compilerDiagnostics: string[]; mossLayout?: MossLayoutDraft; generationRecipe: GenerationRecipe; prompt: string; negativePrompt: string; checkpoint: string; preferredAspect: string; stack: StackPresetItem[]; excludedLoras: string[]; characterId: string; characterName: string; lookId: string; lookName: string; visualLoreEntryIds: string[]; loreDiagnostics: string[]; referenceImageId: string; referenceImageUrl: string; animaReference: ReturnType<typeof characterAnimaReference> }> {
+): Promise<{ renderStyle?: RenderStyleReceipt; family: ResolvedScenePromptFamily; compilerDiagnostics: string[]; mossLayout?: MossLayoutDraft; generationRecipe: GenerationRecipe; prompt: string; negativePrompt: string; checkpoint: string; preferredAspect: string; stack: StackPresetItem[]; excludedLoras: string[]; characterId: string; characterName: string; lookId: string; lookName: string; visualLoreEntryIds: string[]; loreDiagnostics: string[]; referenceImageId: string; referenceImageUrl: string; animaReference: ReturnType<typeof characterAnimaReference> }> {
   const chat = spindle.permissions.has("chats") ? await spindle.chats.get(chatId, userId) : null
   const characterId = asString(chat?.character_id)
   const visualFolder = (await loadOutputFolders(userId)).find((folder) =>
@@ -5327,7 +5551,10 @@ async function applyCharacterLayer(
     : null
   const renderSettings = await loadRenderSettings(userId)
   const liveProfile = inheritWorkspaceStyle ? await loadStudioGenerationProfile(userId) : null
-  const style = renderSettings.styles.find(item => item.id === ((includeCharacter ? activeLook?.styleId || visualFolder?.binding?.styleId : "") || asString(liveProfile?.recordHints?.styleId)))
+  const lookStyleId = includeCharacter ? activeLook?.styleId : ""
+  const characterStyleId = includeCharacter ? visualFolder?.binding?.styleId : ""
+  const style = renderSettings.styles.find(item => item.id === (lookStyleId || characterStyleId || asString(liveProfile?.recordHints?.styleId)))
+  const selectedStyle = renderStyleReceipt(style, lookStyleId ? "look" : characterStyleId ? "character" : "workspace")
   const generationRecipe = resolveGenerationConfig({ style, characterBase: includeCharacter ? visualFolder?.binding : undefined, characterLook: activeLook })
   const styleStack = stackPresets.find(item => item.id === style?.loraStackId)?.items || []
   const activeLookStackPreset = activeLook?.stackPresetId
@@ -5471,6 +5698,8 @@ async function applyCharacterLayer(
       if (layer && !contains(layer)) prompt = [layer, prompt].filter(Boolean).join(", ")
     }
     if (includeCharacter && !includePersona && (automation.promptMode === "pov" || /\b(?:pov|first[- ]person)\b/i.test(prompt))) prompt = normalizePovLanguage(prompt)
+    const addition = style?.positiveAppend?.trim()
+    if (addition && !prompt.toLowerCase().includes(addition.toLowerCase())) prompt = [prompt, addition].filter(Boolean).join(", ")
   }
   // No serialized JSON is edited here. Raw comma cleanup remains only for legacy inputs.
   if (!scenePlan) prompt = prompt.replace(/(?:\s*,\s*){2,}/g, ", ").replace(/^\s*,\s*|\s*,\s*$/g, "").trim()
@@ -5517,6 +5746,7 @@ async function applyCharacterLayer(
   }
   return {
     family, compilerDiagnostics, mossLayout,
+    renderStyle: selectedStyle,
     generationRecipe,
     prompt,
     negativePrompt: [...new Set(negativeLayers)].join(", "),
@@ -5602,12 +5832,22 @@ async function ensureCharacterOutputFolder(
   await persistOutputFolders(folders, userId)
 }
 
+function taggedDisplayRatio(job: TaggedImageJob): number {
+  const params = asRecord(asRecord(job.generationInput).parameters)
+  const width = Number(params.width), height = Number(params.height)
+  const [x, y] = (cleanAspect(job.aspect) || "4:3").split(":").map(Number)
+  const ratio = width > 0 && height > 0 ? width / height : x / y
+  return Number.isFinite(ratio) && ratio >= .1 && ratio <= 10 ? ratio : x / y
+}
+
 function taggedJobPublic(job: TaggedImageJob): JsonObject {
   return {
     id: job.id,
     key: job.key,
     tagFingerprint: stableTextHash(job.attachmentFullMatch || job.fullMatch),
     packetFingerprint: stableTextHash(taggedPacketIdentity(job.attachmentFullMatch || job.fullMatch)),
+    authoredPacketFingerprint: stableTextHash(taggedPacketIdentity(job.fullMatch)),
+    displayRatio: taggedDisplayRatio(job),
     draftImageId: job.draftImage?.id || "",
     finalImageId: job.finalImage?.id || "",
     swipeId: job.swipeId,
@@ -5873,6 +6113,49 @@ async function removeTaggedImageFromChat(
   })
 }
 
+// Delete only outputs generated by this completed automatic attempt. The
+// attachment write alone is not a deletion receipt: read back the final figure
+// and all swipes before touching the source. Preserve deliberately reused art.
+async function cleanupAttachedFinalizeDrafts(job: TaggedImageJob, draftId: string, supersededIds: string[], userId?: string): Promise<string[]> {
+  const deleted: string[] = []
+  const candidates = [...new Set(supersededIds)].filter(id => id && id !== job.imageId)
+  for (const id of candidates) {
+    try {
+      if (removedTaggedJobs.has(job.id)) break
+      const rows = await loadTaggedImageJobs(userId)
+      const current = rows.find(item => item.id === job.id)
+      if (!current?.inserted || current.imageId !== job.imageId || current.clientJobId !== job.clientJobId || current.messageId !== job.messageId || current.swipeId !== job.swipeId) break
+      const messages = await spindle.chat.getMessages(job.chatId)
+      const target = findTaggedMessageTarget(messages, job)
+      if (!target || asString(taggedImageAttachment(target, job).imageId) !== job.imageId || !replaceAttachedTaggedImage(asString(target.content), job, "", job.imageUrl, true).replaced) break
+      const folders = await loadOutputFolders(userId)
+      const explicitReferences = [await readCastLibrary(userId), (await readGenesisJobs(userId)).filter(item => item.status !== "ready"), await spindle.userStorage.getJson("expression-set.json", { fallback: null, userId }), await spindle.userStorage.getJson("expression-bank.json", { fallback: null, userId }), await loadStudioGenerationProfile(userId), await spindle.userStorage.getJson("persona-visual-presets.json", { fallback: null, userId }), rows.filter(item => item.id !== job.id), messages]
+      if (finalizeProtected(userId, `inline-${job.id}`).has(id) || folders.some(folder => (folder.id === FAVORITES_FOLDER_ID && folder.imageIds.includes(id)) || (folder.binding && JSON.stringify(folder.binding).includes(id))) || explicitReferences.some(value => (JSON.stringify(value) || "").includes(id))) {
+        traceTaggedLifecycle("finalize-draft-retained", { ...job, imageId: id }, "referenced", userId)
+        continue
+      }
+      if (!await spindle.images.delete(id, userId)) {
+        traceTaggedLifecycle("finalize-draft-retained", { ...job, imageId: id }, "delete-refused", userId)
+        continue
+      }
+      deleted.push(id)
+      traceTaggedLifecycle("finalize-draft-deleted", { ...job, imageId: id }, undefined, userId)
+      // Keep the permanent asset lineage. Only remove current library records.
+      await deleteGenerationRecord(id, userId)
+      await moveOutputToFolder(id, "", userId)
+    } catch (error) {
+      spindle.log.warn(`Could not clean finalized draft ${id}: ${String(error)}`)
+      traceTaggedLifecycle("finalize-draft-cleanup-failed", { ...job, imageId: id }, undefined, userId)
+    }
+  }
+  if (deleted.includes(draftId)) {
+    job.draftImage = undefined
+    await upsertTaggedImageJob(job, userId)
+    sendTaggedJobState(job, userId)
+  }
+  return deleted
+}
+
 async function finalizeTaggedImageJob(job: TaggedImageJob, userId?: string, expectedImageId?: string): Promise<boolean> {
   const settled = settledTaggedSources.get(job.id)
   if (settled) applyTaggedSourceSettlement(job, settled)
@@ -5913,7 +6196,7 @@ async function finalizeTaggedImageJob(job: TaggedImageJob, userId?: string, expe
         (job.output === "url" && content.includes(job.imageUrl)))) return false
     job.swipeId = cleanTaggedSwipeId(target.studioSwipeId)
     const alt = job.alt || `Generated illustration for ${job.slot}`
-    const markup = job.output === "url" ? job.imageUrl : `<figure data-swarm-studio-image="true" data-swarm-studio-job-id="${escapeHtmlAttribute(job.id)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" tabindex="0" style="position:relative;display:block;width:100%;height:100%;margin:0;"><img src="${escapeHtmlAttribute(job.imageUrl)}" alt="${escapeHtmlAttribute(alt)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" data-swarm-studio-fit="cover" loading="lazy" style="display:block;width:100%;height:100%;min-width:100%;min-height:100%;max-width:none;max-height:none;object-fit:cover;object-position:center;"><span data-swarm-studio-inline-action="true" tabindex="0" role="button" aria-label="Illustration actions for ${escapeHtmlAttribute(alt)}">↻</span></figure>`
+    const markup = job.output === "url" ? job.imageUrl : `<figure data-swarm-studio-image="true" data-swarm-studio-job-id="${escapeHtmlAttribute(job.id)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" data-no-island="true" data-swarm-studio-display-ratio="true" tabindex="0" style="position:relative;display:block;width:100%;height:auto;aspect-ratio:${taggedDisplayRatio(job)};margin:0;overflow:hidden;min-height:0;"><img src="${escapeHtmlAttribute(job.imageUrl)}" alt="${escapeHtmlAttribute(alt)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" data-swarm-studio-fit="cover" loading="lazy" style="position:absolute;inset:0;display:block;width:100%;height:100%;min-width:100%;min-height:100%;max-width:none;max-height:none;object-fit:cover;object-position:center;"><span data-swarm-studio-inline-action="true" tabindex="0" role="button" aria-label="Illustration actions for ${escapeHtmlAttribute(alt)}">↻</span></figure>`
     const replacement = expectedImageId
       ? replaceAttachedTaggedImage(content, job, markup, previousImageUrl, true)
       : replaceTaggedImagePlaceholder(content, job, markup, previousImageUrl)
@@ -6299,7 +6582,7 @@ async function runTaggedImageJob(
             }
             const timing = await loadLatestSwarmGenerationMetadata(connection, token, { ...input, studioMetadata: result.studioMetadata }, totalMs, userId)
             traceSwarmReportedTiming(job.clientJobId, timing, asString(draftResult.imageId), userId)
-            const saved = await saveGenerationRecord(draftResult, input, { ...asRecord(profile?.recordHints), source: "message-tag" }, timing, userId)
+            const saved = await saveGenerationRecord(draftResult, input, { ...asRecord(profile?.recordHints), renderStyle: characterLayer.renderStyle, source: "message-tag" }, timing, userId)
             traceTaggedLifecycle("history-saved", job, undefined, userId)
             return saved
           })(),
@@ -6336,35 +6619,40 @@ async function runTaggedImageJob(
     // Preserve draft-before-final publication order, even if the library
     // refresh took its entire bounded budget. Chat already has the draft.
     await publication
-    let autoFinalized = false
+    let autoFinalized = false, attemptedFinalize=false
     if (inserted && job.output === "inline" && automation.autoFinalizeInline && record !== null && !removedTaggedJobs.has(job.id)) {
       try {
         const connection = await connectionForTaggedProfile(
           job.generationInput ? { input: job.generationInput, recordHints: {}, updatedAt: job.updatedAt } : profile,
           userId,
         )
-        const savedUpscale = await readStudioUpscaleSettings(connection.id, userId)
-        if (hasConfiguredStudioUpscale(savedUpscale)) {
+        const savedUpscale = automation.inlineFinalizeRecipe ? undefined : await readStudioUpscaleSettings(connection.id, userId)
+        if (automation.inlineFinalizeRecipe || (savedUpscale && hasConfiguredStudioUpscale(savedUpscale))) {
+          attemptedFinalize=true
           const draftImage = { id: job.imageId, url: job.imageUrl }
-          const final = await upscaleOutput(job.imageId, connection, userId, job, undefined, savedUpscale)
+          let final = automation.inlineFinalizeRecipe
+            ? await runAttachedFinalizeRecipe(job, connection, automation.inlineFinalizeRecipe, record, userId)
+            : { ...await upscaleOutput(job.imageId, connection, userId, job, undefined, savedUpscale), supersededIds: [draftImage.id] }
+          if (final.id === draftImage.id) throw new Error("Finalize returned the original image.")
+          const delivery=await optimizeDeliveryImage(final.id,userId)
+          if(delivery.optimized)final={...final,id:delivery.id,url:delivery.url}
           // If filing is still outstanding, retain the draft rather than
           // racing a delayed folder write against image deletion.
           const deleteDraft = filingFinished && automation.deleteDrafts === true && spindle.permissions.has("images")
           const updated = {
             ...job,
-            draftImage: deleteDraft ? undefined : draftImage,
+            draftImage,
             finalImage: { id: final.id, url: final.url },
             imageId: final.id,
             imageUrl: final.url,
           }
-          if (await finalizeTaggedImageJob(updated, userId, deleteDraft ? draftImage.id : undefined)) {
+          if (await finalizeTaggedImageJob(updated, userId, automation.inlineFinalizeRecipe || deleteDraft ? draftImage.id : undefined)) {
             Object.assign(job, updated)
             autoFinalized = true
-            if (deleteDraft && await spindle.images.delete(draftImage.id, userId)) {
-              await deleteGenerationRecord(draftImage.id, userId)
-              await moveOutputToFolder(draftImage.id, "", userId)
-              await setOutputsFavorite([draftImage.id], false, userId)
-            }
+            let deletedIds: string[] = []
+            if (deleteDraft) deletedIds = await cleanupAttachedFinalizeDrafts(job, draftImage.id, final.supersededIds, userId)
+            else if (automation.deleteDrafts) traceTaggedLifecycle("finalize-draft-retained", job, "filing-or-permission", userId)
+            spindle.sendToFrontend({ type: "inline_finalize_completed", data: { draftId: draftImage.id, finalId: final.id, finalUrl: final.url, deletedIds, record: (await loadGenerationRecords(userId)).find(item => item.imageId === final.id) } }, userId)
           } else if (!removedTaggedJobs.has(job.id)) {
             const current = (await loadTaggedImageJobs(userId)).find(item => item.id === job.id)
             if (current?.imageId === draftImage.id && current.inserted) {
@@ -6376,6 +6664,21 @@ async function runTaggedImageJob(
         }
       } catch (error) {
         spindle.log.warn(`Could not auto-finalize inline image ${job.id}: ${error instanceof Error ? error.message : String(error)}`)
+      } finally {
+        if (automation.inlineFinalizeRecipe) finalizeLease(userId, `inline-${job.id}`, [], true)
+      }
+    }
+    // When no refinement chain completed, the attached base is the terminal
+    // delivery image. Optimize only after publication and compare-and-swap.
+    if(inserted&&!autoFinalized&&!attemptedFinalize&&record!==null&&!removedTaggedJobs.has(job.id)){
+      const currentId=job.imageId,delivery=await optimizeDeliveryImage(currentId,userId)
+      if(delivery.optimized&&delivery.id!==currentId&&!removedTaggedJobs.has(job.id)){
+        // Delivery encoding is not AI finalization. Keep the Finalize action available.
+        const updated={...job,imageId:delivery.id,imageUrl:delivery.url}
+        if(await finalizeTaggedImageJob(updated,userId,currentId)){
+          Object.assign(job,updated)
+          spindle.sendToFrontend({type:"inline_finalize_completed",data:{draftId:currentId,finalId:delivery.id,finalUrl:delivery.url,deletedIds:[],record:delivery.record}},userId)
+        }
       }
     }
     if (inserted && automation.completionToast && typeof spindle.toast?.success === "function") {
@@ -6612,7 +6915,7 @@ async function requestTaggedImageGenerationUnlocked(payload: any, userId?: strin
 // AI recipe, while manual fallback behavior remains available for older installs.
 interface StudioUpscaleSettings {
   mode: "model" | "saved" | "custom"
-  factor: 2 | 3 | 4
+  factor: 1 | 2 | 3 | 4
   model: string
   workflow: string
   imageParam: string
@@ -6624,7 +6927,7 @@ function normalizeStudioUpscaleSettings(value: unknown): StudioUpscaleSettings {
   const factor = Number(raw.factor)
   return {
     mode: raw.mode === "saved" || raw.mode === "custom" ? raw.mode : "model",
-    factor: factor === 3 || factor === 4 ? factor : 2,
+    factor: factor === 1 || factor === 3 || factor === 4 ? factor : 2,
     model: asString(raw.model).trim().slice(0, 500),
     workflow: asString(raw.workflow).trim().slice(0, 500),
     imageParam: asString(raw.imageParam).trim().slice(0, 200),
@@ -6978,6 +7281,17 @@ export function encodedImageDimensions(bytes: Uint8Array, mime: string): { width
   return null
 }
 
+// Preserve the previous 16 MP source budget while admitting tall or wide artwork.
+export function validateStudioDerivativeDimensions(width:number,height:number,operation:"remove-background"|"upscale"|"workflow",factor:number):void {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || Math.max(width,height) > 8192 || width*height > 16_777_216) {
+    throw new Error(`Source image dimensions ${Number.isFinite(width) ? width : "unknown"} × ${Number.isFinite(height) ? height : "unknown"} are invalid or exceed the 8192px / 16 MP source safety limit. Use a smaller source.`)
+  }
+  // Custom/saved workflow outputs are determined by their own graph.
+  if (operation === "upscale" && (![1,2,3,4].includes(factor) || width*factor > 8192 || height*factor > 8192 || width*height*factor*factor > 36_000_000)) {
+    throw new Error("That upscale would exceed the 8192px / 36-megapixel output safety limit. Try a lower factor or smaller source.")
+  }
+}
+
 async function upscaleOutput(imageId: string, connection: SwarmConnection, userId?: string, job?: TaggedImageJob,
   controller = new AbortController(), requestedSettings?: unknown, operation?: "remove-background",
   onProgress?: (data: ImageGenerationProgress) => void, surface = job ? "inline" : "main_studio") {
@@ -6999,14 +7313,8 @@ async function upscaleOutput(imageId: string, connection: SwarmConnection, userI
   const encoded = encodedImageDimensions(pixels, mimeType)
   const width = encoded?.width ?? Number(image.width)
   const height = encoded?.height ?? Number(image.height)
-  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || Math.max(width, height) > 4096) {
-    throw new Error(`Source image dimensions ${Number.isFinite(width) ? width : "unknown"} × ${Number.isFinite(height) ? height : "unknown"} are invalid or exceed 4096px per side. Resume after the source is available or use a smaller source.`)
-  }
   const settings = requestedSettings === undefined ? null : normalizeStudioUpscaleSettings(requestedSettings)
-  if (settings && !operation && (width * settings.factor > 8192 || height * settings.factor > 8192 ||
-    width * height * settings.factor * settings.factor > 36_000_000)) {
-    throw new Error("That upscale would exceed the 8192px / 36-megapixel output safety limit. Try a lower factor or smaller source.")
-  }
+  validateStudioDerivativeDimensions(width, height, operation || (!settings || settings.mode === "model" ? "upscale" : "workflow"), settings?.factor ?? 2)
   let binary = ""
   for (let offset = 0; offset < pixels.length; offset += 8192) binary += String.fromCharCode(...pixels.subarray(offset, offset + 8192))
   if (!binary) throw new Error("The source image is empty.")
@@ -7058,6 +7366,7 @@ async function upscaleOutput(imageId: string, connection: SwarmConnection, userI
       upscaleWorkflow: settings?.mode === "saved" ? settings.workflow : "",
     },
   }, {
+    renderStyle: original?.renderStyle ? {...original.renderStyle,inherited:true} : undefined,
     workflow: operation === "remove-background" ? "Expression background removal" : recipe.workflow,
     initImageId: imageId,
     initImageLabel: asString(image.original_filename),
@@ -7124,7 +7433,7 @@ async function processFolderExpression(payload: JsonObject, controller: AbortCon
       : savedBackground ? "Choose a saved background-removal workflow and its image input." : "Paste a background-removal API graph.")
   }
   const factor = payload.factor
-  if (!remove && settings.mode === "model" && (factor === 2 || factor === 3 || factor === 4)) settings.factor = factor
+  if (!remove && settings.mode === "model" && (factor === 1 || factor === 2 || factor === 3 || factor === 4)) settings.factor = factor
   const result = await upscaleOutput(imageId, connection, userId, undefined, controller, settings, remove ? "remove-background" : undefined, onProgress, "expression")
   return { id: result.id, url: result.url }
 }
@@ -7135,13 +7444,13 @@ interface InlineVariantSelectionOptions {
   replacementId?: string
 }
 
-async function readAttachedInlineJob(jobId: string, expectedImageId: string, userId?: string): Promise<TaggedImageJob> {
+async function readAttachedInlineJob(jobId: string, expectedImageId: string, userId?: string, allowActiveRead = false): Promise<TaggedImageJob> {
   const job = (await loadTaggedImageJobs(userId)).find(item => item.id === jobId)
   if (job && !job.inserted && !runningTaggedJobs.has(job.id) && !pendingTaggedJobs.has(job.id) && !taggedFinalizeRetries.has(job.id)) {
     await recoverCommittedInlineImage(job)
   }
   if (!job || job.status !== "ready" || !job.inserted || !expectedImageId || job.imageId !== expectedImageId
-      || runningTaggedJobs.has(job.id) || pendingTaggedJobs.has(job.id)) {
+      || (!allowActiveRead && (runningTaggedJobs.has(job.id) || pendingTaggedJobs.has(job.id)))) {
     throw new Error("Choose the currently attached Studio illustration.")
   }
   return job
@@ -7152,6 +7461,16 @@ async function readOwnedInlineOutput(imageId: string, userId?: string): Promise<
   const image = imageId && await spindle.images.get(imageId, { onlyOwned: true, specificity: "full", userId })
   if (!image || !asString(image.url).trim()) throw new Error("That Lumiverse-owned output could not be found.")
   return asRecord(image)
+}
+
+// Finalize an optimized base from its retained, owned lossless working source.
+// Inline attachments and Expression Studio still compare the displayed derivative ID.
+async function deliveryWorkingSource(id:string,userId?:string,records?:GenerationRecord[]):Promise<string>{
+  const record=(records??await loadGenerationRecords(userId)).find(row=>row.imageId===id)
+  const parent=record?.initImageId
+  if(record?.studioMetadata?.studio_stage!=="delivery_optimized"||!parent||parent===id)return id
+  const image=await spindle.images.get(parent,{onlyOwned:true,specificity:"full",userId})
+  return image&&["image/png","image/jpeg"].includes(asString(image.mime_type))?parent:id
 }
 
 async function selectInlineVariant(
@@ -7190,12 +7509,19 @@ async function selectInlineVariant(
       )
       // Inline finalization inherits the user's configured AI recipe; old installations
       // retain their existing Lanczos finalizer until an AI workflow is selected.
-      const savedUpscale = await readStudioUpscaleSettings(connection.id, userId)
-      const configuredUpscale = hasConfiguredStudioUpscale(savedUpscale)
-      const final = await upscaleOutput(job.imageId, connection, userId, job, controller,
-        configuredUpscale ? savedUpscale : undefined)
+      const automation = await loadTagAutomationConfig(userId)
+      const savedUpscale = automation.inlineFinalizeRecipe ? undefined : await readStudioUpscaleSettings(connection.id, userId)
+      const configuredUpscale = !!savedUpscale && hasConfiguredStudioUpscale(savedUpscale)
+      const workingId=await deliveryWorkingSource(job.imageId,userId)
       controller.signal.throwIfAborted()
-      next = { id: final.id, url: final.url }
+      const final = automation.inlineFinalizeRecipe
+        ? await runAttachedFinalizeRecipe(job, connection, automation.inlineFinalizeRecipe,
+            (await loadGenerationRecords(userId)).find(item => item.imageId === workingId), userId, controller, workingId)
+        : await upscaleOutput(workingId, connection, userId, job, controller, configuredUpscale ? savedUpscale : undefined)
+      controller.signal.throwIfAborted()
+      const delivery=await optimizeDeliveryImage(final.id,userId,false,controller.signal)
+      controller.signal.throwIfAborted()
+      next = { id: delivery.id, url: delivery.url }
       job.draftImage = { id: job.imageId, url: job.imageUrl }
       job.finalImage = next
     }
@@ -7214,10 +7540,11 @@ async function selectInlineVariant(
     }
     throw new Error("The selected chat image changed before the version could be switched.")
   } catch (error) {
-    if (inlineUpscaleControllers.get(key)?.signal.aborted) return "Stopped waiting for the upscale. The draft stayed in chat."
+    if (inlineUpscaleControllers.get(key)?.signal.aborted) return "Stopped finalization. The draft stayed in chat."
     throw error
   } finally {
     inlineUpscaleControllers.delete(key)
+    finalizeLease(userId, `inline-${jobId}`, [], true)
     upscalingImages.delete(key)
   }
 }
@@ -7446,6 +7773,7 @@ async function listOutputs(
   offset = 0,
   limit = HISTORY_PAGE_SIZE,
   allChats = false,
+  includeMetadata = true,
 ): Promise<{ outputs: any[]; total: number; offset: number; limit: number }> {
   const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit) || HISTORY_PAGE_SIZE))
   const safeOffset = Math.max(0, Math.trunc(offset) || 0)
@@ -7462,17 +7790,21 @@ async function listOutputs(
   if (!allChats && activeChat?.id) options.chatId = activeChat.id
   const response = await spindle.images.list(options)
   const outputs = Array.isArray(response?.data) ? response.data : []
-  const records = await loadGenerationRecords(userId)
-  const byId = new Map(records.filter((record) => record.imageId).map((record) => [record.imageId, record]))
   return {
-    outputs: outputs.map((output: any) => ({
-      ...output,
-      studioMetadata: byId.get(asString(output?.id)) || null,
-    })),
+    outputs: includeMetadata ? await attachOutputMetadata(outputs, userId) : outputs,
     total: Math.max(outputs.length, Number(response?.total) || 0),
     offset: safeOffset,
     limit: safeLimit,
   }
+}
+
+// Attach one consistent generation-record snapshot to a result set. Large
+// Library enumerations read and index the registry once, not once per page.
+async function attachOutputMetadata(outputs: any[], userId?: string): Promise<any[]> {
+  if (!outputs.length) return outputs
+  const records = await loadGenerationRecords(userId)
+  const byId = new Map(records.filter(record => record.imageId).map(record => [record.imageId, record]))
+  return outputs.map(output => ({ ...output, studioMetadata: byId.get(asString(output?.id)) || null }))
 }
 
 // Scene references need ownership/availability, not full-resolution pixels.
@@ -7482,7 +7814,11 @@ async function listOutputs(
 const CAST_BACKGROUND_FOLDER = "cast-background-assets"
 const CAST_BACKGROUND_RECEIPTS = "cast-background-receipts.json"
 interface ManualBackgroundSettings { checkpoint?:string; recipe:GenerationRecipe; aspect:string; seed:number; negative:string; stackId:string }
-interface CastBackgroundJob {groupId:string;key:string;status:string;error?:string;step?:number;totalSteps?:number;imageId?:string;name?:string;candidateId?:string}
+interface CastBackgroundVariantTarget {sceneKey:string;condition:CastLocationVariant;baseId:string;expectedId:string;creativity:number}
+interface CastBackgroundRequest {variant?:CastBackgroundVariantTarget;groupId:string;key:string;name:string;prompt:string;chatId?:string;source?:string;stage?:boolean;manual?:ManualBackgroundSettings}
+interface CastBackgroundJob {variant?:CastBackgroundVariantTarget;groupId:string;key:string;status:string;error?:string;step?:number;totalSteps?:number;imageId?:string;name?:string;candidateId?:string;runId:string;retryable?:boolean}
+const castBackgroundRequestsByJob = new WeakMap<CastBackgroundJob,CastBackgroundRequest>()
+let castBackgroundAttempt = 0
 const castBackgroundJobs = new Map<string, CastBackgroundJob>()
 function cleanManualBackgroundSettings(raw:unknown):ManualBackgroundSettings {
   const value=asRecord(raw),requested=asRecord(value.recipe),recipe=sanitizeGenerationRecipe(requested),seed=value.seed===undefined?-1:Number(value.seed)
@@ -7542,6 +7878,21 @@ async function attachCastBackground(groupId:string,key:string,name:string,imageI
     spindle.sendToFrontend({type:"cast_library_changed",library:await readCastLibrary(userId),backgroundGenerated:true},userId)
   })
  }
+function requireBackgroundVariant(group:StudioCastGroup|undefined,target:CastBackgroundVariantTarget):StudioCastBackground {
+ const bg=group?.backgrounds.find(item=>item.key===target.sceneKey)
+ if(!bg||bg.id!==target.baseId||(bg.variants?.[target.condition]||"")!==target.expectedId)throw new Error("The source location or variant changed. Reopen the location before rendering or accepting.")
+ return bg
+}
+async function attachBackgroundVariant(groupId:string,target:CastBackgroundVariantTarget,imageId:string,userId?:string):Promise<void>{
+ await withTaggedMessageFinalizeLock(castLibraryLock(userId),async()=>{
+  const library=await readCastLibrary(userId),bg=requireBackgroundVariant(library.groups.find(item=>item.id===groupId),target)
+  await archiveCastBackgroundAsset(imageId,userId)
+  bg.variants={...bg.variants,[target.condition]:imageId}
+  try{await spindle.userStorage.setJson("cast-library.json",library,{userId})}
+  catch(error){const saved=await readCastLibrary(userId);if(saved.groups.find(g=>g.id===groupId)?.backgrounds.find(b=>b.key===target.sceneKey&&b.id===target.baseId)?.variants?.[target.condition]!==imageId)throw error}
+  spindle.sendToFrontend({type:"cast_library_changed",library:await readCastLibrary(userId),backgroundGenerated:true},userId)
+ })
+}
 async function reviewCastBackground(groupId:string,key:string,candidateId:string,approve:boolean,userId?:string):Promise<void>{
   const lock=castBackgroundJobKey(userId,groupId,key)
   await withTaggedMessageFinalizeLock(`cast-background-review:${lock}`,async()=>{
@@ -7550,32 +7901,45 @@ async function reviewCastBackground(groupId:string,key:string,candidateId:string
     if(approve){
       if(!spindle.permissions.has("images")||!await availableCastBackground(job.imageId,userId))throw new Error("The candidate image is no longer available.")
       const library=await readCastLibrary(userId),group=library.groups.find(item=>item.id===groupId)
-      if(!group||group.backgrounds.length>=100||group.backgrounds.some(bg=>bg.key===key||bg.aliases.includes(key)))throw new Error("The Cast or scene key changed during review. Keep the image in Outputs and choose another key.")
-      await attachCastBackground(groupId,key,job.name||key,job.imageId,userId,true)
+      if(job.variant)requireBackgroundVariant(group,job.variant)
+      else if(!group||group.backgrounds.length>=100||group.backgrounds.some(bg=>bg.key===key||bg.aliases.includes(key)))throw new Error("The Cast or scene key changed during review. Keep the image in Outputs and choose another key.")
+      const delivery=await optimizeDeliveryImage(job.imageId,userId)
+      if(job.variant)await attachBackgroundVariant(groupId,job.variant,delivery.id,userId)
+      else await attachCastBackground(groupId,key,job.name||key,delivery.id,userId,true)
+      job.imageId=delivery.id
     }
     job.status=approve?"ready":"discarded"
     castBackgroundJobs.delete(lock)
     spindle.sendToFrontend({type:"cast_background_job",data:{...job}},userId)
   })
 }
-async function queueCastBackground(request:{groupId:string;key:string;name:string;prompt:string;chatId?:string;source?:string;stage?:boolean;manual?:ManualBackgroundSettings},userId?:string):Promise<string> {
-  const {groupId,key,name,prompt,chatId,source,stage=false,manual}=request
+async function queueCastBackground(request:CastBackgroundRequest,userId?:string,retryOf?:CastBackgroundJob):Promise<string> {
+  const {groupId,key,name,prompt,chatId,source,stage=false,manual,variant}=request
+  if(variant&&!manual)throw new Error("Location variants require manual review.")
   if(!castKey(groupId)||!castKey(key)||key!==key.toLowerCase()||key==="none"||!name.trim()||!prompt.trim()||prompt.length>4000||/[<>]/.test(prompt))throw new Error("Use a unique scene key and an environment description (no markup).")
   if(!spindle.permissions.has("image_gen")||!spindle.permissions.has("images"))throw new Error("Image generation and image permissions are required.")
   const lock=castBackgroundJobKey(userId,groupId,key)
   const existing=castBackgroundJobs.get(lock)
+  if(variant&&publicCastBackgroundJobs(userId).some(j=>j.groupId===groupId&&j.key!==key&&j.variant?.sceneKey===variant.sceneKey&&j.variant.condition===variant.condition&&["queued","generating","review"].includes(j.status)))throw new Error("A candidate for this variant is already pending. Review it in Backgrounds.")
+  if(existing&&existing.status!=="error"&&JSON.stringify(existing.variant)!==JSON.stringify(variant))throw new Error("This background job key is already in use.")
+  if(retryOf && (existing!==retryOf||existing.status!=="error"||!existing.retryable))throw new Error("That background attempt is no longer eligible for retry.")
   if(existing && ["queued","generating","review"].includes(existing.status))return existing.status==="review"?"review":"pending"
+  if(source && existing?.status==="error" && !retryOf)return "already-requested"
   if(publicCastBackgroundJobs(userId).filter(job=>["queued","generating","review"].includes(job.status)).length>=12)throw new Error("Background queue is full. Let existing scene jobs finish first.")
-  const job:CastBackgroundJob={groupId,key,status:"queued",error:"",step:0,totalSteps:0,imageId:"",...(manual?{name}: {})}
+  const job:CastBackgroundJob={groupId,key,status:"queued",error:"",step:0,totalSteps:0,imageId:"",runId:`${Date.now()}-${++castBackgroundAttempt}`,...(manual?{name}: {}),...(variant?{variant}: {})}
+  castBackgroundRequestsByJob.set(job,structuredClone(request))
   castBackgroundJobs.set(lock,job)
+  const restoreFailed=()=>{if(existing?.status==="error")castBackgroundJobs.set(lock,existing);else castBackgroundJobs.delete(lock)}
   const notify=(preview="")=>spindle.sendToFrontend({type:"cast_background_job",data:{...job,...(preview?{preview}:{})}},userId)
   let manualInherited:Awaited<ReturnType<typeof inheritedCastBackgroundSettings>>|undefined,manualStack:StackPresetItem[]|undefined
   try {
     const library=await readCastLibrary(userId),group=library.groups.find(item=>item.id===groupId)
     if(!group)throw new Error("Choose a saved Cast group.")
+    if(variant&&(!await availableCastBackground(variant.baseId,userId)||/\[\[lore:/i.test(prompt)))throw new Error("Choose an available owned canonical location and omit Lore reference markers.")
     if(source && !await stageBackgroundAllowed(library,group,chatId||"",stage,userId))throw new Error("Inline background generation is not enabled for this Cast.")
-    if(group.backgrounds.some(bg=>bg.key===key||bg.aliases.includes(key))){castBackgroundJobs.delete(lock);return "exists"}
-    if(group.backgrounds.length>=100)throw new Error("This Cast has reached its background limit.")
+    if(variant)requireBackgroundVariant(group,variant)
+    else {if(group.backgrounds.some(bg=>bg.key===key||bg.aliases.includes(key))){restoreFailed();return "exists"}
+    if(group.backgrounds.length>=100)throw new Error("This Cast has reached its background limit.")}
     await checkBackgroundCapacity(userId)
     if(manual){
       // Resolve the inherited profile and explicitly selected stack at submit,
@@ -7584,16 +7948,18 @@ async function queueCastBackground(request:{groupId:string;key:string;name:strin
       if(manual.stackId){const stack=(await loadStackPresets(userId)).find(item=>item.id===manual.stackId);if(!stack)throw new Error("That saved LoRA stack no longer exists.");manualStack=cleanStackPresetItems(stack.items).filter(item=>item.enabled!==false)}
     }
     // Source events can replay after reload. Never spend twice on the same inline request.
-    if(source&&!await reserveCastBackgroundReceipt(source,userId)){castBackgroundJobs.delete(lock);return "already-requested"}
-  }catch(error){castBackgroundJobs.delete(lock);throw error}
+    if(source&&!retryOf&&!await reserveCastBackgroundReceipt(source,userId)){restoreFailed();return "already-requested"}
+  }catch(error){restoreFailed();throw error}
   notify()
+  let providerCompleted=false
   void withTaggedMessageFinalizeLock(`cast-background-render:${userId||"default"}`,async()=>{
     try{
       const latest=await readCastLibrary(userId),group=latest.groups.find(item=>item.id===groupId)
       if(!group)throw new Error("Cast removed before generation began.")
-      if(group.backgrounds.some(bg=>bg.key===key||bg.aliases.includes(key))){job.status="ready";return}
+      if(variant)requireBackgroundVariant(group,variant)
+      else if(group.backgrounds.some(bg=>bg.key===key||bg.aliases.includes(key))){job.status="ready";return}
       if(source&&!await stageBackgroundAllowed(latest,group,chatId||"",stage,userId))throw new Error("Inline background generation was disabled or the Cast changed before rendering.")
-      if(group.backgrounds.length>=100)throw new Error("This Cast has reached its background limit.")
+      if(!variant&&group.backgrounds.length>=100)throw new Error("This Cast has reached its background limit.")
       await checkBackgroundCapacity(userId)
       job.status="generating";notify()
       const inherited=manualInherited||await inheritedCastBackgroundSettings(userId),connection=inherited.connection
@@ -7629,12 +7995,19 @@ async function queueCastBackground(request:{groupId:string;key:string;name:strin
       const positive=isCaptionFamily(family)?`An empty establishing shot for a visual novel background. ${environment}. No people or characters in frame.`:`scenery, no humans, wide establishing shot, ${environment}`
       const negativePrompt=[negative,...(isCaptionFamily(family)?[]:["person, people, human, character, portrait"])].filter(Boolean).join(", ")
       if(!manual?.recipe.width||!manual.recipe.height)applyAspectToParameters(parameters,aspect);parameters.seed=manual?.seed??-1
-      const input:JsonObject={connection_id:connection.id,model,parameters,prompt:normalizePromptSpaces(positive),negativePrompt:normalizePromptSpaces(negativePrompt),clientJobId:await backendUuid(),studioStage:"cast_background",studioSurface:"cast_background",studioCastGroup:groupId,studioBackgroundKey:key,userId}
+      if(variant){
+        const base=await postSource(variant.baseId,userId)
+        if(markers.length)throw new Error("Variant generation uses the canonical location image; omit Lore reference markers.")
+        parameters.referenceImages=[base.reference];parameters.denoise=variant.creativity
+        if(!manual?.recipe.width||!manual.recipe.height){parameters.width=base.width;parameters.height=base.height}
+      }
+      const input:JsonObject={connection_id:connection.id,model,parameters,prompt:normalizePromptSpaces(positive),negativePrompt:normalizePromptSpaces(negativePrompt),clientJobId:await backendUuid(),studioStage:"cast_background",studioSurface:"cast_background",studioCastGroup:groupId,studioBackgroundKey:variant?.sceneKey||key,...(variant?{studioParentImageId:variant.baseId,studioBackgroundVariant:variant.condition}:{}),userId}
       if(manual)job.candidateId=asString(input.clientJobId)
       const started=Date.now(),controller=new AbortController()
       const result=await generateWithProgress(input,controller,asString(input.clientJobId),userId,progress=>{job.step=progress.step;job.totalSteps=progress.totalSteps;notify(progress.preview)})
+      providerCompleted=true
       const timing=await loadLatestSwarmGenerationMetadata(connection,spindle.permissions.has("cors_proxy")?await getMetadataToken(connection.id,userId):null,{...input,studioMetadata:result.studioMetadata},Date.now()-started,userId)
-      const record=await saveGenerationRecord(result,input,{source:"cast-background"},timing,userId)
+      const record=await saveGenerationRecord(result,input,{source:"cast-background",...(variant?{initImageId:variant.baseId,initImageLabel:`Location · ${variant.condition}`}:{})},timing,userId)
       const imageId=castKey(record.imageId)
       let owned=false
       if(imageId)for(let attempt=0;attempt<4;attempt++){
@@ -7642,12 +8015,13 @@ async function queueCastBackground(request:{groupId:string;key:string;name:strin
         if(owned)break
         if(attempt<3)await new Promise(resolve=>setTimeout(resolve,250))
       }
-      if(!imageId||!owned)throw new Error("Swarm completed without an available owned background image. Check the Output Library before retrying.")
+      if(!imageId||!owned||variant?.baseId===imageId||variant?.expectedId===imageId)throw new Error("Swarm completed without a new available owned background image. Check the Output Library before retrying.")
       job.imageId=imageId
       if(manual){job.status="review";return}
-      await attachCastBackground(groupId,key,name,imageId,userId)
-      job.imageId=imageId;job.status="ready"
-    }catch(error){job.status="error";job.error=error instanceof Error?error.message:String(error);spindle.log.warn(`Cast background: ${job.error}`)}
+      const delivery=await optimizeDeliveryImage(imageId,userId)
+      await attachCastBackground(groupId,key,name,delivery.id,userId)
+      job.imageId=delivery.id;job.status="ready"
+    }catch(error){job.status="error";job.retryable=!providerCompleted;job.error=error instanceof Error?error.message:String(error);spindle.log.warn(`Cast background: ${job.error}`)}
     finally{notify();if(job.status==="ready")castBackgroundJobs.delete(lock);else {const failures=[...castBackgroundJobs.entries()].filter(([,item])=>item.status==="error");for(const [id] of failures.slice(0,Math.max(0,failures.length-100)))castBackgroundJobs.delete(id)}}
   })
   return "queued"
@@ -7904,6 +8278,9 @@ function runGenesisJob(job:CastGenesisJob,userId?:string):void {
           record.final=final.id;await update()
         }
         signal.throwIfAborted()
+        const delivery=await optimizeDeliveryImage(record.final!,userId,false,signal)
+        if(delivery.optimized){record.final=delivery.id;await update()}
+        signal.throwIfAborted()
         await registerGenesisExpression(job,label,record.final!,userId)
         job.completed=set.selected.filter(slot=> (slot===label)||Boolean(current.images[slot])).length
         await update()
@@ -7980,7 +8357,105 @@ async function availableCastBackground(id: string, userId?: string): Promise<boo
   return false
 }
 
-async function listLibraryOutputs(userId?: string): Promise<{
+// Library labels describe current Cast use, not a host-wide reverse-reference audit.
+// Include hidden/archived wardrobes, detached identities and all linked casts.
+type ExpressionAssetUsage = "cast" | "original" | "unused" | "unchecked"
+function managedExpressionFolder(id: string): boolean { return id.startsWith("cast:") || id.startsWith("cast-group:") }
+function referenceStringIndex(values: unknown[]): Set<string> {
+  const ids = new Set<string>()
+  const pending = [...values]
+  while (pending.length) {
+    const value = pending.pop()
+    if (typeof value === "string") {
+      ids.add(value)
+      // URLs, HTML and prompt references can contain a canonical image ID.
+      for (const token of value.match(/[a-zA-Z0-9_-]+/g) || []) ids.add(token)
+    } else if (value && typeof value === "object") {
+      for (const entry of Object.values(value)) pending.push(entry)
+    }
+  }
+  return ids
+}
+function expressionUsageIndex(cast: unknown, records: GenerationRecord[], claims: unknown): { current: Set<string>; originals: Set<string>; lineageAvailable: boolean; unresolvedDelivery: Set<string> } | null {
+  const raw = asRecord(cast)
+  if (!Array.isArray(raw.groups) || !Array.isArray(raw.members) || (raw.stash !== undefined && !Array.isArray(raw.stash))) return null
+  // A missing/unreadable provenance registry cannot prove absence of originals.
+  // Read the raw persisted library rather than only active/normalized slots.
+  const current = referenceStringIndex([raw])
+  const imageByAsset = new Map<string,string>(), parents = new Map<string,Set<string>>()
+  const entries = [...(Array.isArray(claims) ? claims : []).map(claim => ({ imageId: asString(claim?.imageId), metadata: asRecord(claim?.metadata), source: "" })),
+    ...records.map(record => ({ imageId: record.imageId, metadata: asRecord(record.studioMetadata), source: record.studioMetadata?.studio_stage === "delivery_optimized" ? record.initImageId : "" }))]
+  for (const entry of entries) {
+    const asset = asString(entry.metadata.studio_asset_id)
+    if (asset && entry.imageId) imageByAsset.set(asset, entry.imageId)
+  }
+  for (const entry of entries) {
+    if (!entry.imageId) continue
+    const ids = parents.get(entry.imageId) || new Set<string>()
+    const parent = imageByAsset.get(asString(entry.metadata.studio_parent_id))
+    if (parent && parent !== entry.imageId) ids.add(parent)
+    if (entry.metadata.studio_stage === "delivery_optimized") {
+      const source = asString(entry.metadata.studio_delivery_source_image_id) || entry.source
+      if (source && source !== entry.imageId) ids.add(source)
+    }
+    if (ids.size) parents.set(entry.imageId, ids)
+  }
+  // Walk retained lineage once, including ancestors whose recent history was evicted.
+  const originals = new Set<string>(), pending = [...parents.keys()].filter(id => current.has(id))
+  while (pending.length) {
+    for (const parent of parents.get(pending.pop()!) || []) {
+      if (!originals.has(parent)) { originals.add(parent); pending.push(parent) }
+    }
+  }
+  const unresolvedDelivery = new Set(entries.filter(entry => current.has(entry.imageId) && entry.metadata.studio_stage === "delivery_optimized" && !parents.has(entry.imageId)).map(entry => entry.imageId))
+  return { current, originals, lineageAvailable: Array.isArray(claims), unresolvedDelivery }
+}
+function expressionAssetUsage(index: ReturnType<typeof expressionUsageIndex>, id: string, ambiguous = false): ExpressionAssetUsage {
+  return !index ? "unchecked" : index.current.has(id) ? "cast" : index.originals.has(id) ? "original" : index.lineageAvailable && !ambiguous ? "unused" : "unchecked"
+}
+function unresolvedExpressionSources(index: ReturnType<typeof expressionUsageIndex>, folders: OutputFolder[]): Set<string> {
+  const uncertain = new Set<string>()
+  if (index?.unresolvedDelivery.size) for (const folder of folders) {
+    if (managedExpressionFolder(folder.id) && folder.imageIds.some(id => index.unresolvedDelivery.has(id))) for (const id of folder.imageIds) uncertain.add(id)
+  }
+  return uncertain
+}
+async function readExpressionUsage(records: GenerationRecord[], userId?: string): Promise<ReturnType<typeof expressionUsageIndex>> {
+  try {
+    // Do not wait for unrelated generation/provenance writes on the Library
+    // startup path. Bound the snapshot read; a failure yields Unchecked.
+    const [cast, claims] = await Promise.all([
+      boundedStudioRead(() => spindle.userStorage.getJson("cast-library.json", { fallback: null, userId })),
+      boundedStudioRead(() => spindle.userStorage.getJson(STUDIO_ASSETS_FILE, { fallback: null, userId })),
+    ])
+    return expressionUsageIndex(cast, records, claims)
+  } catch { return null }
+}
+// The ordinary Library delete remains an explicit general-purpose operation.
+// The expression cleanup path must additionally recheck the scoped status and
+// known local references under the Cast lock, rather than trust a UI snapshot.
+async function expressionCleanupContext(folderId: string, userId?: string) {
+  if (!managedExpressionFolder(folderId)) throw new Error("Choose a managed expression folder.")
+  const [records, folders, jobs, genesis, ...references] = await Promise.all([
+    loadGenerationRecords(userId), loadOutputFolders(userId), loadTaggedImageJobs(userId), readGenesisJobs(userId),
+    ...["expression-set.json", "expression-bank.json", "studio-generation-profile.json", PERSONA_VISUAL_PRESETS_FILE].map(file => spindle.userStorage.getJson(file, { fallback: null, userId })),
+  ])
+  await boundedStudioRead(async () => { await studioAssetWrites.get(userId || "") })
+  const index = await readExpressionUsage(records, userId)
+  if (!index || !index.lineageAvailable) throw new Error("Cast usage could not be checked. Reload Library before deleting.")
+  const folder = folders.find(item => item.id === folderId)
+  if (!folder) throw new Error("The expression folder no longer exists.")
+  const protectedIds = referenceStringIndex([...references, jobs, genesis.filter(job => job.status !== "ready"), ...folders.map(item => item.binding), ...folders.filter(item => !managedExpressionFolder(item.id)).map(item => item.imageIds)])
+  return { index, folderIds: new Set(folder.imageIds), protectedIds, ambiguous: unresolvedExpressionSources(index, folders) }
+}
+
+interface LibraryInventoryPage {
+  outputs: any[]
+  offset: number
+  total: number
+  folders?: OutputFolder[]
+}
+async function listLibraryOutputs(userId?: string, onPage?: (page: LibraryInventoryPage) => void): Promise<{
   outputs: any[]
   total: number
   folders: OutputFolder[]
@@ -7988,20 +8463,36 @@ async function listLibraryOutputs(userId?: string): Promise<{
   const outputs: any[] = []
   let offset = 0
   let total = 0
-  // The image service caps each call at 200. Walk every page so the library
-  // itself is not silently capped at the first 200 owned outputs.
+  // Start the consistent metadata/folder snapshot concurrently with the first host page.
+  // Attach a rejection handler immediately, even if listing itself fails first.
+  const snapshot = Promise.all([spindle.permissions.has("images") ? loadGenerationRecords(userId) : Promise.resolve([]), loadOutputFolders(userId)])
+  void snapshot.catch(() => {})
+  let byId: Map<string, GenerationRecord> | undefined
+  let folders: OutputFolder[] = []
+  let expressionIds = new Set<string>()
+  let usage: ReturnType<typeof expressionUsageIndex> = null
+  let uncertain = new Set<string>()
+  // The image service caps each call at 200. Preserve the existing 100-page bound.
   for (let pageIndex = 0; pageIndex < 100; pageIndex++) {
-    const page = await listOutputs(userId, null, offset, 200, true)
-    outputs.push(...page.outputs)
+    const page = await listOutputs(userId, null, offset, 200, true, false)
+    if (!byId) {
+      const [records, listedFolders] = await snapshot
+      byId = new Map(records.filter(record => record.imageId).map(record => [record.imageId, record]))
+      folders = listedFolders
+      expressionIds = new Set(folders.filter(folder => managedExpressionFolder(folder.id)).flatMap(folder => folder.imageIds))
+      if (expressionIds.size) { usage = await readExpressionUsage(records, userId); uncertain = unresolvedExpressionSources(usage, folders) }
+    }
     total = Math.max(total, page.total)
-    offset += page.outputs.length
-    if (!page.outputs.length || page.outputs.length < page.limit || offset >= total) break
+    const annotated = page.outputs.map(output => {
+      const id = asString(output?.id)
+      return { ...output, studioMetadata: byId!.get(id) || null, ...(expressionIds.has(id) ? { castUsage: expressionAssetUsage(usage, id, uncertain.has(id)) } : {}) }
+    })
+    outputs.push(...annotated)
+    onPage?.({ outputs: annotated, offset, total, ...(offset === 0 ? { folders } : {}) })
+    offset += annotated.length
+    if (!annotated.length || annotated.length < page.limit || offset >= total) break
   }
-  return {
-    outputs,
-    total: Math.max(total, outputs.length),
-    folders: await loadOutputFolders(userId),
-  }
+  return { outputs, total: Math.max(total, outputs.length), folders }
 }
 
 function collectConnectionModels(value: unknown, models: Map<string, string>, depth = 0): void {
@@ -8066,97 +8557,173 @@ async function listParserModels(connectionId: string, userId?: string): Promise<
   }
 }
 
-async function bootstrap(userId?: string): Promise<JsonObject> {
+async function bootstrap(userId?: string, deferModels = false): Promise<JsonObject> {
   const permissions = permissionSnapshot()
   const profile = await loadStudioGenerationProfile(userId)
   await pushStudioProfileMacros(profile, userId)
   await refreshContextMacros(userId)
-  const allConnections = permissions.imageGen
-    ? await spindle.imageGen.listConnections(userId)
-    : []
-  const connections = (Array.isArray(allConnections) ? allConnections : [])
-    .filter((connection: any) => connection?.provider === "swarmui")
-  let parserConnections: any[] = []
-  if (permissions.generation) {
+  // Macro publication stays ordered. The subsequent account-scoped reads
+  // are independent; do not add their host round trips serially to startup.
+  const activeChatPromise = Promise.resolve(permissions.chats ? spindle.chats.getActive(userId) : null)
+  const parserConnectionsPromise = (async (): Promise<any[]> => {
+    if (!permissions.generation) return []
     try {
       const listed = await spindle.connections.list(userId)
-      parserConnections = Array.isArray(listed) ? listed : []
+      return Array.isArray(listed) ? listed : []
     } catch (error) {
       reportBackendError("Could not list parser connections", error)
       spindle.log.warn(`Could not list parser connections: ${error instanceof Error ? error.message : String(error)}`)
+      return []
     }
-  }
-
-  const activeChat = permissions.chats
-    ? await spindle.chats.getActive(userId)
-    : null
-  const outputPage = await listOutputs(userId, activeChat)
-
+  })()
+  const [allConnections, parserConnections, activeChat, outputPage, renderSettings, stackPresets,
+    outputFolders, tagAutomation, retention, outputOptimization, characterBaseTags, chatVisuals] = await Promise.all([
+    permissions.imageGen ? spindle.imageGen.listConnections(userId) : [],
+    parserConnectionsPromise,
+    activeChatPromise,
+    activeChatPromise.then((chat: any) => listOutputs(userId, chat)),
+    loadRenderSettings(userId),
+    loadStackPresets(userId),
+    loadOutputFolders(userId),
+    loadTagAutomationConfig(userId),
+    readStudioRetention(userId, true),
+    readStudioOptimization(userId),
+    activeChatPromise.then((chat: any) => characterBaseTagState(asString(chat?.character_id), userId)),
+    chatVisualsState(userId, undefined, !deferModels),
+  ])
+  const connections = (Array.isArray(allConnections) ? allConnections : [])
+    .filter((connection: any) => connection?.provider === "swarmui")
   return {
-    renderSettings: await loadRenderSettings(userId),
+    renderSettings,
+    activeRenderStyleId: asString(profile?.recordHints?.styleId),
     permissions,
     connections,
     parserConnections,
     activeChat,
     ...outputPage,
-    stackPresets: await loadStackPresets(userId),
-    outputFolders: await loadOutputFolders(userId),
-    tagAutomation: await loadTagAutomationConfig(userId),
-    characterBaseTags: await characterBaseTagState(asString(activeChat?.character_id), userId),
-    chatVisuals: await chatVisualsState(userId),
+    stackPresets,
+    outputFolders,
+    tagAutomation,
+    skipSwarmSave: retention === true,
+    outputOptimization,
+    characterBaseTags,
+    chatVisuals,
   }
 }
 
-async function loadConnection(connectionId: string, userId?: string): Promise<JsonObject> {
+// Reuse successful catalogs, not provider sessions or jobs. Resolve current
+// connection and authorization before checking the account-scoped cache.
+const CONNECTION_CATALOG_TTL_MS = 5 * 60_000
+const connectionCatalogs = new Map<string, { signature: string; tokenFingerprint: string; expires: number; data: JsonObject }>()
+let connectionCatalogEpoch = 0
+function invalidateConnectionCatalog(connectionId: string, userId?: string): void {
+  connectionCatalogEpoch++
+  for (const mode of [false, true]) connectionCatalogs.delete(generationKey(userId, JSON.stringify([connectionId, mode])))
+}
+async function loadConnection(connectionId: string, userId?: string, deferWorkflows = false, reuseCatalog = false): Promise<JsonObject> {
   const connection = await getConnection(connectionId, userId)
-  const models = await spindle.imageGen.getModels(connectionId, userId)
-  const hasMetadataToken = await spindle.enclave.has(tokenKey(connectionId), userId)
+  const key = generationKey(userId, JSON.stringify([connectionId, deferWorkflows]))
+  const signature = JSON.stringify(connection)
+  const allowed = spindle.permissions.has("image_gen") && spindle.permissions.has("cors_proxy")
+  let tokenFingerprint = "anonymous", cacheable = allowed
+  if (allowed) {
+    try {
+      const token = await getMetadataToken(connectionId, userId)
+      // Do not retain provider credentials in a catalog entry. If hashing is
+      // unavailable on a host, simply bypass reuse for authenticated catalogs.
+      if (token) tokenFingerprint = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))), byte => byte.toString(16).padStart(2, "0")).join("")
+    } catch { cacheable = false }
+  }
+  const entry = connectionCatalogs.get(key)
+  if (reuseCatalog && cacheable && entry && entry.expires > Date.now() && entry.signature === signature && entry.tokenFingerprint === tokenFingerprint) {
+    connectionCatalogs.delete(key); connectionCatalogs.set(key, entry)
+    return { ...entry.data, connection, cachedCatalog: true }
+  }
+  connectionCatalogs.delete(key)
+  const epoch = connectionCatalogEpoch
+  const data = await discoverConnection(connection, userId, deferWorkflows)
+  if (cacheable && epoch === connectionCatalogEpoch && !data.metadataError && !asRecord(data.swarmOptions).workflowError && Array.isArray(data.models) && data.models.length) {
+    connectionCatalogs.set(key, { signature, tokenFingerprint, expires: Date.now() + CONNECTION_CATALOG_TTL_MS, data })
+    pruneMap(connectionCatalogs, 16)
+  }
+  return data
+}
+async function discoverConnection(connection: SwarmConnection, userId?: string, deferWorkflows = false): Promise<JsonObject> {
+  const connectionId = connection.id
+  // Start the native model lookup independently of the Swarm metadata requests.
+  // Establish a shared session before parallel reads to avoid three cold session creations.
+  const metadata = async () => {
+    let loras: LoraMetadata[] = []
+    let checkpoints: CheckpointMetadata[] = []
+    let swarmOptions: SwarmOptions = {
+      samplers: [], schedulers: [], presets: [], parameters: [], canManagePresets: false,
+      workflows: [], workflowError: "",
+    }
+    const metadataErrors: string[] = []
+    if (spindle.permissions.has("cors_proxy")) {
+      try {
+        const token = await getMetadataToken(connectionId, userId)
+        await getSession(connection, token, userId)
+        const results = await Promise.allSettled([
+          listLoras(connection, token, userId),
+          listCheckpoints(connection, token, userId),
+          loadSwarmOptions(connection, token, userId, deferWorkflows),
+        ] as const)
+        if (results[0].status === "fulfilled") loras = results[0].value
+        if (results[1].status === "fulfilled") checkpoints = results[1].value
+        if (results[2].status === "fulfilled") swarmOptions = results[2].value
+        for (const [index, label] of ["LoRA metadata", "checkpoint metadata", "Swarm controls"].entries()) {
+          const result = results[index]
+          if (result.status === "rejected") {
+            reportBackendError(`Could not load SwarmUI ${label}`, result.reason, { connectionId })
+            metadataErrors.push(`${label}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`)
+          }
+        }
+      } catch (error) {
+        reportBackendError("Could not establish SwarmUI metadata session", error, { connectionId })
+        metadataErrors.push(error instanceof Error ? error.message : String(error))
+      }
+    } else {
+      metadataErrors.push("Grant the CORS Proxy permission to load SwarmUI model metadata and previews.")
+    }
+    return { loras, checkpoints, swarmOptions, metadataError: metadataErrors.join(" ") }
+  }
+  const [models, hasMetadataToken, catalogs] = await Promise.all([
+    spindle.imageGen.getModels(connectionId, userId),
+    spindle.enclave.has(tokenKey(connectionId), userId),
+    metadata(),
+  ])
+  return { connection, models: Array.isArray(models) ? models : [], hasMetadataToken, ...catalogs }
+}
 
-  let loras: LoraMetadata[] = []
-  let checkpoints: CheckpointMetadata[] = []
-  let swarmOptions: SwarmOptions = {
-    samplers: [],
-    schedulers: [],
-    presets: [],
-    parameters: [],
-    canManagePresets: false,
-    workflows: [],
-    workflowError: "",
+// Bounded account-scoped staging; only a complete ordered commit creates an image.
+const EDIT_PNG_LIMIT=7_500_000, EDIT_PNG_CHUNK=96*1024, EDIT_PNG_TTL=120_000
+const editPngUploads=new Map<string,{total:number;received:number;chunks:string[];expires:number;timer:ReturnType<typeof setTimeout>}>()
+function dropEditPNG(key:string){const entry=editPngUploads.get(key);if(entry)clearTimeout(entry.timer);editPngUploads.delete(key)}
+function editPNGKey(uploadId:unknown,userId?:string){const id=asString(uploadId);if(!/^[a-zA-Z0-9_-]{1,100}$/.test(id))throw new Error("Invalid PNG transfer ID.");return generationKey(userId,"edit-png:"+id)}
+function appendEditPNG(payload:any,userId?:string):number{
+  if(!spindle.permissions.has("images"))throw new Error("Grant Images permission to save edited artwork.")
+  const key=editPNGKey(payload.uploadId,userId),offset=payload.offset,total=payload.total,chunk=payload.chunk
+  if(!Number.isSafeInteger(total)||total<23||total>EDIT_PNG_LIMIT||!Number.isSafeInteger(offset)||offset<0||typeof chunk!=="string"||!chunk.length||chunk.length>EDIT_PNG_CHUNK||offset+chunk.length>total||chunk.length!==Math.min(EDIT_PNG_CHUNK,total-offset))throw new Error("Invalid PNG transfer chunk.")
+  if(offset===0?!/^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/.test(chunk):!/^[A-Za-z0-9+/=]+$/.test(chunk))throw new Error("Invalid PNG transfer data.")
+  let entry=editPngUploads.get(key)
+  if(entry&&entry.expires<=Date.now()){dropEditPNG(key);entry=undefined}
+  if(!entry){
+    if(offset!==0)throw new Error("PNG transfer expired or started out of order.")
+    if(editPngUploads.size>=16)throw new Error("Too many active PNG transfers. Retry shortly.")
+    const prefix=generationKey(userId,"edit-png:")
+    if([...editPngUploads.keys()].filter(k=>k.startsWith(prefix)).length>=2)throw new Error("Too many active PNG transfers for this account.")
+    entry={total,received:0,chunks:[],expires:0,timer:setTimeout(()=>dropEditPNG(key),EDIT_PNG_TTL)};editPngUploads.set(key,entry)
   }
-  const metadataErrors: string[] = []
-  if (spindle.permissions.has("cors_proxy")) {
-    const token = await getMetadataToken(connectionId, userId)
-    try {
-      loras = await listLoras(connection, token, userId)
-    } catch (error) {
-      reportBackendError("Could not load SwarmUI LoRA metadata", error, { connectionId })
-      metadataErrors.push(error instanceof Error ? error.message : String(error))
-    }
-    try {
-      checkpoints = await listCheckpoints(connection, token, userId)
-    } catch (error) {
-      reportBackendError("Could not load SwarmUI checkpoint metadata", error, { connectionId })
-      metadataErrors.push(error instanceof Error ? error.message : String(error))
-    }
-    try {
-      swarmOptions = await loadSwarmOptions(connection, token, userId)
-    } catch (error) {
-      reportBackendError("Could not load SwarmUI generation controls", error, { connectionId })
-      metadataErrors.push(`Swarm controls: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  } else {
-    metadataErrors.push("Grant the CORS Proxy permission to load SwarmUI model metadata and previews.")
-  }
-
-  return {
-    connection,
-    models: Array.isArray(models) ? models : [],
-    loras,
-    checkpoints,
-    swarmOptions,
-    metadataError: metadataErrors.join(" "),
-    hasMetadataToken,
-  }
+  if(entry.total!==total||entry.received!==offset)throw new Error("PNG transfer chunk arrived out of order.")
+  entry.chunks.push(chunk);entry.received+=chunk.length;entry.expires=Date.now()+EDIT_PNG_TTL
+  clearTimeout(entry.timer);entry.timer=setTimeout(()=>dropEditPNG(key),EDIT_PNG_TTL)
+  return entry.received
+}
+function takeEditPNG(uploadId:unknown,userId?:string):string{
+  const key=editPNGKey(uploadId,userId),entry=editPngUploads.get(key)
+  if(!entry||entry.expires<=Date.now()||entry.received!==entry.total)throw new Error("PNG transfer incomplete or expired. Retry the save.")
+  dropEditPNG(key);return entry.chunks.join("")
 }
 
 async function handleMessage(payload: any, userId?: string): Promise<void> {
@@ -8164,6 +8731,64 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
   const requestId = asString(payload?.requestId)
   try {
     switch (type) {
+      case "optimize_delivery_image": {
+        const id=castKey(payload.imageId);if(!id)throw new Error("Choose a saved image.")
+        const data=await optimizeDeliveryImage(id,userId,payload.force===true,undefined,payload.force!==true)
+        if(payload.workspaceId&&data.optimized)finalizeLease(userId,payload.workspaceId,[id,data.id])
+        spindle.sendToFrontend({type:"edit_result",requestId,data},userId);return
+      }
+      case "commit_cast_delivery_optimization": {
+        const memberId=castKey(payload.memberId),wardrobeKey=castKey(payload.wardrobeKey)||"default"
+        const entries=Array.isArray(payload.entries)?payload.entries:[]
+        if(!memberId||!entries.length||entries.length>64)throw new Error("Choose up to 64 saved expressions to optimize.")
+        const changes=entries.map((entry:any)=>({label:castKey(entry?.label),sourceId:castKey(entry?.sourceId),imageId:castKey(entry?.imageId)})) as {label:string;sourceId:string;imageId:string}[]
+        if(changes.some(entry=>!entry.label||!entry.sourceId||!entry.imageId||entry.sourceId===entry.imageId)||new Set(changes.map(entry=>entry.label)).size!==changes.length)throw new Error("Invalid or duplicate optimization references.")
+        await withTaggedMessageFinalizeLock(castLibraryLock(userId),async()=>{
+          const previous=await readCastLibrary(userId),next=structuredClone(previous)
+          const member=next.members.find(item=>item.id===memberId),wardrobe=member&&castWardrobes(member).find(row=>row.key===wardrobeKey)
+          const records=await loadGenerationRecords(userId)
+          const results:{label:string;applied:boolean;reason?:string}[]=[]
+          let changed=false
+          for(const entry of changes){
+            const physical=wardrobe?.slots[entry.label],current=physical&&member?.images[physical]
+            if(!member||!wardrobe||!castWardrobeAvailable(member,wardrobe)||!physical||!current||(current.id!==entry.sourceId&&current.id!==entry.imageId)){
+              results.push({label:entry.label,applied:false,reason:"Expression changed or removed; optimized copy retained."});continue
+            }
+            const record=records.find(row=>row.imageId===entry.imageId&&row.initImageId===entry.sourceId&&row.studioMetadata?.studio_stage==="delivery_optimized")
+            if(!record||!await spindle.images.get(entry.imageId,{onlyOwned:true,specificity:"sm",userId})){
+              results.push({label:entry.label,applied:false,reason:"Optimized copy is missing or its source could not be verified."});continue
+            }
+            if(current.id!==entry.imageId){member.images[physical]={id:entry.imageId,url:`/api/v1/images/${encodeURIComponent(entry.imageId)}`};changed=true}
+            results.push({label:entry.label,applied:true})
+          }
+          const library=changed?castRegistryReconcile(previous,next):previous
+          if(changed){
+            await spindle.userStorage.setJson("cast-library.json",library,{userId})
+            await syncCastWardrobeFolders(previous,library,userId).catch(error=>spindle.log.warn(`Cast optimized; outfit folder sync failed: ${String(error)}`))
+            spindle.sendToFrontend({type:"cast_library_changed",library,editChanged:true},userId)
+          }
+          spindle.sendToFrontend({type:"cast_result",requestId,data:{library,results}},userId)
+        });return
+      }
+      case "set_output_optimization": {
+        const data=await writeStudioOptimization(payload,userId)
+        spindle.sendToFrontend({type:"output_optimization_result",requestId,data},userId);return
+      }
+      case "set_output_retention": {
+        const skipSwarmSave = await writeStudioRetention(payload?.skipSwarmSave, userId)
+        spindle.sendToFrontend({ type: "output_retention_result", requestId, data: { skipSwarmSave } }, userId)
+        return
+      }
+      case "inline_preview_status": {
+        if (!userId || typeof payload.accepted !== "boolean" || !["size", "format", "scope", "unchanged", "cached"].includes(payload.reason)
+          || !Number.isSafeInteger(payload.previewCharacters) || payload.previewCharacters < 0) return
+        const attemptId = asString(payload.clientJobId)
+        if (!attemptId || attemptId.length > 180) return
+        traceProviderTiming(payload.accepted ? "inline-preview-cached" : "inline-preview-rejected", {
+          attemptId, reason: payload.reason, previewCharacters: payload.previewCharacters,
+        }, userId)
+        return
+      }
       case "read_studio_diagnostics": {
         spindle.sendToFrontend({ type: "studio_diagnostics_result", requestId, data: readStudioDiagnostics(userId, payload.captureId, payload.after) }, userId)
         return
@@ -8222,7 +8847,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         spindle.sendToFrontend({
           type: "bootstrap_result",
           requestId,
-          data: await bootstrap(userId),
+          data: await bootstrap(userId, payload?.deferModels === true),
         }, userId)
         return
       }
@@ -8329,6 +8954,13 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
           }
         }
         spindle.sendToFrontend({ type: "quick_visuals_result", requestId, data: await chatVisualsState(userId, payload?.currentStack, false) }, userId)
+        return
+      }
+      case "get_quick_model_labels": {
+        if (!spindle.permissions.has("image_gen")) throw new Error("Grant Image Generation permission to list model labels.")
+        const connection = await getConnection(asString(payload?.connectionId), userId)
+        const models = await spindle.imageGen.getModels(connection.id, userId)
+        spindle.sendToFrontend({ type: "quick_model_labels_result", requestId, data: { connectionId: connection.id, models: (Array.isArray(models) ? models : []).map(model => ({id: asString(model.id), label: asString(model.label)})).filter(model => model.id) } }, userId)
         return
       }
       case "get_chat_visuals": {
@@ -8571,7 +9203,12 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
       case "postproduction_source": {
         const id=asString(payload.imageId)
         if(!castKey(id)||!spindle.permissions.has("images")||!await spindle.images.get(id,{onlyOwned:true,specificity:"sm",userId}))throw new Error("Choose a saved Studio output you own.")
-        spindle.sendToFrontend({type:"postproduction_result",requestId,data:(await loadGenerationRecords(userId)).find(record=>record.imageId===id)||null},userId);return
+        const records=await loadGenerationRecords(userId)
+        if(payload.workingSource===true){
+          const workingId=await deliveryWorkingSource(id,userId,records)
+          spindle.sendToFrontend({type:"postproduction_result",requestId,data:{image:{id:workingId,url:`/api/v1/images/${encodeURIComponent(workingId)}`},record:records.find(record=>record.imageId===workingId)||null}},userId);return
+        }
+        spindle.sendToFrontend({type:"postproduction_result",requestId,data:records.find(record=>record.imageId===id)||null},userId);return
       }
       case "finalize_recipes":
       case "save_finalize_recipe":
@@ -8601,24 +9238,38 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         try{if(type==="finalize_stage")finalizeLease(userId,payload.workspaceId,[payload.imageId]);const result=await (type==="finalize_stage"?runFinalizeStage:runSmartSelection)(asRecord(payload),controller,progress,userId);if(type==="finalize_stage")finalizeLease(userId,payload.workspaceId,[result.id]);spindle.sendToFrontend({type:"folder_expression_result",requestId,data:result},userId)}catch(error){if(!controller.signal.aborted)throw error;spindle.sendToFrontend({type:"folder_expression_stopped",requestId},userId)}finally{folderExpressionControllers.delete(key)}
         return
       }
+      case "edit_png_chunk": {
+        const received=appendEditPNG(payload,userId)
+        spindle.sendToFrontend({type:"edit_result",requestId,data:{received}},userId);return
+      }
+      case "discard_edit_png": {dropEditPNG(editPNGKey(payload.uploadId,userId));return}
       case "save_local_edit": {
         if(!spindle.permissions.has("images"))throw new Error("Grant Images permission to save edited artwork.")
-        const png=asString(payload.png),sourceId=asString(payload.sourceId),label=asString(payload.label).slice(0,100)
-        if(png.length>7_500_000||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(png))throw new Error("Choose a valid PNG within the editor upload limit.")
-        if(typeof spindle.images.uploadFromDataUrl!=="function")throw new Error("This Lumiverse version does not expose extension image uploads. Download the PNG instead.")
-        const binary=atob(png.slice(png.indexOf(",")+1)),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0)),size=encodedImageDimensions(bytes,"image/png")
-        if(!size||size.width<1||size.height<1||size.width*size.height>16_777_216||Math.max(size.width,size.height)>8192)throw new Error("PNG dimensions exceed the local editor limit.")
+        const png=payload.uploadId!==undefined?takeEditPNG(payload.uploadId,userId):asString(payload.png),sourceId=asString(payload.sourceId),label=asString(payload.label).slice(0,100)
+        const progress=(message:string)=>{if(payload.uploadId!==undefined)spindle.sendToFrontend({type:"folder_expression_progress",requestId,data:{message}},userId)}
+        progress("Validating image and original artwork…")
+        const format=/^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/.exec(png)?.[1]
+        if(png.length>7_500_000||!format)throw new Error("Choose a valid PNG or WebP within the editor upload limit.")
+        if(typeof spindle.images.uploadFromDataUrl!=="function")throw new Error("This Lumiverse version does not expose extension image uploads. Download the image instead.")
+        const binary=atob(png.slice(png.indexOf(",")+1)),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0)),size=encodedImageDimensions(bytes,`image/${format}`)
+        if(!size||size.width<1||size.height<1||size.width*size.height>16_777_216||Math.max(size.width,size.height)>8192)throw new Error("Image header or dimensions exceed the local editor limit.")
+        const formatLabel=format==="webp"?"WebP":"PNG"
         const source=sourceId?await spindle.images.get(sourceId,{specificity:"full",...(payload.operation==="finalize-despill"?{onlyOwned:true}:{}),userId}):null
         if(sourceId&&!source)throw new Error("The original image is no longer available; download your PNG to preserve the edit.")
         const input:JsonObject={studioStage:"local_edit",studioSurface:payload.operation==="finalize-despill"?"finalize":"edit",studioParentImageId:sourceId,parameters:{width:size.width,height:size.height,rawRequestOverride:'{"donotsave":true}'}}
+        progress("Preparing image provenance…")
         const metadata=await tagStudioGeneration(input,userId)
-        const filename=(label.replace(/[^a-zA-Z0-9 _.-]/g,"-").replace(/\.(png|jpg|jpeg|webp)$/i,"").trim()||"Artwork")+" - edit.png"
+        if(format==="webp")metadata.studio_encoded_bytes=String(bytes.length)
+        const filename=(label.replace(/[^a-zA-Z0-9 _.-]/g,"-").replace(/\.(png|jpg|jpeg|webp)$/i,"").trim()||"Artwork")+` - edit.${format}`
+        progress(`Uploading full-resolution ${formatLabel} to Lumiverse…`)
         const uploaded=await spindle.images.uploadFromDataUrl(png,{userId,originalFilename:filename,...(source?.owner_chat_id?{owner_chat_id:source.owner_chat_id}:{}),...(source?.owner_character_id?{owner_character_id:source.owner_character_id}:{})})
         const id=asString(uploaded?.id);if(!castKey(id))throw new Error("Lumiverse did not return a saved image ID.")
         const url=`/api/v1/images/${encodeURIComponent(id)}`
         // Preserve source prompt/model information without copying the parent's raw request or seed.
+        progress(`${formatLabel} uploaded · recording provenance…`)
         const original=sourceId?(await loadGenerationRecords(userId)).find(record=>record.imageId===sourceId):undefined
         const record=await saveGenerationRecord({imageId:id,imageUrl:url,studioMetadata:metadata},{...input,prompt:original?.prompt||"",negativePrompt:original?.negativePrompt||"",model:original?.model||"",parameters:{width:size.width,height:size.height}}, {workflow:"Local image edit",initImageId:sourceId,initImageLabel:label}, {totalMs:0,prep:"",generation:"",source:"measured",resolvedPrompt:original?.resolvedPrompt||"",resolvedNegativePrompt:original?.resolvedNegativePrompt||"",presets:[],swarmPath:"",swarmPathVerified:false,resolvedSeed:null},userId)
+        progress(`${formatLabel} uploaded · filing in Output Library…`)
         const folder=(await loadOutputFolders(userId)).find(item=>item.id!==FAVORITES_FOLDER_ID&&item.imageIds.includes(sourceId))
         if(folder)await moveOutputToFolder(id,folder.id,userId).catch(error=>spindle.log.warn(`Edited PNG saved; could not file copy: ${String(error)}`))
         if(payload.operation==="finalize-despill")finalizeLease(userId,payload.workspaceId,[sourceId,id])
@@ -8661,7 +9312,8 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
           const connection = await getConnection(asString(payload?.connectionId), userId)
           const settings = payload?.settings === undefined ? null : normalizeStudioUpscaleSettings(payload.settings)
           if (!settings) throw new Error("Choose an AI upscaler or custom workflow before starting.")
-          const result = await upscaleOutput(id, connection, userId, undefined, new AbortController(), settings, undefined, undefined, payload?.studioSurface === "inline" ? "inline" : "main_studio")
+          let result = await upscaleOutput(id, connection, userId, undefined, new AbortController(), settings, undefined, undefined, payload?.studioSurface === "inline" ? "inline" : "main_studio")
+          if(payload.workingCopy!==true){const delivery=await optimizeDeliveryImage(result.id,userId);if(delivery.optimized)result={...result,id:delivery.id,url:delivery.url,preview:delivery.url,record:delivery.record||result.record}}
           if (payload?.remember !== false) await saveStudioUpscaleSettings(connection.id, settings, userId)
           const chat = spindle.permissions.has("chats") ? await spindle.chats.getActive(userId) : null
           spindle.sendToFrontend({
@@ -8734,6 +9386,16 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
       case "list_cast_genesis_activity": {
         const jobs=(await publicGenesisJobs(userId)).sort((a,b)=>Number(a.updatedAt)-Number(b.updatedAt)),latest=jobs.filter(job=>!genesisActive(asString(job.status))&&job.status!=="review").at(-1)
         spindle.sendToFrontend({type:"cast_genesis_jobs_result",requestId,data:[...(latest?[latest]:[]),...jobs.filter(job=>genesisActive(asString(job.status))||job.status==="review")]},userId);return
+      }
+      case "retry_cast_background": {
+        const groupId=castKey(payload.groupId),key=castKey(payload.key),runId=asString(payload.runId)
+        const job=castBackgroundJobs.get(castBackgroundJobKey(userId,groupId,key))
+        const original=job&&castBackgroundRequestsByJob.get(job)
+        if(!job||job.runId!==runId||job.status!=="error"||!job.retryable||!original)throw new Error("That failed background is no longer available to retry. Open Cast to review its assets.")
+        const status=await queueCastBackground(original,userId,job)
+        if(status!=="queued")throw new Error("The scene already exists or is no longer eligible. Open Cast to review it.")
+        spindle.sendToFrontend({type:"cast_result",requestId,data:{status}},userId)
+        return
       }
       case "list_cast_background_jobs": {
         spindle.sendToFrontend({type:"cast_background_jobs_result",requestId,data:publicCastBackgroundJobs(userId)},userId)
@@ -8825,6 +9487,11 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
       }
       case "load_cast_library": {
         const library = cleanCastLibrary(await spindle.userStorage.getJson("cast-library.json", { fallback: null, userId }))
+        // Narrative needs artwork relationships only, not production-job recovery.
+        if (payload?.presentationOnly === true) {
+          spindle.sendToFrontend({ type: "cast_result", requestId, data: library }, userId)
+          return
+        }
         const chat = spindle.permissions.has("chats") ? await spindle.chats.getActive(userId) : null
         spindle.sendToFrontend({ type: "cast_result", requestId, data: { ...library, chatId: asString(chat?.id), characterId: asString(chat?.character_id), backgroundJobs:publicCastBackgroundJobs(userId), genesisJobs:await publicGenesisJobs(userId) } }, userId)
         return
@@ -8864,7 +9531,13 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         const library=await readCastLibrary(userId),activeId=asString(active?.id)
         const chatId=activeId&&castLibraryForChat(library,activeId).activeGroupId===groupId?activeId:undefined
         const manual=payload.review===true?cleanManualBackgroundSettings(payload.settings):undefined
-        const status=await queueCastBackground({groupId,key,name,prompt,chatId,manual},userId)
+        let variant:CastBackgroundVariantTarget|undefined
+        if(payload.variant!==undefined){
+          const v=asRecord(payload.variant),condition=castLocationVariant(v.condition),sceneKey=castKey(v.sceneKey),baseId=castKey(v.baseId),expectedId=castKey(v.expectedId),creativity=Number(v.creativity)
+          if(!manual||!condition||!sceneKey||!baseId||(v.expectedId&&!expectedId)||!Number.isFinite(creativity)||creativity<.05||creativity>1)throw new Error("Invalid location variant settings.")
+          variant={sceneKey,condition,baseId,expectedId,creativity}
+        }
+        const status=await queueCastBackground({groupId,key,name,prompt,chatId,manual,variant},userId)
         spindle.sendToFrontend({type:"cast_result",requestId,data:{status,backgroundJobs:publicCastBackgroundJobs(userId)}},userId)
         return
       }
@@ -8920,8 +9593,8 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         // Only dedicated registry operations can change an existing link.
         for(const member of library.members){const old=previous.members.find(row=>row.id===member.id);if(old&&castRegistryKey(old)!==castRegistryKey(member))throw new Error("Use the Cast Registry to change character links.")}
         library=castRegistryReconcile(previous,library)
-        const oldIds=new Set(previous.groups.flatMap(group=>group.backgrounds.map(bg=>bg.id)))
-        const addedIds=new Set(library.groups.flatMap(group=>group.backgrounds.map(bg=>bg.id)).filter(id=>!oldIds.has(id)))
+        const oldIds=new Set(previous.groups.flatMap(group=>group.backgrounds.flatMap(castLocationImageIds)))
+        const addedIds=new Set(library.groups.flatMap(group=>group.backgrounds.flatMap(castLocationImageIds)).filter(id=>!oldIds.has(id)))
         for(const id of addedIds) if(!await availableCastBackground(id,userId)) throw new Error("Choose an available background image you own.")
         await spindle.userStorage.setJson("cast-library.json", library, { userId })
         await syncCastWardrobeFolders(previous,library,userId).catch(error=>spindle.log.warn(`Cast saved; outfit folder sync failed: ${String(error)}`))
@@ -8994,7 +9667,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         const library=cleanCastLibrary(await spindle.userStorage.getJson("cast-library.json",{fallback:null,userId}))
         const group=library.groups.find(item=>item.id===payload.groupId)
         if(!group)throw new Error("Choose a saved Cast group.")
-        const ids=[...new Set(group.backgrounds.map(bg=>bg.id))]
+        const ids=[...new Set(group.backgrounds.flatMap(castLocationImageIds))]
         if(!ids.length)throw new Error("Choose backgrounds before exporting.")
         for(const id of ids)if(!await availableCastBackground(id,userId))throw new Error("A background is no longer available. Remove or replace it first.")
         await withTaggedMessageFinalizeLock(`cast-folders:${userId||"default"}`,async()=>{
@@ -9109,7 +9782,10 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         return
       }
       case "load_inline_edit_source": {
-        const job = await readAttachedInlineJob(asString(payload?.jobId), asString(payload?.imageId), userId)
+        // Local Edit only reads the exact owned, committed bitmap. A running
+        // automatic Finalize must not prevent opening it; all mutation and
+        // inpaint paths still enforce the active-job guard.
+        const job = await readAttachedInlineJob(asString(payload?.jobId), asString(payload?.imageId), userId, payload?.workspace === true)
         const image = await readOwnedInlineOutput(job.imageId, userId)
         const record = (await loadGenerationRecords(userId)).find(item => item.imageId === job.imageId)
         spindle.sendToFrontend({ type: "inline_edit_source_result", requestId, data: {
@@ -9194,12 +9870,24 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         spindle.sendToFrontend({
           type: "connection_result",
           requestId,
-          data: await loadConnection(connectionId, userId),
+          data: await loadConnection(connectionId, userId, payload?.deferWorkflows === true, payload?.reuseCatalog === true),
         }, userId)
+        return
+      }
+      case "list_connection_workflows": {
+        const connectionId = asString(payload?.connectionId)
+        if (!spindle.permissions.has("cors_proxy")) throw new Error("Grant CORS Proxy permission to list SwarmUI workflows.")
+        const connection = await getConnection(connectionId, userId)
+        const token = await getMetadataToken(connectionId, userId)
+        const sessionId = await getSession(connection, token, userId)
+        spindle.sendToFrontend({ type: "connection_workflows_result", requestId, data: {
+          connectionId, workflows: await listSwarmWorkflows(connection, token, sessionId),
+        } }, userId)
         return
       }
       case "refresh_metadata": {
         const connectionId = asString(payload?.connectionId)
+        invalidateConnectionCatalog(connectionId, userId)
         const connection = await getConnection(connectionId, userId)
         const token = await getMetadataToken(connectionId, userId)
         const key = sessionKey(userId, connectionId, Boolean(token))
@@ -9355,6 +10043,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         if (!token) throw new Error("Enter a Swarm metadata token first.")
         await getConnection(connectionId, userId)
         await spindle.enclave.put(tokenKey(connectionId), token, userId)
+        invalidateConnectionCatalog(connectionId, userId)
         compilerMetadataCache.clear()
         sessions.clear()
         previewCache.clear()
@@ -9368,6 +10057,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
       case "clear_metadata_token": {
         const connectionId = asString(payload?.connectionId)
         await spindle.enclave.delete(tokenKey(connectionId), userId)
+        invalidateConnectionCatalog(connectionId, userId)
         compilerMetadataCache.clear()
         sessions.clear()
         previewCache.clear()
@@ -9491,6 +10181,14 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
           )
         } catch (error) {
           spindle.log.warn(`Could not persist Swarm Studio generation details: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        if(record?.imageId&&!inpaint){
+          const optimized=await optimizeDeliveryImage(record.imageId,userId,false,controller.signal)
+          if(optimized.optimized&&optimized.record){
+            const {imageDataUrl:_originalDataUrl,...rest}=result
+            result={...rest,imageId:optimized.id,imageUrl:optimized.url,studioMetadata:optimized.record.studioMetadata}
+            record=optimized.record
+          }
         }
         if (record?.imageId && inpaint) {
           const sourceFolder = (await loadOutputFolders(userId)).find(folder =>
@@ -9622,6 +10320,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         )
         const presetFailure = asString(response.preset_fail).trim()
         if (presetFailure) throw new Error(presetFailure)
+        invalidateConnectionCatalog(connectionId, userId)
         spindle.sendToFrontend({
           type: "swarm_preset_added",
           requestId,
@@ -9655,6 +10354,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         if (!asBoolean(response.success, false)) {
           throw new Error(`SwarmUI could not delete preset “${title}”.`)
         }
+        invalidateConnectionCatalog(connectionId, userId)
         spindle.sendToFrontend({
           type: "swarm_preset_deleted",
           requestId,
@@ -9698,10 +10398,14 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         return
       }
       case "list_library_outputs": {
+        const incremental = payload?.incremental === true
+        const result = await listLibraryOutputs(userId, incremental ? page => {
+          spindle.sendToFrontend({ type: "library_outputs_page", requestId, data: page }, userId)
+        } : undefined)
         spindle.sendToFrontend({
           type: "library_outputs_result",
           requestId,
-          data: await listLibraryOutputs(userId),
+          data: incremental ? { incremental: true, total: result.total, received: result.outputs.length, folders: result.folders } : result,
         }, userId)
         return
       }
@@ -9849,19 +10553,36 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         if (!spindle.permissions.has("images")) {
           throw new Error("Grant the Images permission to delete Lumiverse outputs.")
         }
-        const imageIds = stringList(payload?.imageIds, 200)
+        const imageIds = [...new Set(stringList(payload?.imageIds, 200))]
         if (!imageIds.length) throw new Error("Select at least one output to delete.")
+        const cleanupFolder = asString(payload?.expressionFolderId)
+        if (cleanupFolder && Array.isArray(payload?.imageIds) && payload.imageIds.length > 200) throw new Error("Delete up to 200 expressions at a time.")
+        const expected = asRecord(payload?.expectedUsage)
         const deletedIds: string[] = []
         const failedIds: string[] = []
-        for (const imageId of imageIds) {
-          try {
-            if (await spindle.images.delete(imageId, userId)) deletedIds.push(imageId)
-            else failedIds.push(imageId)
-          } catch (error) {
-            reportBackendError("Could not delete a selected Lumiverse output", error, { imageId })
-            failedIds.push(imageId)
+        const protectedIds: string[] = []
+        const remove = async () => {
+          const cleanup = cleanupFolder ? await expressionCleanupContext(cleanupFolder, userId) : null
+          for (const imageId of imageIds) {
+            try {
+              if (cleanup) {
+                const status = expressionAssetUsage(cleanup.index, imageId, cleanup.ambiguous.has(imageId))
+                if (!cleanup.folderIds.has(imageId) || status !== expected[imageId] || !["unused", "original"].includes(status) || cleanup.protectedIds.has(imageId) || finalizeProtected(userId).has(imageId)) {
+                  protectedIds.push(imageId); failedIds.push(imageId); continue
+                }
+                const owned = await spindle.images.get(imageId, { onlyOwned: true, specificity: "sm", userId })
+                if (!owned || owned.id !== imageId) { failedIds.push(imageId); continue }
+              }
+              if (await spindle.images.delete(imageId, userId)) deletedIds.push(imageId)
+              else failedIds.push(imageId)
+            } catch (error) {
+              reportBackendError("Could not delete a selected Lumiverse output", error, { imageId })
+              failedIds.push(imageId)
+            }
           }
         }
+        if (cleanupFolder) await withTaggedMessageFinalizeLock(castLibraryLock(userId), remove)
+        else await remove()
         if (deletedIds.length) await deleteGenerationRecords(deletedIds, userId)
         let folders = await loadOutputFolders(userId)
         if (deletedIds.length) {
@@ -9877,6 +10598,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
           data: {
             deletedIds,
             failedIds,
+            ...(cleanupFolder ? { protectedIds, expressionCleanup: true } : {}),
             folders,
             ...(await listOutputs(userId, activeChat)),
           },

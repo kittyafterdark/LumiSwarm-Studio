@@ -417,7 +417,7 @@ try {
     assert.ok(bounds.scrollable,'Preset fields scroll while close/save controls remain visible')
   }
   console.log('Preset modal simulated safe-area/keyboard/landscape geometry: ok (no physical iPhone test)')
-  // Resume missed an inserted image event; recover via the public widget surface.
+  // Resume missed an inserted image event; committed artwork is native-only.
   await page.setViewportSize({width:390,height:844})
   await page.evaluate(async()=>{
     const {StudioRecoveryController,TaggedImageController,defaultStudioBehavior}=await import('/frontend.js')
@@ -438,11 +438,8 @@ try {
     document.dispatchEvent(new Event('visibilitychange'));visible='visible';document.dispatchEvent(new Event('visibilitychange'))
     window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('pageshow'))
   })
-  const recovered=page.frameLocator('iframe[title="Recovered illustration"]')
-  await recovered.getByRole('img',{name:'Recovered scene'}).waitFor()
-  assert.equal(await recovered.getByRole('button',{name:'Image options'}).count(),1)
-  await recovered.getByRole('button',{name:'Image options'}).focus()
-  await page.keyboard.press('Enter')
+  await page.waitForFunction(()=>inlineResume.jobs.get('recovered')?.inserted === true)
+  assert.equal(await page.locator('iframe[title="Recovered illustration"]').count(),0,'Committed artwork must not mount a recovery iframe')
   assert.equal(await page.evaluate(()=>resumeRequests.length),1,'Foreground events coalesce to one snapshot request')
   await page.evaluate(()=>{
     const native=document.createElement('figure');native.dataset.swarmStudioImage='true';native.dataset.swarmStudioJobId='recovered';document.querySelector('#mock-chat').append(native)
@@ -450,7 +447,7 @@ try {
   await page.waitForFunction(()=>!document.querySelector('iframe[data-widget]'))
   await page.evaluate(()=>{resumeController.destroy();inlineResume.destroy();document.querySelector('#mock-chat').remove();window.dispatchEvent(new Event('online'))})
   assert.equal(await page.evaluate(()=>resumeRequests.length),1,'Unload prevents resumed work')
-  console.log('Foreground inline recovery: missed completion, native image replacement, named keyboard control and cleanup: ok')
+  console.log('Foreground inline recovery: missed completion, native-only artwork and cleanup: ok')
   // Real mini-player controls and inline strips across completion, Stop and remount.
   for (const width of [390,1440]) {
     await page.setViewportSize({width,height:844})

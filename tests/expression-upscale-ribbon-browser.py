@@ -23,7 +23,7 @@ async def check(browser,width):
       window.dialog=api.openCharacterExpressions(document.querySelector('.ss-shell'),{
         cast:{member,save:async()=>{},publish:async()=>{}},
         folder:{id:'cast:shoto',name:'Shoto',imageIds:['image-1'],binding:null,updatedAt:0},
-        family:'',model:'base.safetensors',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,
+        family:'',model:'base.safetensors',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,saveLocalPNG:async()=>{throw Error("Unexpected local PNG in fixture")},
         pickImage:()=>{},refresh:()=>{},
         request:async (type)=>{
           window.requests.push(type);

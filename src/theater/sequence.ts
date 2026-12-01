@@ -1,8 +1,8 @@
 // Read-only projection of host-rendered message content. No original node is moved.
 type TheaterKind = 'narration' | 'cast' | 'cg' | 'html'
-interface TheaterFrame { key:string; messageId:string; kind:TheaterKind; content:DocumentFragment; text:string; image:string; scene:string; sheets:CSSStyleSheet[]; source?:Element; sceneBoundary?:boolean; sceneKey?:string; explicitScene?:string; inheritedScene?:string; inheritedMood?:CastAtmosphereKey; manualSceneName?:string; storySceneName?:string; sceneDirected?:boolean; explicitMood?:CastAtmosphereKey; mood?:CastAtmosphereKey; moodDirected?:boolean; htmlContext?:Record<string,string>; cueOnly?:TheaterCue; cues?:TheaterCue[]; fx?:TheaterFxState }
+interface TheaterFrame { key:string; messageId:string; kind:TheaterKind; content:DocumentFragment; text:string; image:string; scene:string; sheets:CSSStyleSheet[]; source?:Element; sceneBoundary?:boolean; sceneKey?:string;nativeLighting?:boolean; locationVariant?:boolean; explicitScene?:string; inheritedScene?:string; inheritedMood?:CastAtmosphereKey; manualSceneName?:string; storySceneName?:string; sceneDirected?:boolean; explicitMood?:CastAtmosphereKey; mood?:CastAtmosphereKey; moodDirected?:boolean; htmlContext?:Record<string,string>; cueOnly?:TheaterCue; cues?:TheaterCue[]; fx?:TheaterFxState }
 const THEATER_CAST='[data-ss-cast-slot="1"], [data-swarm-cast]'
-const THEATER_SKIP='script,style,link,meta,template,noscript,button,input,select,textarea,iframe,object,embed,video,audio,canvas,[hidden],[aria-hidden="true"],[data-swarm-studio-inline-action],[data-regex-action], [data-spindle-mount], [data-long-message-toggle]'
+const THEATER_SKIP='script,style,link,meta,template,noscript,button,input,select,textarea,iframe,object,embed,video,audio,canvas,[hidden],[aria-hidden="true"],[data-swarm-studio-inline-action],[data-regex-action], [data-spindle-mount], [data-long-message-toggle], [data-spindle-tag-display]'
 const THEATER_INLINE=new Set(['a','abbr','b','br','cite','code','del','em','font','i','kbd','mark','q','s','small','span','strong','sub','sup','time','u','wbr'])
 const THEATER_SVG=new Set(['svg','g','path','circle','ellipse','rect','line','polyline','polygon','defs','linearGradient','radialGradient','stop','clipPath','mask','text','tspan','title','desc'])
 const THEATER_SVG_ATTRIBUTES=new Set(['class','style','id','viewBox','width','height','x','y','x1','x2','y1','y2','cx','cy','r','rx','ry','d','points','fill','fill-rule','fill-opacity','stroke','stroke-width','stroke-linecap','stroke-linejoin','stroke-dasharray','stroke-opacity','opacity','transform','preserveAspectRatio','gradientUnits','gradientTransform','offset','stop-color','stop-opacity','clip-path','mask','font-size','font-weight','font-family','text-anchor','dominant-baseline'])
@@ -61,11 +61,15 @@ const THEATER_HTML_TAGS=new Set([...THEATER_ELEMENTS,'a','font','form','label','
 const THEATER_HTML_ATTRS=new Set(['class','style','id','title','dir','lang','colspan','rowspan','open','width','height','hidden','role','align','valign','color','face','size','for','placeholder','value','rows','cols','multiple','selected','checked','min','max','step','type','disabled','readonly','start','reversed','scope','datetime','data-state','data-theme','data-variant','data-side','data-size','data-active'])
 const THEATER_HTML_SVG=new Set([...THEATER_SVG,'symbol','use','marker','pattern','filter','feGaussianBlur','feOffset','feBlend','feColorMatrix','feComposite','feFlood','feMerge','feMergeNode','feDropShadow','feComponentTransfer','feFuncR','feFuncG','feFuncB','feFuncA'])
 const THEATER_HTML_SVG_ATTRS=new Set([...THEATER_SVG_ATTRIBUTES,'stroke-miterlimit','stroke-dashoffset','clip-rule','vector-effect','paint-order','filter','filterUnits','primitiveUnits','marker-start','marker-mid','marker-end','markerWidth','markerHeight','markerUnits','refX','refY','orient','patternUnits','patternContentUnits','patternTransform','pattern','spreadMethod','fx','fy','fr','in','in2','result','stdDeviation','dx','dy','mode','type','values','operator','k1','k2','k3','k4','flood-color','flood-opacity','slope','intercept','amplitude','exponent','tableValues'])
-function theaterHtmlCopy(node:Node):Node|null {
+// Pocket's isolated stylesheet uses visual data selectors that are absent
+// from the generic HTML allowlist. This is a presentation classification,
+// NOT proof of extension ownership or permission to activate a control.
+const THEATER_POCKET_VISUAL_ATTRS=new Set(['data-pocket-ui','data-appearance','data-wallpaper','data-direction','data-continuation','data-screen','data-reduced-motion','data-playback','data-kind','data-layout','data-platform','data-status','data-call-state','data-call-kind','data-group','data-compact','data-format','data-variant'])
+function theaterHtmlCopy(node:Node,pocketVisual=false):Node|null {
   if(node.nodeType===Node.TEXT_NODE)return document.createTextNode(node.textContent||'')
   if(!(node instanceof Element))return null
   const tag=node.localName.toLowerCase()
-  if(node.matches('[data-swarm-studio-inline-action],[data-spindle-mount],[data-long-message-toggle]'))return null
+  if(node.matches('[data-swarm-studio-inline-action],[data-spindle-mount],[data-long-message-toggle],[data-spindle-tag-display]'))return null
   if(tag==='style'){const style=document.createElement('style');style.textContent=(node.textContent||'').replace(/@import\b[^;]*;/gi,'');return style}
   if(node.namespaceURI==='http://www.w3.org/2000/svg'){
     if(!THEATER_HTML_SVG.has(node.localName))return null
@@ -76,11 +80,14 @@ function theaterHtmlCopy(node:Node):Node|null {
       if(attr.name!=='style'&&/url\s*\(/i.test(attr.value)&&!/^url\(\s*['"]?#[\w.:-]+['"]?\s*\)$/i.test(attr.value))continue
       svg.setAttribute(attr.name,attr.value)
     }
-    for(const child of [...node.childNodes]){const copy=theaterHtmlCopy(child);if(copy)svg.appendChild(copy)}return svg
+    for(const child of [...node.childNodes]){const copy=theaterHtmlCopy(child,pocketVisual);if(copy)svg.appendChild(copy)}return svg
   }
   if(!THEATER_HTML_TAGS.has(tag))return null
   const out=document.createElement(tag)
-  for(const attr of [...node.attributes])if(THEATER_HTML_ATTRS.has(attr.name)||attr.name.startsWith('aria-'))out.setAttribute(attr.name,attr.value)
+  for(const attr of [...node.attributes])if(THEATER_HTML_ATTRS.has(attr.name)||attr.name.startsWith('aria-')||(pocketVisual&&THEATER_POCKET_VISUAL_ATTRS.has(attr.name)))out.setAttribute(attr.name,attr.value)
+  // Render the complete readable phone sequence, rather than replaying arrival
+  // animations with inert playback controls or borrowing the original state.
+  if(pocketVisual&&out.hasAttribute('data-playback'))out.setAttribute('data-playback','complete')
   if(tag==='img'){
     const src=theaterImageUrl((node as HTMLImageElement).currentSrc||node.getAttribute('src')||'');if(!src)return null
     out.setAttribute('src',src);out.setAttribute('alt',node.getAttribute('alt')||'Illustration');out.setAttribute('draggable','false')
@@ -89,7 +96,7 @@ function theaterHtmlCopy(node:Node):Node|null {
   if(out instanceof HTMLButtonElement){out.type='button';out.inert=true}
   if(out instanceof HTMLInputElement){if(!['text','search','tel','url','email','password','number','range','checkbox','radio','color','date','time','button','submit','reset','hidden'].includes(out.type))out.type='text';out.value=(node as HTMLInputElement).value;out.checked=(node as HTMLInputElement).checked;const localToggle=['checkbox','radio'].includes(out.type)&&!node.matches('[data-regex-action],[data-lumiverse-regex-action],[data-swarm-studio-inline-action]');out.inert=!localToggle;if(localToggle&&out.type==='radio'&&node.hasAttribute('name'))out.name=node.getAttribute('name')||''}
   if(out instanceof HTMLTextAreaElement||out instanceof HTMLSelectElement)out.inert=true
-  for(const child of [...node.childNodes]){const copy=theaterHtmlCopy(child);if(copy)out.appendChild(copy)}
+  for(const child of [...node.childNodes]){const copy=theaterHtmlCopy(child,pocketVisual);if(copy)out.appendChild(copy)}
   if(out instanceof HTMLTextAreaElement)out.value=(node as HTMLTextAreaElement).value
   if(out instanceof HTMLSelectElement)for(const [i,option] of [...out.options].entries())option.selected=!!(node as HTMLSelectElement).options[i]?.selected
   return out
@@ -121,7 +128,7 @@ function theaterContentRoot(bubble:Element):Element|null {
 function theaterScene(card:Element):string {
   const style=(card as HTMLElement).style?.getPropertyValue('--cast-world')||''
   const value=style.match(/^\s*url\(["']?([^"')]+)["']?\)\s*$/i)?.[1]||''
-  return theaterImageUrl(value||(card as HTMLElement).dataset.castSceneUrl||'')
+  return theaterImageUrl((card as HTMLElement).dataset.castLocationBase||value||(card as HTMLElement).dataset.castSceneUrl||'')
 }
 function theaterSnapshot(messageId:string,root:Element,allowDirection=true):TheaterFrame[] {
   const frames:TheaterFrame[]=[];let buffer=document.createDocumentFragment()
@@ -153,7 +160,7 @@ function theaterSnapshot(messageId:string,root:Element,allowDirection=true):Thea
     } else {
       const shadow=el.shadowRoot
       htmlContext=theaterHtmlContext(shadow?el:el.parentElement||el)
-      if(shadow){sheets=[...shadow.adoptedStyleSheets];for(const child of [...shadow.childNodes]){const copy=theaterHtmlCopy(child);if(copy)content.append(copy)}}
+      if(shadow){const pocketVisual=el.matches('pocket-inline-ui[data-pocket-shadow="true"]');sheets=[...shadow.adoptedStyleSheets];for(const child of [...shadow.childNodes]){const copy=theaterHtmlCopy(child,pocketVisual);if(copy)content.append(copy)}}
       else {const copy=theaterHtmlCopy(el);if(copy)content.append(copy)}
       const readable=content.cloneNode(true) as DocumentFragment;for(const style of readable.querySelectorAll('style'))style.remove();text=readable.textContent?.trim().slice(0,180)||'HTML island'
     }
@@ -188,7 +195,7 @@ function theaterRows(ctx:FrontendContext):{rows:TheaterRow[];order:string[]} {
 }
 // Assemble immutable raw snapshots. Cached frames must not retain a propagated
 // scene from an old swipe: recompute continuity on every replacement.
-type TheaterSceneResolver=(key:string)=>{id:string;url:string;key?:string;name?:string}|undefined
+type TheaterSceneResolver=(key:string)=>{id:string;url:string;key?:string;name?:string;variants?:StudioCastBackground["variants"]}|undefined
 function theaterAssemble(order:string[],cache:ReadonlyMap<string,TheaterFrame[]>,resolveScene:TheaterSceneResolver=()=>undefined):TheaterFrame[]{
   let scene='',previousRank=-1,sceneKey='',boundary=true,mood:CastAtmosphereKey='none',moodDirected=false,sceneDirected=false,sceneName='';const frames:TheaterFrame[]=[];let pending:TheaterCue[]=[]
   for(const [n,id] of order.entries()){

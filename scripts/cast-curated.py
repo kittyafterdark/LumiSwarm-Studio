@@ -44,6 +44,8 @@ def extract_curated(source_dir):
                     for text in list(el.find_all(string=True,recursive=False)):
                         if str(text).strip()=='/':text.extract()
             # Add distinct, static decorative anatomy without introducing another actor/quote.
+            if key=='afterglow-letterbox':
+                node.append(soup.new_tag('div',attrs={'class':'letterbox-mattes','aria-hidden':'true'}))
             if key=='overlap-cyber':
                 panel=node.select_one('.strip-cyber');rail=soup.new_tag('div',attrs={'class':'cyber-rail','aria-hidden':'true'});rail.append('▂ ▅ ▃ ▇ ▂ ▆ ▃');panel.append(rail)
             if key=='overlap-origami':

@@ -31,7 +31,7 @@ async def main():
      const lib=api.cleanCastLibrary({groups:[{id:'crew',name:'Crew'}],activeGroupId:'crew',members:[{id:'shoto',groupId:'crew',name:'Shoto Todoroki',prefix:'Shoto',images:{joy:{id:'existing-joy'}}}]});
      window.member=lib.members[0];
      const root=document.createElement('main');document.body.append(root);
-     api.openCharacterExpressions(root,{folder:{id:'crew',name:'Shoto'},family:'',model:'',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,
+     api.openCharacterExpressions(root,{folder:{id:'crew',name:'Shoto'},family:'',model:'',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,saveLocalPNG:async()=>{throw Error("Unexpected local PNG in fixture")},
        cast:{member,save:async data=>{window.saves.push(structuredClone(data)); Object.assign(window.member,structuredClone(data))},publish:async()=>{}},
        pickImage:()=>{},request:async(type)=>type==='load_expression_bank'?[]:{},refresh:()=>{}});
      window.fetch=async(request,options)=>{if(String(request).startsWith('/api/v1/images')&&options?.method==='POST'){

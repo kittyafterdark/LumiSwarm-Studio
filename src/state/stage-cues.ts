@@ -138,6 +138,7 @@ function stageSceneCue(state:StageSceneState,cue:TheaterCue){
 }
 // Continuity comes from the supplied active history, not a mutable cursor.
 function stageSceneHistory(state:StageSceneState,source:string){
+ if(!/<swarm-cast=|\[\[(?:scene|lighting|atmosphere|stage-fx):|<(?:atmosphere|stage-fx)\s/i.test(source))return
  for(const unit of theaterLiveUnits(source+'\n\n')){const cue=stageCueSpans(unit)[0]?.cue;if(cue){stageSceneCue(state,cue);continue}
   const packet=[...castPacketInput(unit).matchAll(castEnvelopePattern())];if(packet.length===1&&castPacketInput(unit).trim().startsWith('<swarm-cast='))stageSceneAdvance(state,castPacketBackground(packet[0][2]),castPacketAtmosphere(packet[0][2]))
  }

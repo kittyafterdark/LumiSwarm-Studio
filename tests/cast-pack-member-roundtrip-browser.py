@@ -42,7 +42,7 @@ async def setup(page, source):
       const shell=document.querySelector('.ss-shell');
       const open=opts=>api.openCharacterExpressions(shell, {
         folder:{id:'cast:'+opts.member.id,name:opts.member.name,imageIds:[],binding:null},
-        family:'',model:'',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,
+        family:'',model:'',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,saveLocalPNG:async()=>{throw Error("Unexpected local PNG in fixture")},
         cast:opts,pickImage:()=>{},request:async type=>type==='load_expression_bank'?[]:{},refresh:()=>{}
       });
       window.workspace=new api.StudioCastWorkspace(ctx,document.querySelector('#host'),()=>[],open,()=>{});

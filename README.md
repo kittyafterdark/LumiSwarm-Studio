@@ -3,18 +3,44 @@
   <h1>LumiSwarm Studio</h1>
   <p><strong>Make the art. Build the cast. Bring your stories to life.</strong></p>
   <p>A complete SwarmUI creative workspace inside Lumiverse.</p>
-  <p><img src="https://img.shields.io/badge/version-1.1.0--alpha.17.22-9b91d5" alt="Version 1.1.0-alpha.17.22" /> <img src="https://img.shields.io/badge/Lumiverse-0.15.8%2B-565c73" alt="Lumiverse 0.15.8 or newer" /> <img src="https://img.shields.io/badge/license-MIT-687e70" alt="MIT license" /></p>
+  <p><img src="https://img.shields.io/badge/version-1.1.0--alpha.19.13-9b91d5" alt="Version 1.1.0-alpha.19.13" /> <img src="https://img.shields.io/badge/Lumiverse-0.15.8%2B-565c73" alt="Lumiverse 0.15.8 or newer" /> <img src="https://img.shields.io/badge/license-MIT-687e70" alt="MIT license" /></p>
   <img src="docs/readme/cover.webp" alt="A sunlit library illustration alongside three Shoto expression sprites, artwork made using Studio" width="100%" />
   <p><a href="#installation"><b>Install</b></a> · <a href="#the-studio"><b>Explore Studio</b></a> · <a href="#cast-your-story"><b>Cast</b></a> · <a href="#story-theater"><b>Theater</b></a> · <a href="#postproduction"><b>Finalize & Edit</b></a> · <a href="#documentation"><b>Guides</b></a></p>
 </div>
 
 LumiSwarm is a Spindle extension for [Lumiverse](https://github.com/prolix-oc/Lumiverse), built around your existing [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) connection. It brings image generation, character expression production, visual lore, interactive dialogue presentations, cinematic story playback and image postproduction into one responsive workspace. Generate a single CG, build an entire character's wardrobe, or let your roleplay gradually produce its own reusable visual assets.
 
+**Output storage:** Settings → Generation → Keep Studio outputs only in Lumiverse requests no Swarm history copy across Studio generation surfaces. The account preference survives reopening and profile changes; custom graph nodes may still write their own files.
+
 It does not replace Lumiverse's native image generation tools. It works alongside them, with existing connection credentials and account-owned images.
 
-> **Current release: 1.1.0-alpha.17.22 (prerelease).** Optional capabilities depend on the installed Lumiverse runtime, SwarmUI backend, models and node packs. [Release history](CHANGELOG.md) · [Theater validation](docs/story-theater-validation.md)
+> **Current release: 1.1.0-alpha.19.13 (prerelease).** Optional capabilities depend on the installed Lumiverse runtime, SwarmUI backend, models and node packs. [Release history](CHANGELOG.md) · [Theater validation](docs/story-theater-validation.md)
 
-**Performance diagnostics (.17.21):** Studio settings → Diagnostics captures provider timing and inline lifecycle events directly from Studio’s backend, without relying on host log files. Copy or save the session trace before restarting the extension. [Controlled comparison and timing guide](docs/provider-timing-investigation.md). The capture is independent of rendering. In .17.22, named inline slots reconcile saved-source callbacks against their original reservations, even if the committed packet was rewritten; see [inline ownership validation](docs/inline-ownership-validation.md).
+**Studio and Library performance (.19.7–.19.10):** Library inventory metadata is read once, folder members are indexed by ID, and offscreen thumbnails are lazy-loaded. Cold inventory results arrive incrementally; partial results are labeled, and failed warm refreshes preserve the previous complete inventory. Direct Library entry defers renderer discovery; Generate loads the required model/LoRA catalogs concurrently and discovers saved workflows on demand. Seven rarely used dialogs mount on first use. Warm Studio openings reuse validated renderer catalogs for five minutes; Refresh metadata forces discovery. Cast presentation uses a lightweight library read and handles escaped dialogue envelopes. [Performance audit, benchmarks and limitations](docs/studio-startup-performance.md).
+
+**Layered Edit (.19.0):** Edit supports up to eight independent raster layers, with add/duplicate/delete, ordering, visibility, opacity, locking, merge-down and flatten. Move individual layers, or use Crop & transform to expand/shrink the transparent canvas with a nine-point anchor. Existing selection tools, history, full-resolution PNG saves and Cast replacements remain integrated. Editable layers are session-local. The right inspector rail separates tool properties and layers into collapsible drawers; the compact canvas anchor diagram previews changed edges. The Bézier pen supports editable nodes, independent handles and shape-preserving insertion. Brush tips, gradients and transparency-aware smudge support local sprite restoration. Paths still rasterize onto the active layer. [Edit guide](docs/studio-edit.md).
+
+**Restoration & delivery (.19.4):** Clone stamp samples the active layer or visible composite. Outpaint tracks newly extended canvas, opens the existing Inpaint mask editor, then places the accepted patch on a separate raster layer. Settings → Generation → Output storage → Auto optimize · WebP (off by default) uses the account quality preference (95 initially) for final delivery only; working images remain lossless where newly encoded by Edit. Existing originals are retained by the optimizer, and a conversion that is not smaller or cannot run leaves the original in place. Explicit WebP download, Expression Studio optimization, and an optional terminal Finalize recipe flag are also available. [Restoration and delivery guide](docs/restoration-delivery.md).
+
+**Location variants (.18.0):** Cast → Backgrounds → Location variants groups optional daylight, dawn, sunset, night, overcast, rain, snow and fog artwork under one canonical scene key. Import or render from the original with adjustable creativity, then approve the candidate. Existing scene, lighting and weather cues select saved variants in Cast and Theater without additional generation. [Location workflow](docs/cast-background-generation.md#location-atmosphere-variants).
+
+**Performance diagnostics (.17.21):** Studio settings → Diagnostics captures provider timing and inline lifecycle events directly from Studio’s backend, without relying on host log files. Copy or save the session trace before restarting the extension. [Controlled comparison and timing guide](docs/provider-timing-investigation.md). The capture is independent of rendering. Starting with .17.25, scoped timing and lifecycle events are no longer duplicated in the host info log; export them from Diagnostics instead. Unscoped callbacks remain console-only and warnings/errors remain visible. In .17.22, named inline slots reconcile saved-source callbacks against their original reservations, even if the committed packet was rewritten; see [inline ownership validation](docs/inline-ownership-validation.md).
+
+**Live inline previews (.17.24):** With the optional Lumiverse `message-tag-display-slot-v1` host capability, automatic illustration tags reserve their visual footprint in the prose, then display live preview frames and the saved draft without editing the streaming message. Settings → Generation → Live inline previews. Older hosts retain silent automatic generation. As of .17.26, committed inline artwork waits for the native figure instead of mounting a redundant sandboxed recovery image; explicit attachment and retry actions remain. [Integration and validation guide](docs/live-inline-previews.md).
+
+**Library navigation (.17.27):** Inspector actions hand off to the requested workspace or tool without leaving the Library overlay in front. Story Theater spans the drawer launcher width. 
+
+**Release consolidation (.17.41):** Host UUID helpers and stable legacy look IDs, shared acknowledged PNG uploads for Edit and both despill workflows, versioned display-slot gates, and live native timing exports with an updated offline summarizer. Full-image previews can arrive before batch cleanup; permanent attachment still follows the existing lifecycle. See [maintenance notes](docs/release-maintenance-alpha1741.md) and [provider diagnostics](docs/provider-timing-investigation.md).
+
+**Inline Finalize recipes (.17.28):** Save a recipe in Finalize, then select it under Settings / Generation / Inline Finalize pipeline. Inline Auto Finalize and the explicit Finalize action can execute enabled provider-side stages in order; the draft remains attached until the entire chain succeeds. The saved AI Upscale setup is still the default. Recipes with enabled local-only despill are unavailable for inline use. With Delete drafts from Lumiverse Storage enabled, successful automatic inline Finalize also removes the superseded recipe stages after confirming the final attachment, preserving known reused or protected images. Failed chains and manual Finalize candidates remain available; this does not retroactively clean older outputs. URL-only image actions follow the authored image across hidden and detached HTML tabs instead of falling back to a floating message widget.
+
+**Inline Edit handoff (.17.30):** Open in Edit from inline and URL-only image actions reveals the editor with source-loading feedback. A committed draft can be opened locally during automatic Finalize; replacement remains protected against active jobs and stale image IDs.
+
+**Render Style feedback (.17.29):** Styles distinguishes the applied workspace Style from the editor selection. Generate shows the effective Style and its additions; character/look overrides are labeled. Plain-text inline requests now receive positive Style additions too. New generation records show the resolved Style in Library Inspector, and provider-side finishing outputs retain labeled source-style provenance.
+
+**Compact Cast (.17.36):** Narrow Cast workspaces have compact actions, a sticky member switcher with an overlay roster, and expression actions below the art. Member Atelier gives the settings drawer more room on touch screens. Afterglow Subtitle · Letterbox uses independent matte and scenery layers so atmosphere grading no longer clips its background.
+
+**Cast activity retry (.17.35):** Failed background render ribbons offer Retry using the original request while the backend job remains available. Paused Genesis jobs resume through their existing retry action. Already-rendered outputs are not automatically regenerated after a registration failure.
 
 **Prompt caching:** Studio settings / Generation / Inline images / History image markers lets you keep compact captions indefinitely or strip them immediately from outgoing context. Neither mode ages out captions mid-history. Saved illustrations remain intact.
 
@@ -132,6 +158,10 @@ Cast is a reusable library of actors, outfits, facial expressions and scenery. B
 
 Create or import an expression pack, choose an identity and outfit prompt, and select the expressions to produce. The workshop supports a configurable generation recipe, optional references, upscale, background removal and local despill. Import external images or ZIP packs into empty slots without overwriting existing artwork.
 
+**Alpha.19.12: Expression Enhance polish.** Compact recipe picker with a fixed refresh icon and responsive inline model status; shared processing behavior is unchanged.
+
+**Alpha.19.11: Shared Finalize recipes.** In Expression Studio → Enhance, choose an existing saved Finalize recipe, then Finalize selected or Finalize all. Enabled stages run in order using each owned portrait’s recorded render context, with local despill and optional terminal WebP optimization. Only completed, acknowledged results replace Cast expressions; originals and intermediate derivatives remain available. Next / Publish bypasses the separate manual background stage. [Expression Workshop guide](docs/expression-workshop.md).
+
 Wardrobes let a single member own multiple outfits, each with its own reference and expression collection. Move existing expressions between outfits without duplicating image files. The member retains their identity and presentation preferences. Historic dialogue keeps its authored wardrobe keys.
 
 **Alpha.16:** create or switch appearance sets directly in Expression Studio. Fresh sheets and settings-only copies keep existing artwork intact; named alternate slots keep additional takes. Each wardrobe saves its workshop rendering overrides independently. [Wardrobe workshop guide](docs/wardrobe-workshop.md).
@@ -188,6 +218,8 @@ Atmospheres add optional palette washes, scenery grading and independent actor t
 
 These are bounded dialogue packets: narration outside the closing tag remains ordinary prose. The keys refer to saved album assets; choose real keys from your Cast.
 
+**Reuse asset:** choose an existing Background Assets image to register it directly in this Cast, retaining its known scene name and packet key when available. Rename it afterwards if needed. No extra image copy or generation.
+
 **Background Workshop:** open Cast → Backgrounds → Generate to create a location with inherited or manually overridden checkpoint, sampling, canvas, seed, negative prompt and LoRA stack. Preview the candidate and accept or veto it before registering it in both the Cast and reusable Background Assets. Veto leaves the ordinary saved output intact; pending reviews survive closing the modal, not a backend restart.
 
 <table><tr><td width="50%"><img src="docs/readme/background-current-workshop.webp" alt="Background Workshop with generation settings" /></td><td><img src="docs/readme/background-current-review.webp" alt="Background candidate preview and approval controls" /></td></tr></table>
@@ -195,6 +227,8 @@ These are bounded dialogue packets: narration outside the closing tag remains or
 [Cast Worlds](docs/cast-worlds-v1.md) · [Dynamic backgrounds](docs/cast-background-generation.md) · [Atmospheres](docs/cast-atmospheres.md)
 
 ## Story Theater
+
+Pocket inline cards retain their visual state in Theater's read-only shadow projection. Their live phone actions remain available in chat, not in the projection.
 
 **Play your roleplay as a visual novel, then continue writing without leaving the stage.** Story Theater uses the conversation, Cast expressions, scenery, inline illustrations and authored HTML you already have. Open it from the Studio drawer or the floating toolkit's more-tools menu.
 
@@ -296,7 +330,7 @@ Tap or use keyboard navigation to complete an animated text reveal, then advance
 
 ![Current Studio Edit workspace](docs/readme/edit.png)
 
-The local editor includes brush/eraser, transformations, crop, liquify push, magic wand, selection history, feathering and color despill. Combine manual selections with AI-assisted masks, then use them for local edits or transfer a selection to Inpaint.
+The local editor includes selection-aware brush/eraser, opacity and hardness, eyedropper and hex color, paint bucket, fill selection, transparency lock, transformations, crop, liquify push, magic wand, selection history, feathering and color despill. Combine manual selections with AI-assisted masks, then use them for local edits or transfer a selection to Inpaint. Magic Wand can select fully transparent regions. The Layers section offers a bounded stack of independent raster layers, including a shortcut for adding Underpaint below the artwork. Add, duplicate, rename, delete, reorder, hide, lock and adjust opacity; selections are shared in canvas coordinates. Use Move layer to drag or enter a whole-pixel offset, or Crop & transform to change canvas dimensions without resampling. Merge-down, flatten and geometry are undoable. Saves, exports and AI inputs use the visible composite PNG; editable layers remain local to the open session. AI results return flattened, with the previous layers available through Undo. Edit saves now transfer the full-resolution PNG in acknowledged chunks, report upload and reference-update stages, and leave PNG download available during a pending save.
 
 ![Alpha.12 Smart Selection controls and mask preview](docs/readme/smart-selection.png)
 
@@ -308,17 +342,17 @@ The local editor includes brush/eraser, transformations, crop, liquify push, mag
 
 ![Alpha.12 Finalize desktop workspace and processing stages](docs/readme/finalize.png)
 
-Send an image from the Library, inspector or Edit into a finishing chain. Configure and reorder stages before starting, compare the original and current result, and save your setup as a reusable recipe.
+Send an image from the Library, inspector or Edit into a finishing chain. Configure and reorder stages before starting, compare the original and current result, and save your setup as a reusable recipe. While processing, the artwork canvas shows the active stage or Render Lab candidate, its input until a provider preview arrives, and the latest live frame. Completed results return to before/after comparison. Cast-ready notifications can be dismissed without affecting the saved Cast assets; dismissal lasts for the current frontend session.
 
 | Stage | Purpose |
 | --- | --- |
 | Refinement | Low-creativity img2img at a chosen resolution, with optional Anima reference guidance |
-| AI upscale | Installed model-based upscalers, 2–4× |
+| AI upscale | Installed model-based upscalers, 1–4× (1× preserves dimensions) |
 | Detailer | Detector-driven local refinement with supported checkpoints and detector weights |
 | Background removal | Existing BiRefNet cutout pipeline |
 | Despill | Local green/blue edge cleanup |
 
-Each completed stage saves a separate derivative with parent provenance. Cancel or retry a failed stage without deleting earlier results. Four editable starter recipes cover illustration polish, expression finishing, environment polish and surgical correction. Current chains run while Studio is open; they are not durable background jobs and do not yet replace automated Cast/Genesis/inline finishing configurations.
+Each completed stage saves a separate derivative with parent provenance. Cancel or retry a failed stage without deleting earlier results. Four editable starter recipes cover illustration polish, expression finishing, environment polish and surgical correction. Manual chains run while Studio is open and are not durable background jobs. Inline automatic finishing can consume saved provider-side recipes (see above); Expression Studio now shares the manual Finalize recipe catalog and processing services, including local despill. Genesis and background finishing recipe integration remain future work.
 
 ### Render Lab: compare before you commit
 
@@ -330,7 +364,9 @@ Each completed stage saves a separate derivative with parent provenance. Cancel 
 
 ![Folder-first Library interface, earlier browser capture](docs/screenshots/v10-library-folders-desktop.png)
 
-Browse All outputs, Unfiled, Favorites, character folders and custom collections. Reuse recorded parameters, inspect metadata, manage images in bulk, and preserve the original when creating derivatives. Library folders organize references rather than copying files unnecessarily.
+Browse All outputs, Unfiled, Favorites, character folders and custom collections. Reuse recorded parameters, inspect metadata, manage images in bulk, and preserve the original when creating derivatives. Library folders organize references rather than copying files unnecessarily. Studio-managed Cast member/outfit expression folders and exported Cast expression collections appear under a virtual **Expressions** parent, with searchable descendants and unique available-image counts. Backgrounds, Favorites, character visual folders and custom collections stay at the Library root. No folder or image migration is required.
+
+**Expression folder cleanup (.19.13):** Each managed expression folder labels current Cast assets, known retained originals/source ancestors, unused-in-Cast images and unchecked images. Filter by usage, enter selection mode and select matching images across pages (up to 200 per operation). The backend rechecks current Cast usage, ownership and known Studio references before deleting. Deleting an original can remove a lossless refinement source; unused is not a host-wide reference audit. [Expression cleanup guide](docs/expression-asset-usage.md).
 
 Studio tracks asset lineage and current references so lifecycle decisions can distinguish a discarded draft from an image used by a Cast member, scene, chat or favorite. Vacuum provides metadata-aware cleanup review; check the reference coverage and proposed candidates before approving external cleanup. Swarm originals and Lumiverse copies are separate assets. Finalize also temporarily protects its source and candidates while the workspace is open.
 

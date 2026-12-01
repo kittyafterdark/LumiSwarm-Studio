@@ -88,7 +88,7 @@ const THEATER_MOOD_VARS=['--cast-atmosphere-wash','--cast-atmosphere-scene','--c
 function theaterMoodVisual(frame:TheaterFrame|undefined,art:TheaterArtSettings,settings:unknown){
  const prefs=cleanCastAtmosphereSettings(settings),manual=art.mood&&art.mood!=='follow';
  const key=manual?art.mood:frame?.mood||'none';
- return castAtmosphereVisual(key,{...prefs,enabled:manual||frame?.moodDirected?true:prefs.enabled,intensity:art.moodIntensity??prefs.intensity,actor:art.moodActor??prefs.actor})
+ return castAtmosphereVisual(key,{...prefs,enabled:manual||frame?.moodDirected?true:prefs.enabled,intensity:art.moodIntensity??prefs.intensity,actor:art.moodActor??prefs.actor},frame?.nativeLighting)
 }
 function theaterMoodPaint(node:HTMLElement,visual:ReturnType<typeof castAtmosphereVisual>,card=false){
  const values=document.createElement('span').style;if(visual)values.cssText=visual.css;

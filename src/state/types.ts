@@ -11,6 +11,9 @@ interface StudioAppearance {
 }
 
 interface StudioBehavior {
+  skipSwarmSave: boolean
+  autoOptimize: boolean
+  webpQuality: number
   completionToast: boolean
   widgetEnabled: boolean
   mobileQuickCreate: boolean
@@ -24,6 +27,8 @@ interface StudioBehavior {
   stripUserOnlyLoraStack: boolean
   autoPrintCharacterPositive: boolean
   autoFinalizeInline: boolean
+  inlineFinalizeRecipe: string
+  liveInlinePreviews: boolean
   deleteExpressionDrafts: boolean
   inlineImageScale: 100 | 75 | 50
   requiredImageMin: number
@@ -91,6 +96,7 @@ interface StackPreset {
 }
 
 interface GenerationDetails {
+  renderStyle?: RenderStyleReceipt
   manualLore?: ManualLoreSelection[]
   manualLoreDiagnostics?: string[]
   prompt: string
@@ -354,3 +360,5 @@ interface StudioState {
   characterBaseTags: CharacterBaseTagState
   chatVisuals: ChatVisualsState | null
 }
+
+interface StudioDeliveryResult {id:string;url:string;record?:GenerationDetails;optimized:boolean;originalBytes?:number;encodedBytes?:number;reason?:string}

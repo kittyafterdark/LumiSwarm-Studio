@@ -16,10 +16,18 @@ function setup(ctx: FrontendContext): () => void {
 }
 
 function setupStudio(ctx: FrontendContext): () => void {
+  const backgroundActivity=new CastBackgroundActivityTracker()
   const removeStyle = ctx.dom.addStyle(STYLES + "\n" + CAST_PRESENTATION_CSS)
   let currentTheme = storedStudioTheme()
   let appearance = storedStudioAppearance()
-  let behavior = storedStudioBehavior()
+  // Account-owned optimization must not inherit another account's cached browser value.
+  let behavior = {...storedStudioBehavior(),autoOptimize:false,webpQuality:95}
+  let retentionRequestId = ""
+  let confirmedRetention = behavior.skipSwarmSave
+  let optimizationRequestId = ""
+  let optimizationSequence=0,confirmedOptimizationSequence=0
+  const optimizationPending=new Map<string,number>()
+  let confirmedOptimization = {autoOptimize:behavior.autoOptimize,webpQuality:behavior.webpQuality}
   appearance.customCss = sanitizeCustomCss(appearance.customCss)
   if (studioAppearanceIsCustom(appearance)) currentTheme = "custom"
   let drawerCards: HTMLElement | null = null
@@ -88,6 +96,7 @@ function setupStudio(ctx: FrontendContext): () => void {
       stripUserOnlyLoraStack: value?.stripUserOnlyLoraStack === true,
       autoPrintCharacterPositive: value?.autoPrintCharacterPositive === true,
       autoFinalizeInline: value?.autoFinalizeInline === true,
+      inlineFinalizeRecipe: inlineFinalizeRecipeName(value?.inlineFinalizeRecipe),
       deleteExpressionDrafts: value?.deleteDrafts ?? behavior.deleteExpressionDrafts,
       requiredImageMin: range.min,
       requiredImageMax: range.max,
@@ -98,7 +107,19 @@ function setupStudio(ctx: FrontendContext): () => void {
   }
 
   const updateBehavior = (next: StudioBehavior) => {
+    const previous = behavior
     applyBehaviorState(next)
+    if (next.skipSwarmSave !== previous.skipSwarmSave) {
+      retentionRequestId = createRequestId()
+      ctx.sendToBackend({ type: "set_output_retention", requestId: retentionRequestId, skipSwarmSave: next.skipSwarmSave })
+    }
+    const optimizationChanged = next.autoOptimize !== previous.autoOptimize || next.webpQuality !== previous.webpQuality
+    if (optimizationChanged) {
+      optimizationRequestId = createRequestId()
+      optimizationPending.set(optimizationRequestId,++optimizationSequence)
+      ctx.sendToBackend({type:"set_output_optimization",requestId:optimizationRequestId,autoOptimize:next.autoOptimize,webpQuality:next.webpQuality})
+    }
+    if ((next.skipSwarmSave !== previous.skipSwarmSave || optimizationChanged) && (Object.keys(next) as (keyof StudioBehavior)[]).every(key => ["skipSwarmSave","autoOptimize","webpQuality"].includes(key) || next[key] === previous[key])) return
     ctx.sendToBackend({
       type: "set_tag_automation",
       requestId: createRequestId(),
@@ -114,6 +135,7 @@ function setupStudio(ctx: FrontendContext): () => void {
         stripUserOnlyLoraStack: behavior.stripUserOnlyLoraStack,
         autoPrintCharacterPositive: behavior.autoPrintCharacterPositive,
         autoFinalizeInline: behavior.autoFinalizeInline,
+        inlineFinalizeRecipe: behavior.inlineFinalizeRecipe,
         deleteDrafts: behavior.deleteExpressionDrafts,
         requiredImageMin: behavior.requiredImageMin,
         requiredImageMax: behavior.requiredImageMax,
@@ -156,6 +178,8 @@ function setupStudio(ctx: FrontendContext): () => void {
       behavior,
       updateBehavior,
       miniplayer,
+      backgroundActivity,
+      initialView === "library",
     )
     activeStudio.setAppearance(appearance)
     activeStudio.setTheme(currentTheme)
@@ -227,7 +251,10 @@ function setupStudio(ctx: FrontendContext): () => void {
     try {
       unregisterTagInterceptor = registerTagInterceptor.call(
         ctx.messages,
-        { tagName: "swarm-image", attrs: { request: "generate" }, removeFromMessage: true },
+        { tagName: "swarm-image", attrs: { request: "generate" }, removeFromMessage: true,
+          ...((ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? {
+            displaySlot: (payload: import("lumiverse-spindle-types").SpindleMessageTagDisplaySlotPayload) => taggedImages?.displaySlot(payload),
+          } : {}) },
         (payload: any) => taggedImages?.handleTag(payload),
       )
       unregisterParserTagInterceptor = registerTagInterceptor.call(
@@ -269,6 +296,7 @@ function setupStudio(ctx: FrontendContext): () => void {
         behavior,
         updateBehavior,
         () => theater.open(),
+        backgroundActivity,
       )
       miniplayer.setAppearance(appearance)
     } catch {
@@ -313,7 +341,7 @@ function setupStudio(ctx: FrontendContext): () => void {
     if (!visible) visualsButton.focus({ preventScroll: true })
   }
   visualsButton.addEventListener("click", () => showDrawerVisuals(true))
-  const theaterButton = element("button", "ss-button")
+  const theaterButton = element("button", "ss-button ss-launcher-theater-button")
   theaterButton.innerHTML = `<span class="ss-launcher-action-content">${THEATER_ICON}<span>Story Theater</span></span>`
   theaterButton.addEventListener("click", () => theater.open())
   launcherActions.append(launchButton, libraryButton, visualsButton, theaterButton)
@@ -356,6 +384,36 @@ function setupStudio(ctx: FrontendContext): () => void {
     if (backendError) {
       reportStudioError(`Backend ${String(payload?.type || "message")}`, backendError, payload)
     }
+    if (payload?.type === "bootstrap_result" && typeof payload?.data?.skipSwarmSave === "boolean" && !retentionRequestId) {
+      confirmedRetention = payload.data.skipSwarmSave
+      applyBehaviorState({ ...behavior, skipSwarmSave: confirmedRetention })
+    }
+    if (payload?.type === "output_retention_result" && typeof payload?.data?.skipSwarmSave === "boolean") {
+      confirmedRetention = payload.data.skipSwarmSave
+      if (!retentionRequestId || payload.requestId === retentionRequestId) {
+        retentionRequestId = ""
+        applyBehaviorState({ ...behavior, skipSwarmSave: confirmedRetention })
+      }
+    }
+    if (payload?.type === "studio_error" && retentionRequestId && payload.requestId === retentionRequestId) {
+      retentionRequestId = ""
+      applyBehaviorState({ ...behavior, skipSwarmSave: confirmedRetention })
+    }
+    const optimization = payload?.type === "bootstrap_result" ? payload.data?.outputOptimization : payload?.type === "output_optimization_result" ? payload.data : null
+    if (optimization && typeof optimization.autoOptimize === "boolean" && Number.isInteger(optimization.webpQuality) && optimization.webpQuality>=70 && optimization.webpQuality<=100) {
+      const bootstrap=payload.type==="bootstrap_result",sequence=bootstrap?0:optimizationPending.get(payload.requestId)
+      if(!bootstrap)optimizationPending.delete(payload.requestId)
+      if(sequence!==undefined&&sequence>=confirmedOptimizationSequence){
+        confirmedOptimizationSequence=sequence
+        confirmedOptimization={autoOptimize:optimization.autoOptimize,webpQuality:optimization.webpQuality}
+      }
+      if(payload.requestId===optimizationRequestId)optimizationRequestId=""
+      if(!optimizationRequestId&&(bootstrap||sequence!==undefined))applyBehaviorState({...behavior,...confirmedOptimization})
+    }
+    if (payload?.type === "studio_error" && optimizationPending.has(payload.requestId)) {
+      optimizationPending.delete(payload.requestId)
+      if(payload.requestId===optimizationRequestId){optimizationRequestId="";applyBehaviorState({...behavior,...confirmedOptimization})}
+    }
     if (payload?.type === "bootstrap_result" && payload?.data?.tagAutomation) {
       applyBehaviorState(behaviorFromServer(payload.data.tagAutomation))
     }
@@ -383,6 +441,7 @@ function setupStudio(ctx: FrontendContext): () => void {
   const unsubscribeProgress = subscribeToImageEvent("IMAGE_GEN_PROGRESS", (payload: any) => {
     miniplayer?.onImageGenerationEvent("progress", payload)
     activeStudio?.onImageGenerationEvent("progress", payload)
+    taggedImages?.onImageGenerationProgress(payload)
   })
   const unsubscribeComplete = subscribeToImageEvent("IMAGE_GEN_COMPLETE", (payload: any) => {
     miniplayer?.onImageGenerationEvent("complete", payload)

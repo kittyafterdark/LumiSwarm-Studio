@@ -46,13 +46,15 @@ try{
   await page.keyboard.press('Escape');await page.locator('dialog').waitFor({state:'detached',timeout:5000});
   await page.evaluate(()=>{studio.ctx.uuid=null;studio.openReferenceLink();});assert.match(await page.locator('[role="status"]').textContent(),/frontend-uuid-v1/);
   await page.keyboard.press('Escape');await page.locator('dialog').waitFor({state:'detached'});
-  await page.evaluate(()=>{window.full=new Controller({sendToBackend:message=>sent.push(message),uuid:{v4:()=> '00000000-0000-4000-8000-000000000099'},host:{capabilities:{'frontend-uuid-v1':1}}},{root:document.querySelector('#root')},()=>{},()=>{},defaults(),()=>{});});
+  await page.evaluate(()=>{window.full=new Controller({sendToBackend:message=>sent.push(message),uuid:{v4:()=> '00000000-0000-4000-8000-000000000099'},host:{capabilities:{'frontend-uuid-v1':1}}},{root:document.querySelector('#root')},()=>{},()=>{},defaults(),next=>full.setBehavior(next));});
   assert.equal(await page.locator('.ss-history-pane [data-action="live-reference-link"]').count(),0);
   await page.locator('[data-action="toggle-config"]').click();await page.locator('[data-settings-tab="generation"]').click();
   await page.locator('.ss-settings-toggle:has([data-role="skip-swarm-save"])').click();assert.equal(await page.locator('[data-role="skip-swarm-save"]').isChecked(),true);
-  assert.equal(await page.evaluate(()=>JSON.parse(full.buildRawOverride()).donotsave),true);
+  assert.equal(await page.evaluate(()=>full.behavior.skipSwarmSave),true);
+  assert.equal(await page.evaluate(()=>JSON.parse(full.buildRawOverride()||'{}').donotsave),undefined);
   await page.screenshot({path:`test-results/lumi-no-save-${viewport.width}.png`,fullPage:true});
   await page.locator('[data-role="skip-swarm-save"]').focus();await page.keyboard.press('Space');assert.equal(await page.locator('[data-role="skip-swarm-save"]').isChecked(),false);
+  assert.equal(await page.evaluate(()=>full.behavior.skipSwarmSave),false);
   assert.equal(await page.evaluate(()=>JSON.parse(full.buildRawOverride()||'{}').donotsave),undefined);
   await page.locator('[data-settings-tab="metadata"]').click();
   assert.equal(await page.locator('[data-settings-panel="metadata"] [data-action="live-reference-link"]').isVisible(),true);

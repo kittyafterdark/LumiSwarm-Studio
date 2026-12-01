@@ -42,4 +42,12 @@ assert.equal(transform(continuation),continuation,'Plain colored prose is outsid
 assert.match(transform('<swarm-cast=Shoto-neutral background=room atmosphere=moonlight>"Come inside."</swarm-cast>'),/data-ss-cast-atmosphere="moonlight"/)
 assert.doesNotMatch(transform('<swarm-cast=Shoto-neutral atmosphere=not-a-palette>"Hello."</swarm-cast>'),/data-ss-cast-atmosphere=/)
 assert.equal(transform('```html\n'+packets[1]+'\n```'),'```html\n'+packets[1]+'\n```','no conversion inside code fences')
+const escapedPacket='&lt;swarm-cast=Shoto-shoto-joy wardrobe=default&gt;"Fine by me,"&lt;/swarm-cast&gt;'
+const escapedProjection=transform('Before '+escapedPacket+' after.')
+assert.match(escapedProjection,/data-ss-cast-key="Shoto-shoto-joy"/)
+assert.match(escapedProjection,/data-ss-cast-wardrobe="default"/)
+assert.ok(escapedProjection.includes('&quot;Fine by me,&quot;')&&escapedProjection.endsWith(' after.'))
+assert.equal(transform('`'+escapedPacket+'`'),'`'+escapedPacket+'`','Escaped syntax in inline code remains literal')
+assert.equal(transform('```html\n'+escapedPacket+'\n```'),'```html\n'+escapedPacket+'\n```')
+assert.equal(transform(escapedProjection),escapedProjection)
 console.log('CAST ISLAND CONTRACT PASS: exact source order, braille color, multi-packet, foreign controls, streaming partial, idempotence')

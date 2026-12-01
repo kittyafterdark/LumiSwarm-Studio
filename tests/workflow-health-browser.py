@@ -30,7 +30,7 @@ async def verify(browser, width):
       window.dialog=api.openCharacterExpressions(document.querySelector('.ss-shell'),{
         cast:{member,save:async()=>{},publish:async()=>{}},
         folder:{id:'cast:shoto',name:'Shoto',imageIds:['image-1'],binding:null,updatedAt:0},
-        family:'',model:'base.safetensors',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,
+        family:'',model:'base.safetensors',workflows:[],inheritedRecipe:{},samplers:[],schedulers:[],deleteDrafts:false,saveLocalPNG:async()=>{throw Error("Unexpected local PNG in fixture")},
         pickImage:()=>{},refresh:()=>{},
         request:async type=>{
           window.requests.push(type);
@@ -65,7 +65,12 @@ async def verify(browser, width):
     assert 'BiRefNet is ready' in await background.inner_text()
     assert await background.get_by_role('button', name='Check model').is_visible()
     assert await background.get_by_text('Download weights').is_hidden()
-    assert await background.evaluate(style)==upscale_style, (await background.evaluate(style),upscale_style)
+    # Both use the same health component and typography; Enhance deliberately
+    # has a compact inline variant, while cutout retains its full action ribbon.
+    background_style=await background.evaluate(style)
+    assert upscale_style['title']==background_style['title'] and upscale_style['message']==background_style['message']
+    assert float(upscale_style['padding'].removesuffix('px'))<float(background_style['padding'].removesuffix('px'))
+    assert float(upscale_style['rail'].removesuffix('px'))>0 and float(background_style['rail'].removesuffix('px'))>0
     assert await page.locator('.ss-expression-card').count()==cards
 
     await page.evaluate("window.backgroundState='missing'")
@@ -95,7 +100,7 @@ async def verify(browser, width):
     if width==390:
         await page.screenshot(path=str(ROOT / 'docs/screenshots/workflow-health-mobile.png'))
     await page.close()
-    print(f'PASS: Workflow Health ready/missing/unsupported, matching geometry and preserved gallery at {width}px')
+    print(f'PASS: Workflow Health ready/missing/unsupported, compact/full ribbon geometry and preserved gallery at {width}px')
 
 async def main():
     async with async_playwright() as p:

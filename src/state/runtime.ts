@@ -3,22 +3,16 @@ let hostRequestUuid: (() => string) | undefined
 
 function bindRequestUuid(ctx: FrontendContext): () => void {
   const uuid = ctx.uuid as { v4(): string } | undefined
-  const generate = uuid ? () => uuid.v4() : undefined
+  const generate = typeof uuid?.v4 === "function" ? () => uuid.v4() : undefined
   hostRequestUuid = generate
   return () => { if (hostRequestUuid === generate) hostRequestUuid = undefined }
 }
 
-function createRequestId(cryptoApi: Crypto | null | undefined = globalThis.crypto): string {
+function createRequestId(): string {
   if (hostRequestUuid) return hostRequestUuid()
 
-  if (typeof cryptoApi?.getRandomValues === "function") {
-    const bytes = cryptoApi.getRandomValues(new Uint8Array(16))
-    bytes[6] = (bytes[6] & 0x0f) | 0x40
-    bytes[8] = (bytes[8] & 0x3f) | 0x80
-    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-  }
-
+  // Older hosts accept opaque Studio-owned identifiers, not necessarily UUIDs.
+  // Do not implement a second UUID generator. Host UUIDs always win when present.
   fallbackRequestIdCounter += 1
   return `swarm-studio-${Date.now().toString(36)}-${fallbackRequestIdCounter.toString(36)}-${Math.random()
     .toString(36)

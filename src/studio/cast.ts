@@ -1,3 +1,5 @@
+interface CastDeliveryReplacement {label:string;sourceId:string;imageId:string}
+interface CastDeliveryReplacementResult {label:string;applied:boolean;reason?:string}
 interface StudioCastOpenOptions {
   member: StudioCastMember
   wardrobeKey?: string
@@ -7,6 +9,7 @@ interface StudioCastOpenOptions {
   switchWardrobe?: (key:string,create?:CastNewWardrobe)=>Promise<void>
   recipe?: CastRenderRecipe
   save: (member: StudioCastMember) => Promise<void>
+  replaceOptimized?: (entries:CastDeliveryReplacement[])=>Promise<CastDeliveryReplacementResult[]>
   publish: (member: StudioCastMember, signal: AbortSignal) => Promise<void>
 }
 interface CastRecipeStudioContext {
@@ -63,10 +66,10 @@ class StudioCastWorkspace {
     const human = (key: string): string => key.replace(/[-_]/g, " ").replace(/^./, value => value.toUpperCase())
     const tagFor = (member: any, emotion = state.emotion): string => `<swarm-cast=${member.tag}-${castExpressionKey(emotion).toLowerCase()}${member.wardrobes?` wardrobe=${selectedWardrobe(member).key}`:""}>`
     const packetFor = (member: any, emotion = state.emotion, dialogue = '"Dialogue."'): string => `${tagFor(member, emotion)}${dialogue}</swarm-cast>`
-    const rpc = (type: string, fields: Record<string, unknown> = {}): Promise<any> => new Promise((resolve, reject) => {
+    const rpc = (type: string, fields: Record<string, unknown> = {}, timeout=20000): Promise<any> => new Promise((resolve, reject) => {
       if (disposed) { reject(new Error("Cast workspace closed.")); return }
       const requestId = createRequestId()
-      const timer = window.setTimeout(() => { pending.delete(requestId); reject(new Error("Lumiverse did not respond. Your edits are still here; retry saving.")) }, 20000)
+      const timer = window.setTimeout(() => { pending.delete(requestId); reject(new Error("Lumiverse did not respond. Your edits are still here; retry saving.")) }, timeout)
       pending.set(requestId, { resolve, reject, timer })
       try { ctx.sendToBackend({ ...fields, type, requestId }) } catch (error) { pending.delete(requestId); window.clearTimeout(timer); reject(error) }
     })
@@ -99,7 +102,7 @@ class StudioCastWorkspace {
       }
       if (payload?.type === "cast_chat_changed") { void refreshContext().catch(report); return }
       const request = pending.get(String(payload?.requestId || ""))
-      if (!request || !["cast_result", "studio_error", "upscale_workflow_result"].includes(payload?.type)) return
+      if (!request || !["cast_result", "studio_error", "upscale_workflow_result", "edit_result"].includes(payload?.type)) return
       pending.delete(payload.requestId); window.clearTimeout(request.timer)
       if (payload.type === "studio_error") request.reject(new Error(payload.error || "Cast request failed."))
       else request.resolve(payload.data)
@@ -263,7 +266,7 @@ class StudioCastWorkspace {
       dialog.innerHTML = `<header class="dialog-header"><div><div class="eyebrow">${kind === "use" ? "Take them into the story" : "Cast album"}</div><h2 id="ss-cast-dialog-title">${title}</h2><p>${E(subtitle)}</p></div><button type="button" class="icon-button" data-cast-action="close-dialog" aria-label="Close dialog">${I("close")}</button></header><div class="dialog-body">${body}</div>${foot ? `<footer class="dialog-footer">${foot}</footer>` : ""}`
       if (!dialog.open) dialog.showModal()
     }
-    function closeModal(): void { characterPickerEpoch++; dialog.close(); modalKind = ""; if (focusBefore?.isConnected) focusBefore.focus() }
+    function closeModal(): void { if(modalKind==="optimize-cast"&&bulkBusy())return; characterPickerEpoch++; const roster=modalKind==="roster";dialog.close(); modalKind = ""; if(roster)dialog.replaceChildren();if (focusBefore?.isConnected) focusBefore.focus() }
     async function openPicker(callback: (image: StudioExpressionImage) => void | Promise<void>): Promise<void> { pickImage(memberDraft?.referenceImageId || currentMember()?.referenceImageId || "", callback) }
     async function editReference(draft: boolean): Promise<void> {
       await openPicker(async image => {
@@ -273,6 +276,107 @@ class StudioCastWorkspace {
         if (draft) { byId("reference-state").textContent = "Reference selected · kept with this member"; dialog.querySelector(".identity-reference .portrait").innerHTML = art({ ...member, name: member.name || "?" }) }
         else { await persist(); render() }
       })
+    }
+    type BulkDeliverySlot={wardrobeKey:string;wardrobeName:string;label:string;sourceId:string;state:"queued"|"checking"|"ready"|"applied"|"skipped"|"failed"|"conflict";note:string;result?:StudioDeliveryResult}
+    type BulkDeliveryMember={id:string;name:string;portrait:string;slots:BulkDeliverySlot[];wardrobes:number}
+    let bulkDelivery:{castId:string;members:BulkDeliveryMember[];phase:"idle"|"running"|"done";stop:boolean;activity:string;error:string}|null=null
+    const bulkBusy=()=>bulkDelivery?.phase==="running"
+    const bulkMemberMarkup=new Map<string,string>()
+    function bulkDeliveryPlan(castId:string):BulkDeliveryMember[]{
+      return snapshot().members.filter(member=>member.groupId===castId).map(member=>{
+        const wardrobes=castActiveWardrobes(member)
+        const slots:BulkDeliverySlot[]=wardrobes.flatMap(wardrobe=>Object.entries(wardrobe.slots).flatMap(([label,physical])=>{
+          const sourceId=member.images[physical]?.id
+          return sourceId?[{wardrobeKey:wardrobe.key,wardrobeName:wardrobe.name,label,sourceId,state:"queued" as const,note:""}]:[]
+        }))
+        return {id:member.id,name:member.name,portrait:portrait(viewMember(member)),slots,wardrobes:wardrobes.length}
+      })
+    }
+    function refreshBulkDelivery():void{
+      const batch=bulkDelivery;if(disposed||!batch||modalKind!=="optimize-cast"||!dialog.open)return
+      const all=batch.members.flatMap(member=>member.slots),settled=(slot:BulkDeliverySlot)=>["applied","skipped","failed","conflict"].includes(slot.state)
+      const done=all.filter(settled).length,applied=all.filter(slot=>slot.state==="applied"),skipped=all.filter(slot=>slot.state==="skipped").length,failed=all.filter(slot=>slot.state==="failed").length,conflicts=all.filter(slot=>slot.state==="conflict").length
+      const checked=done+all.filter(slot=>slot.state==="ready").length
+      const percent=all.length?Math.min(done===all.length?100:99,Math.floor(checked/all.length*100)):0
+      // Count distinct sources once in the byte estimate, not shared references.
+      const unique=[...new Map(applied.map(slot=>[slot.sourceId,slot.result!])).values()]
+      const before=unique.reduce((n,result)=>n+(result.originalBytes||0),0),after=unique.reduce((n,result)=>n+(result.encodedBytes||0),0)
+      const progress=dialog.querySelector("[data-bulk-progress]") as HTMLProgressElement;progress.max=100;progress.value=percent
+      dialog.querySelector("[data-bulk-percent]").textContent=`${percent}%`
+      dialog.querySelector("[data-bulk-status]").textContent=batch.error||batch.activity||`${done} of ${all.length} expression references checked`
+      dialog.querySelector("[data-bulk-summary]").textContent=`${done}/${all.length} settled · ${applied.length} applied · ${skipped} skipped · ${failed} failed · ${conflicts} not applied${before?` · ${Math.round(before/1024)} → ${Math.round(after/1024)} KiB (unique applied sources)`:""}`
+      const rows=dialog.querySelector("[data-bulk-members]"),expanded=new Set(Array.from(rows.querySelectorAll("details[open]")).map((el:any)=>el.dataset.member))
+      const markup=batch.members.map(member=>{
+        const n=member.slots.filter(settled).length,a=member.slots.filter(slot=>slot.state==="applied").length,s=member.slots.filter(slot=>slot.state==="skipped").length,f=member.slots.filter(slot=>slot.state==="failed"||slot.state==="conflict").length
+        const notes=member.slots.filter(slot=>slot.note&&slot.state!=="applied"&&slot.state!=="ready")
+        return `<article class="cast-optimize-member"><div class="cast-optimize-member-head">${member.portrait}<div class="grow"><strong>${E(member.name)}</strong><small>${member.wardrobes} outfits · ${member.slots.length} expressions</small><small>${a} applied · ${s} skipped · ${f} issues</small></div><span class="cast-optimize-count">${n}/${member.slots.length}</span></div>${notes.length?`<details data-member="${E(member.id)}" ${expanded.has(member.id)?"open":""}><summary>Result details (${notes.length})</summary>${notes.map(slot=>`<p><strong>${E(slot.wardrobeName)} / ${E(slot.label)}</strong><br>${E(slot.note)}</p>`).join("")}</details>`:""}</article>`
+      })
+      if(rows.children.length!==batch.members.length||batch.members.some((member,index)=>rows.children[index]?.getAttribute("data-bulk-member")!==member.id)){
+        rows.innerHTML=markup.join("")||'<p class="hint">No Cast members.</p>';bulkMemberMarkup.clear()
+        batch.members.forEach((member,index)=>{rows.children[index]?.setAttribute("data-bulk-member",member.id);bulkMemberMarkup.set(member.id,markup[index])})
+      }else batch.members.forEach((member,index)=>{
+        if(bulkMemberMarkup.get(member.id)===markup[index])return
+        const row=rows.children[index],template=document.createElement("template");template.innerHTML=markup[index]
+        row.replaceChildren(...Array.from(template.content.firstElementChild!.childNodes));bulkMemberMarkup.set(member.id,markup[index])
+      })
+      const start=dialog.querySelector('[data-cast-action="optimize-cast-start"]') as HTMLButtonElement,stop=dialog.querySelector('[data-cast-action="optimize-cast-stop"]') as HTMLButtonElement,close=dialog.querySelector('[data-cast-action="close-dialog"]') as HTMLButtonElement,finish=dialog.querySelector('[data-cast-action="optimize-cast-close"]') as HTMLButtonElement
+      start.hidden=batch.phase!=="idle";start.disabled=!all.length
+      stop.hidden=batch.phase!=="running";stop.disabled=batch.stop;stop.textContent=batch.stop?"Stopping…":"Stop after current image"
+      close.disabled=finish.disabled=batch.phase==="running";finish.hidden=batch.phase==="running";finish.textContent=batch.phase==="done"?"Done":"Cancel"
+    }
+    function openBulkDelivery(castId:string):void{
+      state.menu=false;render();find('[data-cast-action="cast-menu"]')?.focus()
+      bulkDelivery={castId,members:bulkDeliveryPlan(castId),phase:"idle",stop:false,activity:"Ready to optimize saved expressions.",error:""}
+      showModal("optimize-cast","Optimize cast",currentCast()?.name||"Cast",`<div class="cast-optimize-overview"><div class="row"><strong data-bulk-status role="status" aria-live="polite"></strong><span data-bulk-percent></span></div><progress data-bulk-progress aria-label="Cast optimization progress" value="0" max="1"></progress><small data-bulk-summary></small><p class="hint">All available wardrobes · current WebP quality · smaller copies only. Originals retained; linked characters share artwork. Backgrounds and archived/hidden outfits are not included.</p></div><div class="cast-optimize-members" data-bulk-members></div>`,`<div class="actions">${button("Cancel","optimize-cast-close","ghost")}${button("Stop after current image","optimize-cast-stop","ghost","",'hidden')}${button("Optimize cast","optimize-cast-start","primary")}</div>`)
+      refreshBulkDelivery()
+    }
+    async function runBulkDelivery():Promise<void>{
+      const batch=bulkDelivery;if(!batch||batch.phase!=="idle")return
+      batch.phase="running";batch.activity="Saving current Cast edits…";refreshBulkDelivery()
+      const cache=new Map<string,StudioDeliveryResult>()
+      const reasons:Record<string,string>={"already-webp":"Already WebP","not-smaller":"Original is smaller","unsupported-format":"Unsupported format","animated":"Animated image retained","disabled":"Optimization disabled","unavailable":"Optimization unavailable; original retained"}
+      try{
+        await persist();if(disposed)return
+        // Freeze the plan only after the local optimistic save succeeds.
+        batch.members=bulkDeliveryPlan(batch.castId);refreshBulkDelivery()
+        for(const member of batch.members){
+          const wardrobes=[...new Set(member.slots.map(slot=>slot.wardrobeKey))]
+          for(const wardrobeKey of wardrobes){
+            const slots=member.slots.filter(slot=>slot.wardrobeKey===wardrobeKey)
+            // Bounded commits use the existing revision-aware backend operation.
+            for(let offset=0;offset<slots.length;offset+=16){
+              if(batch.stop||disposed)break
+              const ready:BulkDeliverySlot[]=[]
+              for(const slot of slots.slice(offset,offset+16)){
+                if(batch.stop||disposed)break
+                slot.state="checking";batch.activity=`${member.name} · ${slot.wardrobeName} / ${slot.label}`;refreshBulkDelivery()
+                try{
+                  let result=cache.get(slot.sourceId)
+                  if(!result){result=await rpc("optimize_delivery_image",{imageId:slot.sourceId,force:true},120000) as StudioDeliveryResult;cache.set(slot.sourceId,result)}
+                  if(disposed)return
+                  if(result.optimized){slot.result=result;slot.state="ready";ready.push(slot)}
+                  else{slot.state="skipped";slot.note=reasons[result.reason||""]||"Original retained"}
+                }catch(error){if(disposed)return;slot.state="failed";slot.note=message(error)}
+                refreshBulkDelivery()
+              }
+              if(ready.length&&!disposed){
+                batch.activity=`Saving ${member.name} · ${ready.length} optimized references…`;refreshBulkDelivery()
+                try{
+                  if(unsaved)throw new Error("Local Cast edits are pending; optimized copies retained. Reload and retry.")
+                  const response=await rpc("commit_cast_delivery_optimization",{memberId:member.id,wardrobeKey,entries:ready.map(slot=>({label:slot.label,sourceId:slot.sourceId,imageId:slot.result!.id}))}) as {library:StudioCastLibrary;results:CastDeliveryReplacementResult[]}
+                  if(disposed)return
+                  if(!unsaved){adoptSavedLibrary(response.library);saveQueue=Promise.resolve();render()}
+                  for(const slot of ready){const result=response.results.find(row=>row.label===slot.label);slot.state=result?.applied?"applied":"conflict";slot.note=result?.applied?"":result?.reason||"Replacement not confirmed; optimized copy retained."}
+                }catch(error){for(const slot of ready){slot.state="conflict";slot.note=message(error)}}
+                refreshBulkDelivery()
+              }
+            }
+            if(batch.stop||disposed)break
+          }
+          if(batch.stop||disposed)break
+        }
+        batch.activity=batch.stop?"Stopped · completed replacements saved; remaining expressions unchanged.":"Optimization complete. Originals retained."
+      }catch(error){batch.error=message(error)}finally{batch.phase="done";refreshBulkDelivery()}
     }
     async function openExpressions(memberId=state.memberId): Promise<void> {
       await persist()
@@ -304,6 +408,35 @@ class StudioCastWorkspace {
         // and the backend, not transient generator URLs or extra image fields.
         expected=wardrobeSignature(snapshot().members.find(item=>item.id===updated.id)!)
         await persist(); render()
+      }, replaceOptimized:async entries=>{
+        // Do not send a stale whole-library snapshot for image substitutions.
+        // Keep any unrelated unsaved local edits rather than discarding them.
+        await saveQueue.catch(()=>{})
+        const response=await rpc("commit_cast_delivery_optimization",{memberId:member.id,wardrobeKey:wardrobe.key,entries}) as {library:StudioCastLibrary;results:CastDeliveryReplacementResult[]}
+        const confirmed=cleanCastLibrary(response.library)
+        // Advance the workshop's expected projection only for acknowledged
+        // replacements, not other edits that may have arrived concurrently.
+        const expectedProjection=JSON.parse(expected) as {images:Record<string,StudioExpressionImage>}
+        for(const result of response.results)if(result.applied){
+          const entry=entries.find(item=>item.label===result.label)
+          if(entry&&expectedProjection.images[result.label]?.id===entry.sourceId)expectedProjection.images[result.label]={id:entry.imageId,url:`/api/v1/images/${encodeURIComponent(entry.imageId)}`}
+        }
+        expected=JSON.stringify(expectedProjection)
+        if(!disposed){
+          if(!unsaved){adoptSavedLibrary(confirmed);saveQueue=Promise.resolve();render()}
+          else {
+            // A prior failed draft remains a draft. Never advance its full
+            // library revision to hide an external change.
+            const local=snapshot().members.find(item=>item.id===member.id),cast=state.casts.find((item:any)=>item.id===member.groupId),index=cast?.members.findIndex((item:any)=>item.id===member.id)
+            if(local&&cast&&index>=0){
+              const slots=castWardrobes(local).find(row=>row.key===wardrobe.key)?.slots||{}
+              for(const result of response.results)if(result.applied){const entry=entries.find(item=>item.label===result.label),physical=slots[result.label];if(entry&&physical&&local.images[physical]?.id===entry.sourceId)local.images[physical]={id:entry.imageId,url:`/api/v1/images/${encodeURIComponent(entry.imageId)}`}}
+              cast.members[index]=viewMember(local);render()
+            }
+            status="Optimized references saved. Other local Cast edits still need a reload or retry.";syncStatus()
+          }
+        }
+        return response.results
       }, publish: async (updated, signal) => {
         if(scoped){const latest=snapshot().members.find(item=>item.id===updated.id);if(!latest)throw new Error("This member was removed.");const row=castWardrobes(latest).find(item=>item.key===wardrobe.key);if(!row||!castWardrobeAvailable(latest,row))throw new Error("This outfit was removed, hidden or archived.");await publish({...latest,images:Object.fromEntries(Object.values(row.slots).map(asset=>[asset,latest.images[asset]]))},characterId,signal)}
         else await publish(updated, characterId, signal)
@@ -368,7 +501,8 @@ function art(m: any){return m.reference?`<img src="${E(m.reference)}" alt="${E(m
 function renderLibrary(){let active=state.casts.find((c: any)=>c.id===state.activeCast);return `<section aria-label="Cast library"><header class="page-head"><h1>The cast album</h1><div class="row wrap">${button('Character library','registry-open','','people')}${button('New cast','new-cast','primary','plus')}</div></header>${active&&!loading && !loadFailed?`<aside class="album-intro"><span class="intro-mark">${I('book')}</span><div class="grow"><strong>${E(active.name)} is in this chat</strong><p>${active.members.length} members · ${expressionCount(active)} expressions ready for the story</p></div>${button('Open cast','open-cast','small','arrow',`data-id="${active.id}"`)}</aside>`:''}<div class="toolbar"><label class="search">${I('search')}<span class="sr-only">Search casts or members</span><input id="ss-cast-cast-search" type="search" placeholder="Find a cast or a familiar face…" value="${E(state.query)}"></label><div class="chips" aria-label="Filter casts">${[['all','All casts'],['active','In this chat'],['persona','With persona']].map(([key,name]: any)=>`<button class="chip" data-cast-action="filter" data-filter="${key}" aria-pressed="${state.filter===key}">${name}</button>`).join('')}</div><label class="sr-only" for="ss-cast-cast-sort">Sort casts</label><select class="sort" id="ss-cast-cast-sort"><option value="recent" ${state.sort==='recent'?'selected':''}>Recently opened</option><option value="name" ${state.sort==='name'?'selected':''}>Name A–Z</option></select></div><div id="ss-cast-library-results" aria-live="polite"></div><p class="library-foot">${I('lock')}Yours from the start. No character card or linked folder required.</p></section>${footer()}`}
 function renderLibraryResults(){const target=find('#library-results');if(!target)return;if(loading){target.innerHTML=`<div class="album-grid">${[1,2,3].map(()=>'<div class="skeleton" aria-hidden="true"><div></div></div>').join('')}</div><p class="loading-note" role="status">Finding your familiar faces…</p>`;return}if(loadFailed){target.innerHTML=`<div class="empty"><span class="empty-stamp">${I('alert')}</span><h2>Your cast is still yours.</h2><p>We couldn’t open the library just now. Try again when you’re ready.</p>${button('Try again','retry','primary','reset')}</div>`;return}if(!state.casts.length){target.innerHTML=`<div class="empty"><span class="empty-stamp">${I('people')}</span><h2>Every story starts with someone.</h2><p>Make a cast for a whole world, a favorite duo, or just you. Give them a place to call home.</p>${button('Create your first cast','new-cast','primary','plus')}</div>`;return}let list=state.casts.filter((c: any)=>(state.filter==='all'||state.filter==='active'&&c.id===state.activeCast||state.filter==='persona'&&c.members.some((m: any)=>m.role==='persona'))&&`${c.name} ${c.members.map((m: any)=>m.name).join(' ')}`.toLowerCase().includes(state.query.toLowerCase()));if(state.sort==='name')list.sort((a: any,b: any)=>a.name.localeCompare(b.name));else list.sort((a:any,b:any)=>(openedThisSession.get(b.id)??Number(b.openedAt||0))-(openedThisSession.get(a.id)??Number(a.openedAt||0)));target.innerHTML=`<div class="album-grid">${list.map((c: any,index: any)=>`<button class="cast-card" data-cast-action="open-cast" data-id="${c.id}" aria-label="Open ${E(c.name)}"><div class="cover" style="--cover:${c.tone}"><span class="cover-number">vol. ${String(index+1).padStart(2,'0')}</span><span class="tape"></span>${c.members.slice(0,3).map((m: any)=>`<span class="photo" data-caption="${E(m.name.split(' ')[0])}">${art(m)}</span>`).join('')||`<span class="cover-mark" style="position:static;font-size:60px">${c.mark}</span>`}<span class="cover-mark">${c.mark}</span></div>${c.id===state.activeCast?'<span class="pill active-tag"><span class="dot"></span>In this chat</span>':''}<div class="cast-card-copy"><h3>${E(c.name)}</h3><p class="desc">${E(c.description||'A new story, waiting for its familiar faces.')}</p><div class="cast-card-foot"><span>${c.members.length} members · ${expressionCount(c)} expressions</span><span class="row">Open cast ${I('arrow')}</span></div></div></button>`).join('')}${list.length?`<button class="new-cast-card" data-cast-action="new-cast"><span class="plus-circle">${I('plus')}</span><strong>Room for one more.</strong></button>`:`<div class="empty no-results"><span class="empty-stamp">${I('search')}</span><h2>No familiar faces here.</h2><p>Try another name or look through all your casts.</p>${button('Clear search & filters','clear-search','','reset')}</div>`}</div>`}
 function openCast(id: any){state.castId=id;openedThisSession.set(id,Date.now());state.memberId=currentCast().members[0]?.id||null;state.tab='expressions';const member=currentMember();if(member)selectWardrobe(member,selectedWardrobe(member).key);state.menu=false;render();root.scrollTo({top:0})}
-function renderWorkspace(){const c=currentCast(),m=currentMember();return `<div class="breadcrumb"><button data-cast-action="home">All casts</button>${I('chevron')}<span>${E(c.name)}</span></div><header class="workspace-head"><span class="cast-symbol" style="--cast-cover:${c.tone}">${c.mark}</span><div class="grow"><h1>${E(c.name)}</h1><p>${c.members.length} members · ${expressionCount(c)} expressions · Shared character library</p></div><div class="view-menu"><button class="icon-button" data-cast-action="cast-menu" aria-label="Cast options" aria-expanded="${state.menu}">${I('more')}</button>${state.menu?`<div class="popover">${['Rename cast','Duplicate cast','Delete cast'].map((label: any,i: any)=>`<button data-cast-action="${['rename-cast','duplicate-cast','delete-cast'][i]}">${label}</button>`).join('')}</div>`:''}</div><div class="head-actions">${button(state.activeCast===c.id?'In this chat':'Use in this chat','activate',state.activeCast===c.id?'':'ghost',state.activeCast===c.id?'check':'book')}${button('Recipe','recipe',c.recipe?'':'ghost','layers')}${button('Backgrounds','backgrounds','','book')}${button(`Genesis <span data-genesis-count ${genesisActivityCount(c.id)?'':'hidden'}>${genesisActivityCount(c.id)}</span>`,'genesis','','spark')}${button('Use cast…','use-cast','','send')}</div></header><div class="workspace" data-workspace-tab="${state.tab}"><aside class="roster" aria-label="Cast members"><div class="roster-head"><span>Members</span><span>${c.members.length}</span></div><div class="roster-items">${c.members.map((member: any)=>`<button class="member-button" data-cast-action="member" data-id="${member.id}" aria-pressed="${m?.id===member.id}">${portrait(member)}<span class="grow"><strong>${E(member.name)}</strong><small>${member.role==='persona'?'<span class="persona-mark">✧ Your persona</span>':`${member.expressions.length} expressions`}</small></span></button>`).join('')}</div>${button('Add member','new-member','add-member','plus')}${button('Link from library','registry-open','add-member','people')}<p class="roster-note">${I('lock')}Character assets can be shared across casts.</p></aside>${m?`<section class="member-body" aria-label="${E(m.name)} workspace"><header class="member-profile">${portrait(m,'large')}<div class="grow"><h2>${E(m.name)}</h2><div class="row wrap"><span class="pill ${m.role==='persona'?'pink':''}">${m.role==='persona'?'✧ Your persona':'Cast member'}</span><span class="pill line">${snapshot().members.filter(row=>castRegistryKey(row)===castRegistryKey(m)).length>1?'Shared character':'Saved in library'}</span></div></div><button class="icon-button" data-cast-action="edit-member" aria-label="Edit member identity">${I('edit')}</button></header><div class="member-tabs" role="tablist" aria-label="Member workspace">${[['expressions','Expressions'],['identity','Identity'],['presentation','Presentation']].map(([key,name]: any)=>`<button role="tab" id="ss-cast-tab-${key}" data-cast-action="member-tab" data-tab="${key}" aria-selected="${state.tab===key}" aria-controls="ss-cast-member-content" tabindex="${state.tab===key?'0':'-1'}">${name}</button>`).join('')}</div><div id="ss-cast-member-content" role="tabpanel" aria-labelledby="ss-cast-tab-${state.tab}">${state.tab==='identity'?identityView(m):state.tab==='presentation'?presentationView(c,m):expressionsView(m)}</div></section>`:`<section class="empty workspace-empty"><span class="empty-stamp">${I('people')}</span><h2>Who’s joining the story?</h2><p>Add a character, a persona, or someone who exists only in your imagination. They don’t need a character card.</p>${button('Add your first member','new-member','primary','plus')}</section>`}</div>${footer()}`}
+function rosterMarkup(c:any,m:any):string{return `<aside class="roster" aria-label="Cast members"><div class="roster-head"><span>Members</span><span>${c.members.length}</span></div><div class="roster-items">${c.members.map((member: any)=>`<button class="member-button" data-cast-action="member" data-id="${member.id}" aria-pressed="${m?.id===member.id}">${portrait(member)}<span class="grow"><strong>${E(member.name)}</strong><small>${member.role==='persona'?'<span class="persona-mark">✧ Your persona</span>':`${member.expressions.length} expressions`}</small></span></button>`).join('')}</div>${button('Add member','new-member','add-member','plus')}${button('Link from library','registry-open','add-member','people')}<p class="roster-note">${I('lock')}Character assets can be shared across casts.</p></aside>`}
+function renderWorkspace(){const c=currentCast(),m=currentMember();return `<div class="breadcrumb"><button data-cast-action="home">All casts</button>${I('chevron')}<span>${E(c.name)}</span></div><header class="workspace-head"><span class="cast-symbol" style="--cast-cover:${c.tone}">${c.mark}</span><div class="grow"><h1>${E(c.name)}</h1><p>${c.members.length} members · ${expressionCount(c)} expressions · Shared character library</p></div><div class="view-menu"><button class="icon-button" data-cast-action="cast-menu" aria-label="Cast options" aria-expanded="${state.menu}">${I('more')}</button>${state.menu?`<div class="popover">${['Rename cast','Duplicate cast','Optimize cast','Delete cast'].map((label: any,i: any)=>`<button data-cast-action="${['rename-cast','duplicate-cast','optimize-cast','delete-cast'][i]}">${label}</button>`).join('')}</div>`:''}</div><div class="head-actions">${button(state.activeCast===c.id?'In this chat':'Use in this chat','activate',state.activeCast===c.id?'':'ghost',state.activeCast===c.id?'check':'book')}${button('Recipe','recipe',c.recipe?'':'ghost','layers')}${button('Backgrounds','backgrounds','','book')}${button(`Genesis <span data-genesis-count ${genesisActivityCount(c.id)?'':'hidden'}>${genesisActivityCount(c.id)}</span>`,'genesis','','spark')}${button('Use cast…','use-cast','','send')}</div></header><button type="button" class="cast-roster-toggle button" data-cast-action="roster-open" aria-haspopup="dialog" aria-label="Open Cast members">${I("people")}<span class="grow">Members <small>${c.members.length}${m?` · ${E(m.name)}`:""}</small></span>${I("chevron")}</button><div class="workspace" data-workspace-tab="${state.tab}">${rosterMarkup(c,m)}${m?`<section class="member-body" aria-label="${E(m.name)} workspace"><header class="member-profile">${portrait(m,'large')}<div class="grow"><h2>${E(m.name)}</h2><div class="row wrap"><span class="pill ${m.role==='persona'?'pink':''}">${m.role==='persona'?'✧ Your persona':'Cast member'}</span><span class="pill line">${snapshot().members.filter(row=>castRegistryKey(row)===castRegistryKey(m)).length>1?'Shared character':'Saved in library'}</span></div></div><button class="icon-button" data-cast-action="edit-member" aria-label="Edit member identity">${I('edit')}</button></header><div class="member-tabs" role="tablist" aria-label="Member workspace">${[['expressions','Expressions'],['identity','Identity'],['presentation','Presentation']].map(([key,name]: any)=>`<button role="tab" id="ss-cast-tab-${key}" data-cast-action="member-tab" data-tab="${key}" aria-selected="${state.tab===key}" aria-controls="ss-cast-member-content" tabindex="${state.tab===key?'0':'-1'}">${name}</button>`).join('')}</div><div id="ss-cast-member-content" role="tabpanel" aria-labelledby="ss-cast-tab-${state.tab}">${state.tab==='identity'?identityView(m):state.tab==='presentation'?presentationView(c,m):expressionsView(m)}</div></section>`:`<section class="empty workspace-empty"><span class="empty-stamp">${I('people')}</span><h2>Who’s joining the story?</h2><p>Add a character, a persona, or someone who exists only in your imagination. They don’t need a character card.</p>${button('Add your first member','new-member','primary','plus')}</section>`}</div>${footer()}`}
 function memberGenesisJob(m:any):any {
   return [...genesisJobs.values()].filter(job=>job.groupId===m.groupId&&(job.memberId?job.memberId===m.id:String(job.key).toLowerCase()===String(m.tag).toLowerCase())).sort((a,b)=>Number(b.updatedAt||0)-Number(a.updatedAt||0))[0]
 }
@@ -866,7 +1000,7 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
       const cast=currentCast();if(!cast)return
       const prefs=cleanCastGenesisSettings(cast.genesis),option=(value:string,label:string,selected:string)=>`<option value="${value}" ${selected===value?"selected":""}>${label}</option>`
       const mode=(value:string,label:string,count:number,desc:string)=>`<label class="cast-genesis-choice"><input type="radio" name="pipeline" value="${value}" ${prefs.pipeline===value?"checked":""}><span>${I(value==="basics"?"smile":"spark")}<strong>${label}</strong></span><b>${count}</b><small>${desc}</small></label>`
-      showModal("genesis","Cast Genesis",cast.name+" · let the story grow its own ensemble",`<form id="ss-cast-genesis-form" class="cast-genesis-form"><div class="cast-genesis-hero"><div class="cast-genesis-emblem">${I("spark")}</div><div class="grow"><h3>Meet someone new.</h3><p>Design a character with your configured parser, then let the expression pipeline bring them to life.</p></div><label class="ss-settings-toggle cast-genesis-toggle" aria-label="Automatic Cast creation"><input name="enabled" type="checkbox" ${prefs.enabled?"checked":""}><span class="ss-switch-track"></span></label></div><div class="cast-genesis-settings"><section><div class="eyebrow">01 / Expression production</div><div class="cast-genesis-choices">${mode("basics","Basics",EXPRESSION_BASICS.length,"Essential expressions")}${mode("full","Full spread",EXPRESSION_SPREAD.length,"Complete built-in set")}</div></section><section class="form-stack"><div class="eyebrow">02 / Character design</div><label class="field">Approval<select name="approval">${option("auto","Automatic",prefs.approval)}${option("review","Review design first",prefs.approval)}</select></label><label class="field">Expression consistency<select name="reference">${option("prompt","Prompt only",prefs.reference)}${option("anima-neutral","Anima Ref · anchor to Neutral",prefs.reference)}</select></label><p class="hint">Neutral always renders from the saved identity alone. With Anima Ref, later expressions reference its registered final image. Requires the installed Anima Ref Adapter; non-Anima compilers use prompt only. Custom graphs may leave Swarm-side files even in Do not save mode.</p><p class="hint">Uses the parser connection and model configured in Protocol Prompt.</p></section><section class="form-stack"><div class="eyebrow">03 / Asset retention</div><label class="field">Save mode<select name="retention">${option("final","Do not save · final Lumi expressions",prefs.retention)}${option("normal","Normal Swarm retention",prefs.retention)}</select></label><p class="hint">Both modes keep registered final expressions. Native no-save skips Swarm drafts; custom processing workflows may still write Swarm originals.</p><label class="field">Maximum new members per reply<select name="limit">${[1,2,3].map(n=>option(String(n),`${n} member${n===1?"":"s"}`,String(prefs.limit))).join("")}</select></label></section><section class="cast-genesis-note"><div class="eyebrow">04 / Production recipe</div><p>${cast.recipe?'Uses the saved Cast Recipe, including its LoRA snapshot and sidecar instructions.':"Uses Studio's checkpoint and selected named render style, the saved expression set, configured enhancement and built-in BiRefNet background removal."} No additional RP model prompt is required.</p><code>&lt;swarm-cast=mina flag=create type=basics-pipeline&gt;…&lt;/swarm-cast&gt;</code><p class="hint">Genesis is opt-in for this album. Disabling it prevents further work; completed expressions stay in Cast.</p></section></div></form><section class="cast-genesis-activity"><div class="section-heading"><div><h3>Production desk</h3><p>Jobs continue while Studio is closed.</p></div>${button("Refresh","genesis-refresh","small","reset")}</div><div data-genesis-jobs>${genesisJobMarkup(cast.id)}</div></section>`,`${button("Done","close-dialog","ghost")}<button type="submit" form="ss-cast-genesis-form" class="button primary">Save Genesis settings</button>`,true)
+      showModal("genesis","Cast Genesis",cast.name+" · let the story grow its own ensemble",`<form id="ss-cast-genesis-form" class="cast-genesis-form"><div class="cast-genesis-hero"><div class="cast-genesis-emblem">${I("spark")}</div><div class="grow"><h3>Meet someone new.</h3><p>Design a character with your configured parser, then let the expression pipeline bring them to life.</p></div><label class="ss-settings-toggle cast-genesis-toggle" aria-label="Automatic Cast creation"><input name="enabled" type="checkbox" ${prefs.enabled?"checked":""}><span class="ss-switch-track"></span></label></div><div class="cast-genesis-settings"><section><div class="eyebrow">01 / Expression production</div><div class="cast-genesis-choices">${mode("basics","Basics",EXPRESSION_BASICS.length,"Essential expressions")}${mode("full","Full spread",EXPRESSION_SPREAD.length,"Complete built-in set")}</div></section><section class="form-stack"><div class="eyebrow">02 / Character design</div><label class="field">Approval<select name="approval">${option("auto","Automatic",prefs.approval)}${option("review","Review design first",prefs.approval)}</select></label><label class="field">Expression consistency<select name="reference">${option("prompt","Prompt only",prefs.reference)}${option("anima-neutral","Anima Ref · anchor to Neutral",prefs.reference)}</select></label><p class="hint">Neutral always renders from the saved identity alone. With Anima Ref, later expressions reference its registered final image. Requires the installed Anima Ref Adapter; non-Anima compilers use prompt only. Custom graphs may leave Swarm-side files even in Do not save mode.</p><p class="hint">Uses the parser connection and model configured in Protocol Prompt.</p></section><section class="form-stack"><div class="eyebrow">03 / Asset retention</div><label class="field">Save mode<select name="retention">${option("final","Do not save · final Lumi expressions",prefs.retention)}${option("normal","Normal Swarm retention",prefs.retention)}</select></label><p class="hint">Both modes keep registered final expressions. The global Output storage preference requests no Swarm copies for all Studio stages; this album option additionally controls native Genesis drafts when the global preference is off. Custom processing nodes may still write their own files.</p><label class="field">Maximum new members per reply<select name="limit">${[1,2,3].map(n=>option(String(n),`${n} member${n===1?"":"s"}`,String(prefs.limit))).join("")}</select></label></section><section class="cast-genesis-note"><div class="eyebrow">04 / Production recipe</div><p>${cast.recipe?'Uses the saved Cast Recipe, including its LoRA snapshot and sidecar instructions.':"Uses Studio's checkpoint and selected named render style, the saved expression set, configured enhancement and built-in BiRefNet background removal."} No additional RP model prompt is required.</p><code>&lt;swarm-cast=mina flag=create type=basics-pipeline&gt;…&lt;/swarm-cast&gt;</code><p class="hint">Genesis is opt-in for this album. Disabling it prevents further work; completed expressions stay in Cast.</p></section></div></form><section class="cast-genesis-activity"><div class="section-heading"><div><h3>Production desk</h3><p>Jobs continue while Studio is closed.</p></div>${button("Refresh","genesis-refresh","small","reset")}</div><div data-genesis-jobs>${genesisJobMarkup(cast.id)}</div></section>`,`${button("Done","close-dialog","ghost")}<button type="submit" form="ss-cast-genesis-form" class="button primary">Save Genesis settings</button>`,true)
     }
 
     function atmosphereFormSettings(form:HTMLFormElement):CastAtmosphereSettings {
@@ -926,16 +1060,33 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
       if(submit){submit.hidden=review;submit.disabled=busy||backgroundReviewBusy||submitting.has(form);submit.textContent=job?.status==="error"?"Retry render":"Render candidate"}
       for(const field of form.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>("input,select,textarea"))field.disabled=busy
     }
-    function openBackgroundGenerator():void{
+    function openBackgroundGenerator(location?:StudioCastBackground,condition?:CastLocationVariant):void{
       const cast=currentCast();if(!cast)return
       backgroundDraftKey=""
       const context=recipeContext?.(),choices=(name:string,values:string[])=>`<datalist id="ss-bg-${name}">${[...new Set(values.filter(Boolean))].map(value=>`<option value="${E(value)}"></option>`).join("")}</datalist>`
       const field=(name:string,label:string,values:string[])=>`<label class="field">${label}<input name="${name}" list="ss-bg-${name}" maxlength="500" placeholder="Inherit">${choices(name,values)}</label>`
       const number=(name:string,label:string,min:number,max:number,step:string="1")=>`<label class="field">${label}<input type="number" name="${name}" min="${min}" max="${max}" step="${step}" placeholder="Inherit"></label>`
       showModal("background-generate","Background workshop",cast.name+" · render, review, then save",`<form id="ss-cast-background-generate" class="cast-bg-workshop"><section class="cast-bg-main"><div class="eyebrow">01 / Scene preview</div><div class="cast-bg-stage" data-bg-preview></div><p class="hint" role="status" data-bg-status></p><div class="field-grid"><label class="field">Scene name<input name="name" maxlength="80" required placeholder="School library"></label><label class="field">Packet key<input name="key" maxlength="64" required placeholder="school-library" pattern="[A-Za-z0-9_-]+"></label></div><label class="field">Environment description<textarea name="prompt" maxlength="4000" rows="4" required placeholder="Tall wooden bookshelves, warm afternoon light, empty room…"></textarea></label><label class="field">Negative prompt <small>Optional · environment only</small><textarea name="negative" maxlength="4000" rows="2" placeholder="Avoid unwanted details"></textarea></label></section><aside class="cast-bg-settings"><div class="eyebrow">02 / Render settings</div><div class="cast-bg-inherit"><strong>Inherit Studio</strong><p class="hint" data-bg-inherited>Loading saved renderer…</p><button type="button" class="text-button" data-cast-action="background-reset-settings">Reset overrides</button></div>${field("checkpoint","Checkpoint",context?.checkpoints.map(model=>model.name)||[])}<div class="field-grid">${number("steps","Steps",1,150)}${number("cfg","CFG",0,30,"any")}${field("sampler","Sampler",context?.samplers||[])}${field("scheduler","Scheduler",context?.schedulers||[])}</div><label class="field">Aspect ratio<select name="aspect">${["16:9","3:2","4:3","1:1","2:3","9:16"].map(a=>`<option value="${a}">${a}${a==="16:9"?" · default":""}</option>`).join("")}</select></label><div class="field-grid">${number("width","Width · px",64,4096)}${number("height","Height · px",64,4096)}</div><p class="hint">Set both dimensions for an exact canvas, or leave blank to preserve inherited area at the selected aspect.</p><label class="field">Seed<input type="number" name="seed" min="-1" max="9007199254740991" step="1" placeholder="Random (-1)"></label><label class="field">LoRA stack<select name="stackId"><option value="">None · environment only</option>${(context?.stacks||[]).map(stack=>`<option value="${E(stack.id)}">${E(stack.name)}</option>`).join("")}</select></label><p class="hint">No character, persona, inherited LoRA or reference conditioning. Explicit stack selection only.</p></aside></form>`,`${button("Back","backgrounds","ghost")}<div data-bg-review hidden></div><button class="button primary" type="submit" form="ss-cast-background-generate">Render candidate</button>`,true)
-      refreshBackgroundGenerator()
       const form=dialog.querySelector("#ss-cast-background-generate") as HTMLFormElement
-      void rpc("load_cast_background_settings").then(data=>{if(!form.isConnected)return;const r=data.recipe||{};form.querySelector<HTMLElement>("[data-bg-inherited]")!.textContent=[data.model,data.connectionName,[r.width,r.height].every(Boolean)?`${r.width} × ${r.height}`:"",r.steps?`${r.steps} steps`:"",r.cfg!==undefined?`CFG ${r.cfg}`:""].filter(Boolean).join(" · ")||"Provider defaults";for(const key of ["checkpoint","steps","cfg","sampler","scheduler","width","height"]){const input=form.elements.namedItem(key) as HTMLInputElement;const value=key==="checkpoint"?data.model:r[key];if(value!==undefined&&value!=="")input.placeholder=String(value)}}).catch(()=>{if(form.isConnected)form.querySelector<HTMLElement>("[data-bg-inherited]")!.textContent="Inherits the saved Studio renderer when submitted."})
+      if(location&&condition){
+        const existing=[...backgroundJobs.values()].find(job=>job.groupId===cast.id&&job.variant?.sceneKey===location.key&&job.variant.condition===condition&&["queued","generating","review"].includes(job.status))
+        backgroundDraftKey=existing?.key||`variant-${createRequestId()}`.toLowerCase()
+        form.dataset.variantScene=location.key;form.dataset.variantCondition=condition;form.dataset.variantBase=location.id;form.dataset.variantExpected=location.variants?.[condition]||""
+        const name=form.elements.namedItem("name") as HTMLInputElement,key=form.elements.namedItem("key") as HTMLInputElement,prompt=form.elements.namedItem("prompt") as HTMLTextAreaElement
+        name.value=`${location.name} · ${condition}`.slice(0,80);name.readOnly=true;key.value=backgroundDraftKey;key.readOnly=true;key.closest("label")!.hidden=true
+        prompt.value=`${location.name}, ${condition==="moonlight"?"night, dark sky, moonlight":condition==="daylight"?"daytime, natural daylight, sunlit surroundings":condition==="golden-hour"?"sunset, warm golden light":condition.replace(/-/g," ")}, same architecture, composition and furnishings, empty scene`
+        form.querySelector(".cast-bg-main")!.insertAdjacentHTML("afterbegin",`<div class="cast-location-source"><img src="/api/v1/images/${encodeURIComponent(location.id)}" alt="Canonical location"><div><strong>${E(location.name)} · Base image</strong><p class="hint">New candidate is derived from the original, never another variant.</p></div></div>`)
+        form.querySelector(".cast-bg-settings")!.insertAdjacentHTML("afterbegin",`<label class="field">Creativity<input name="creativity" type="number" min="0.05" max="1" step="0.05" value="0.65" required><small>Higher values allow stronger relighting but may change layout.</small></label>`)
+        const aspect=form.elements.namedItem("aspect") as HTMLSelectElement;aspect.closest("label")!.hidden=true
+        form.querySelectorAll(".cast-bg-settings .hint").forEach(p=>{if(p.textContent?.startsWith("Set both dimensions"))p.textContent="Leave dimensions blank to use the canonical image size.";if(p.textContent?.startsWith("No character"))p.textContent="Canonical init image only. Explicit environment LoRA selection is supported."})
+      }
+      refreshBackgroundGenerator()
+      void rpc("load_cast_background_settings").then(data=>{if(!form.isConnected)return;const r=data.recipe||{};form.querySelector<HTMLElement>("[data-bg-inherited]")!.textContent=[data.model,data.connectionName,[r.width,r.height].every(Boolean)?`${r.width} × ${r.height}`:"",r.steps?`${r.steps} steps`:"",r.cfg!==undefined?`CFG ${r.cfg}`:""].filter(Boolean).join(" · ")||"Provider defaults";for(const key of ["checkpoint","steps","cfg","sampler","scheduler","width","height"]){const input=form.elements.namedItem(key) as HTMLInputElement;const value=key==="checkpoint"?data.model:r[key];if(form.dataset.variantScene&&["width","height"].includes(key))input.placeholder="Base image";else if(value!==undefined&&value!=="")input.placeholder=String(value)}}).catch(()=>{if(form.isConnected)form.querySelector<HTMLElement>("[data-bg-inherited]")!.textContent="Inherits the saved Studio renderer when submitted."})
+    }
+    function openLocationVariants(key:string):void {
+      const cast=currentCast(),bg=cleanCastBackgrounds(cast?.backgrounds).find(item=>item.key===key);if(!cast||!bg)return
+      const labels:Record<CastLocationVariant,string>={daylight:"Daylight",dawn:"Dawn","golden-hour":"Sunset",moonlight:"Night",overcast:"Overcast",rain:"Rain",snow:"Snow",fog:"Fog"}
+      showModal("background-variants",E(bg.name),"Location variants · one scene key, multiple atmospheres",`<div class="cast-location-source"><img src="/api/v1/images/${encodeURIComponent(bg.id)}" alt="Canonical location"><div><strong>Canonical / original</strong><p class="hint">${E(bg.key)} · Used when no variant matches.</p></div></div><div class="cast-location-variants">${CAST_LOCATION_VARIANTS.map(condition=>{const id=bg.variants?.[condition],data=`data-key="${E(bg.key)}" data-condition="${condition}"`;return `<section class="cast-location-variant">${id?`<img src="/api/v1/images/${encodeURIComponent(id)}" alt="${labels[condition]}" loading="lazy">`:`<div class="cast-location-empty">${I("image")}<span>Not set</span></div>`}<strong>${labels[condition]}</strong><div class="cast-location-actions">${button(id?"Replace":"Import","background-variant-import","small","image",data)}${button("Generate","background-variant-generate","small","spark",data)}${id?button("","background-variant-remove","small danger","trash",`${data} aria-label="Remove ${labels[condition]}"`):""}</div></section>`}).join("")}</div><p class="hint">Weather artwork takes priority over lighting. Matching lighting artwork replaces the background grading, while actor lighting and weather effects remain.</p>`,button("Back","backgrounds","ghost"),true)
     }
     function openBackgrounds(): void {
       const cast=currentCast(); if(!cast)return
@@ -943,7 +1094,7 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
       const iconAction=(label:string,action:string,icon:string,extra="")=>button("",action,"cast-background-icon",icon,`aria-label="${E(label)}" title="${E(label)}" ${extra}`)
       const sceneActions=(bg:StudioCastBackground)=>{
         const key=`data-key="${E(bg.key)}"`,active=cast.defaultBackground===bg.key
-        return `<div class="cast-background-actions" role="group" aria-label="Actions for ${E(bg.name)}">${iconAction(active?"Default scene":"Set default","background-default","star",`${key} aria-pressed="${active}" ${active?"disabled":""}`)}${editArtwork?iconAction("Edit artwork","background-edit-art","imageEdit",key):""}${iconAction("Rename","background-rename","edit",key)}${iconAction("Replace image","background-replace","reset",key)}${iconAction("Remove background","background-remove","trash",key)}</div>`
+        return `<div class="cast-background-actions" role="group" aria-label="Actions for ${E(bg.name)}">${iconAction(active?"Default scene":"Set default","background-default","star",`${key} aria-pressed="${active}" ${active?"disabled":""}`)}${editArtwork?iconAction("Edit artwork","background-edit-art","imageEdit",key):""}${iconAction("Location variants","background-variants","image",key)}${iconAction("Rename","background-rename","edit",key)}${iconAction("Replace image","background-replace","reset",key)}${iconAction("Remove background","background-remove","trash",key)}</div>`
       }
       showModal("backgrounds","Backgrounds",cast.name+" · shared across all members and expressions",`
         <section class="cast-background-heading">
@@ -951,18 +1102,46 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
           <div class="cast-background-options"><div class="cast-background-default"><div><small>Default scene</small><strong>${E(backgrounds.find(bg=>bg.key===cast.defaultBackground)?.name||"None selected")}</strong></div>${cast.defaultBackground?iconAction("Clear default","background-clear","close"):""}</div><div class="cast-background-default"><div><small>Inline generation</small><strong>${cast.generateBackgrounds?"Enabled":"Disabled"}</strong></div>${button(cast.generateBackgrounds?"Turn off":"Enable","background-auto","small","check",`aria-pressed="${cast.generateBackgrounds===true}"`)}</div></div>
         </section>
         <div data-background-jobs>${backgroundJobMarkup(cast.id)}</div>
-        ${backgrounds.length?`<div class="cast-background-grid">${backgrounds.map(bg=>`<figure class="cast-background-tile${cast.defaultBackground===bg.key?" is-default":""}"><img src="/api/v1/images/${encodeURIComponent(bg.id)}" alt="${E(bg.name)}" loading="lazy"><figcaption><div class="cast-background-caption"><strong>${E(bg.name)}</strong>${cast.defaultBackground===bg.key?`<span class="cast-background-tag">${I("star")}Default</span>`:""}</div><code>${E(bg.key)}</code>${sceneActions(bg)}</figcaption></figure>`).join("")}</div>`:`<p class="hint">No backgrounds yet. Scene stages use their own neutral backdrop until you select one.</p>`}
+        ${backgrounds.length?`<div class="cast-background-grid">${backgrounds.map(bg=>`<figure class="cast-background-tile${cast.defaultBackground===bg.key?" is-default":""}"><img src="/api/v1/images/${encodeURIComponent(bg.id)}" alt="${E(bg.name)}" loading="lazy"><figcaption><div class="cast-background-caption"><strong>${E(bg.name)}</strong>${cast.defaultBackground===bg.key?`<span class="cast-background-tag">${I("star")}Default</span>`:""}</div><code>${E(bg.key)}${bg.variants?` · ${Object.keys(bg.variants).length} variants`:""}</code>${sceneActions(bg)}</figcaption></figure>`).join("")}</div>`:`<p class="hint">No backgrounds yet. Scene stages use their own neutral backdrop until you select one.</p>`}
         <p class="cast-background-help">Use a scene key in a Cast packet, e.g. <code>background=sidewalk</code>, or opt out with <code>background=none</code>.</p>`,button("Done","close-dialog","primary"),true)
+    }
+    // Reuse registers a reference to an existing shared asset, not a new
+    // scene draft. Preserve its known scene label/key when possible; never
+    // silently overwrite an unrelated scene or copy its historical aliases.
+    async function reuseBackground(groupId:string,image:StudioExpressionImage):Promise<void>{
+      const cast=currentCast(),id=castKey(image.id)
+      if(disposed||cast?.id!==groupId)throw new Error("The destination Cast changed. Choose the asset again.")
+      if(!id||!folders().some(folder=>folder.id==="cast-background-assets"&&!folder.binding&&folder.imageIds.includes(id)))throw new Error("Choose an image from Background Assets.")
+      const existing=cleanCastBackgrounds(cast.backgrounds)
+      if(existing.some(bg=>bg.id===id)){openBackgrounds();toast("This background is already in this Cast.");return}
+      if(existing.length>=100)throw new Error("This cast has reached its 100-background limit.")
+      if(backgroundSaving)throw new Error("Finish saving the current background first.")
+      const source=snapshot().groups.flatMap(group=>group.backgrounds).find(bg=>bg.id===id)
+      const base=source?.key||`background-${id.toLowerCase().slice(0,48)}`
+      const name=source?.name||`Background ${id.slice(0,8)}`
+      const reserved=new Set(existing.flatMap(bg=>[bg.key,...bg.aliases]))
+      // Also avoid keys already reserved by a running/reviewable background job.
+      for(const job of backgroundJobs.values())if(job.groupId===groupId&&["queued","generating","review"].includes(job.status))reserved.add(job.key)
+      let key=base
+      for(let i=2;reserved.has(key);i++){const suffix=`-${i}`;key=base.slice(0,64-suffix.length)+suffix}
+      await saveBackgroundChange(cast,()=>{cast.backgrounds=[...existing,{id,key,name,aliases:[],...(source?.variants?{variants:source.variants}:{})}]})
+      if(!disposed&&currentCast()?.id===groupId){openBackgrounds();toast(`Reused ${name}.`)}
     }
     function editBackground(bg: StudioCastBackground | undefined, imageId: string): void {
       showModal("background-edit",bg?"Rename background":"Name your background","A Cast-owned scene, shared across expressions.",`<form id="ss-cast-background-form" class="form-stack" data-id="${E(imageId)}" data-old="${E(bg?.key||"")}"><label class="field">Scene name<input name="name" maxlength="80" required value="${E(bg?.name||"")}"></label><label class="field">Packet key<input name="key" maxlength="64" required value="${E(bg?.key||"")}" placeholder="sidewalk" autocomplete="off"><small>Letters, numbers, hyphens and underscores. Old keys remain valid aliases for existing packets.</small></label></form>`,`${button("Back","backgrounds","ghost") }<button class="button primary" type="submit" form="ss-cast-background-form">Save background</button>`)
     }
     async function handleAction(trigger: HTMLElement): Promise<void> {
-      const action = trigger.dataset.castAction, cast = currentCast(), member = currentMember()
+      const action = trigger.dataset.castAction||"", cast = currentCast(), member = currentMember()
       if (backgroundSaving) return
       if (loading || loadFailed) { if (action === "retry") await load(); return }
+      if(bulkBusy()&&action!=="optimize-cast-stop")return
+      if(action==="optimize-cast"&&cast){openBulkDelivery(cast.id);return}
+      if(action==="optimize-cast-start"){await runBulkDelivery();return}
+      if(action==="optimize-cast-stop"){if(bulkDelivery&&bulkBusy()){bulkDelivery.stop=true;refreshBulkDelivery()}return}
+      if(action==="optimize-cast-close"){closeModal();find('[data-cast-action="cast-menu"]')?.focus();return}
       const before = JSON.stringify(snapshot())
       if (action === "home") { state.castId = null; state.menu = false; render(); root.scrollTo({top:0}) }
+      else if(action==="roster-open"&&cast){showModal("roster","Cast members",`${cast.name} · ${cast.members.length} members`,rosterMarkup(cast,member),"",false);return}
       else if(action==="registry-open"){openRegistry();return}
       else if(action==="registry-back"){openRegistry(registryDestination,false);return}
       else if(action==="registry-copy"){openRegistryCopy(trigger.dataset.id||"");return}
@@ -978,7 +1157,7 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
       else if (action === "open-cast") openCast(trigger.dataset.id)
       else if (action === "filter") { state.filter=trigger.dataset.filter; root.querySelectorAll<HTMLElement>('[data-cast-action="filter"]').forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.filter===state.filter)));renderLibraryResults() }
       else if (action === "clear-search") { state.query="";state.filter="all";render();byId("cast-search").focus() }
-      else if (action === "member") { state.memberId=trigger.dataset.id;state.tab="expressions";const m=currentMember();if(m)selectWardrobe(m,selectedWardrobe(m).key);render() }
+      else if (action === "member") { const fromDrawer=modalKind==="roster";if(fromDrawer)closeModal();if(!cast?.members.some((entry:any)=>entry.id===trigger.dataset.id)){render();throw new Error("This member is no longer in the current Cast.")}state.memberId=trigger.dataset.id;state.tab="expressions";const m=currentMember();if(m)selectWardrobe(m,selectedWardrobe(m).key);render();if(fromDrawer)root.querySelector<HTMLElement>(".cast-roster-toggle")?.focus({preventScroll:true}) }
       else if(action==="wardrobe-select"){selectWardrobe(member,trigger.dataset.wardrobe||"default");render();return}
       else if(action==="wardrobe-new"||action==="wardrobe-edit"){openWardrobeForm(action==="wardrobe-new");return}
       else if(action==="wardrobe-move"){openWardrobeMove();return}
@@ -1034,10 +1213,19 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
       else if (action === "backgrounds") openBackgrounds()
       else if(action==="background-auto"){await saveBackgroundChange(cast,()=>{cast.generateBackgrounds=!cast.generateBackgrounds});return}
       else if(action==="background-generate"){openBackgroundGenerator();return}
+      else if(action==="background-variants"){openLocationVariants(trigger.dataset.key||"");return}
+      else if(["background-variant-import","background-variant-generate","background-variant-remove"].includes(action)){
+        const key=trigger.dataset.key||"",condition=castLocationVariant(trigger.dataset.condition),bg=cleanCastBackgrounds(cast?.backgrounds).find(item=>item.key===key);if(!cast||!condition||!bg)return
+        if(action==="background-variant-generate"){openBackgroundGenerator(bg,condition);return}
+        const groupId=cast.id,expected=bg.variants?.[condition]||""
+        const change=async(id:string)=>{const current=currentCast(),latest=cleanCastBackgrounds(current?.backgrounds).find(item=>item.key===key);if(disposed||current?.id!==groupId||!latest||latest.id!==bg.id||(latest.variants?.[condition]||"")!==expected)throw new Error("This location changed. Open its variants again.");await saveBackgroundChange(current,()=>{current.backgrounds=cleanCastBackgrounds(current.backgrounds).map(item=>{if(item.key!==key)return item;const variants={...item.variants};if(id)variants[condition]=id;else delete variants[condition];return {...item,variants}})});if(!disposed&&currentCast()?.id===groupId)openLocationVariants(key)}
+        if(action==="background-variant-remove"){await change("");return}
+        closeModal();pickImage(expected,async image=>{const id=castKey(image.id);if(!id||id===bg.id)throw new Error("Choose a separate variant image.");await change(id)});return
+      }
       else if(action==="background-reset-settings"){
         const form=dialog.querySelector("#ss-cast-background-generate") as HTMLFormElement|null;if(!form)return
         for(const name of ["checkpoint","steps","cfg","sampler","scheduler","width","height","seed","stackId"]){const field=form.elements.namedItem(name) as HTMLInputElement|HTMLSelectElement;if(!field.disabled)field.value=""}
-        const aspect=form.elements.namedItem("aspect") as HTMLSelectElement;if(!aspect.disabled)aspect.value="16:9";return
+        const aspect=form.elements.namedItem("aspect") as HTMLSelectElement;if(!aspect.disabled)aspect.value="16:9";const creativity=form.elements.namedItem("creativity") as HTMLInputElement|null;if(creativity&&!creativity.disabled)creativity.value="0.65";return
       }
       else if(action==="background-accept"||action==="background-veto"){
         if(!cast||backgroundReviewBusy)return
@@ -1049,7 +1237,10 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
       else if (action === "background-export") {await persist();const result=await rpc("export_cast_background_folder",{groupId:cast.id});toast(`${result.count} backgrounds added to the Output Library.`)}
       else if (action === "background-add" || action === "background-reuse") {
         if(!cast || cleanCastBackgrounds(cast.backgrounds).length>=100)throw new Error("This cast has reached its 100-background limit.")
-        const groupId=cast.id;closeModal();pickImage("",image=>{if(!disposed&&currentCast()?.id===groupId)editBackground(undefined,image.id)},action==="background-reuse"?"cast-background-assets":undefined)
+        const groupId=cast.id;closeModal();pickImage("",image=>{
+          if(action==="background-reuse")return reuseBackground(groupId,image)
+          if(!disposed&&currentCast()?.id===groupId)editBackground(undefined,image.id)
+        },action==="background-reuse"?"cast-background-assets":undefined)
       }
       else if (action === "background-replace") {
         const groupId=cast.id,bg=cleanCastBackgrounds(cast.backgrounds).find(bg=>bg.key===trigger.dataset.key);if(!bg)return
@@ -1275,7 +1466,7 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
         if(Boolean(recipe.width)!==Boolean(recipe.height)){report(new Error("Set both canvas dimensions, or inherit both."));return}
         const settings={recipe,checkpoint:String(values.get("checkpoint")||"").trim(),aspect:String(values.get("aspect")||"16:9"),seed:values.get("seed")?Number(values.get("seed")):-1,negative:String(values.get("negative")||""),stackId:String(values.get("stackId")||"")}
         backgroundDraftKey=key;dialog.querySelector("[data-cast-error]")?.remove();submitting.add(form);refreshBackgroundGenerator();dialog.querySelector(".dialog-body")?.scrollTo({top:0,behavior:"instant"})
-        void(async()=>{await persist();const result=await rpc("generate_cast_background",{groupId:cast.id,key,name,prompt,review:true,settings});readBackgroundJobs(result.backgroundJobs);if(!disposed&&currentCast()?.id===cast.id&&modalKind==="background-generate")refreshBackgroundGenerator();toast(result.status==="exists"?"That scene key is already saved.":result.status==="review"?"Review the existing candidate.":"Background generation queued.")})().catch(report).finally(()=>{submitting.delete(form);if(form.isConnected&&modalKind==="background-generate")refreshBackgroundGenerator()});return
+        void(async()=>{await persist();const result=await rpc("generate_cast_background",{groupId:cast.id,key,name,prompt,review:true,settings,...(form.dataset.variantScene?{variant:{sceneKey:form.dataset.variantScene,condition:form.dataset.variantCondition,baseId:form.dataset.variantBase,expectedId:form.dataset.variantExpected,creativity:Number(values.get("creativity"))}}:{})});readBackgroundJobs(result.backgroundJobs);if(!disposed&&currentCast()?.id===cast.id&&modalKind==="background-generate")refreshBackgroundGenerator();toast(result.status==="exists"?"That scene key is already saved.":result.status==="review"?"Review the existing candidate.":"Background generation queued.")})().catch(report).finally(()=>{submitting.delete(form);if(form.isConnected&&modalKind==="background-generate")refreshBackgroundGenerator()});return
       }
       if(form.id==="ss-cast-background-form") {
         event.preventDefault(); if(submitting.has(form))return
@@ -1287,7 +1478,7 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
         const aliases=previous?[...new Set([...previous.aliases,previous.key])].filter(alias=>alias!==key):[]
         if(aliases.length>32){const field=form.elements.namedItem("key") as HTMLInputElement;field.setCustomValidity("Too many historical aliases. Keep the existing key and change the name instead.");field.reportValidity();return}
         submitting.add(form)
-        void saveBackgroundChange(cast,()=>{cast.backgrounds=[...existing.filter(bg=>bg.key!==old),{key,name,id,aliases}];if(old&&cast.defaultBackground===old)cast.defaultBackground=key}).catch(report).finally(()=>submitting.delete(form));return
+        void saveBackgroundChange(cast,()=>{cast.backgrounds=[...existing.filter(bg=>bg.key!==old),{key,name,id,aliases,...(previous?.variants?{variants:previous.variants}:{})}];if(old&&cast.defaultBackground===old)cast.defaultBackground=key}).catch(report).finally(()=>submitting.delete(form));return
       }
       if(!["ss-cast-cast-form","ss-cast-member-form","ss-cast-identity-form","ss-cast-expression-rename-form"].includes(form.id))return
       event.preventDefault()
@@ -1353,7 +1544,7 @@ function slug(name: any){return name.normalize('NFKD').replace(/[\u0300-\u036f]/
       if(event.key==="Escape"&&state.menu&&!dialog.open){state.menu=false;render()}
     },{signal:lifetime.signal})
     for(const modal of[dialog])modal.addEventListener("click",(event: MouseEvent)=>{if(event.target!==modal)return;const rect=modal.getBoundingClientRect();if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom){if(modal===dialog){if(modalKind==="presentation")void handleAction((dialog as HTMLDialogElement).querySelector<HTMLElement>('[data-cast-action="close-dialog"]')!).catch(report);else closeModal()}else dialog.close()}},{signal:lifetime.signal})
-    dialog.addEventListener("cancel",(event: Event)=>{if(backgroundSaving||registryBusy)event.preventDefault();else if(modalKind==="presentation"){event.preventDefault();void handleAction((dialog as HTMLDialogElement).querySelector<HTMLElement>('[data-cast-action="close-dialog"]')!).catch(report)}},{signal:lifetime.signal})
+    dialog.addEventListener("cancel",(event: Event)=>{if(backgroundSaving||registryBusy||bulkBusy())event.preventDefault();else if(modalKind==="roster"){event.preventDefault();closeModal()}else if(modalKind==="presentation"){event.preventDefault();void handleAction((dialog as HTMLDialogElement).querySelector<HTMLElement>('[data-cast-action="close-dialog"]')!).catch(report)}},{signal:lifetime.signal})
     dialog.addEventListener("close",()=>{if(focusBefore?.isConnected)focusBefore.focus()},{signal:lifetime.signal})
     let compactLayout=root.clientWidth<=600
     const observer=typeof ResizeObserver==="function"?new ResizeObserver(()=>{const next=root.clientWidth<=600;if(next!==compactLayout){compactLayout=next;render()}}):null

@@ -77,7 +77,7 @@ try {
     await page.locator('[data-action="close-visual-profile"]').first().click()
     assert.equal(await page.locator('[data-role="library-visual-profile"]').isVisible(),false)
     assert.equal(await library.isVisible(),true)
-    await page.locator('[data-action="close-output-library"]').click()
+    await page.locator('[data-role="library-close"]').click()
     assert.equal(await library.isVisible(),false)
     console.log(`Library ${size.width}x${size.height}: folders=${landing.cardCount}, collage=${landing.images.length}, tile=${Math.round(collection.image.width)}px, page=${pageSize}, navigation/selection/dialogs PASS`)
     await page.close()

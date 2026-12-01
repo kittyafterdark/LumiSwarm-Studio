@@ -10,6 +10,11 @@ with sync_playwright() as pw:
  browser=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
  for width in (1440,390,320):
   page=browser.new_page(viewport={'width':width,'height':860}); errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  def roster_click(selector):
+   toggle=page.locator('[data-cast-action="roster-open"]')
+   if toggle.is_visible():
+    toggle.click();page.locator('dialog[data-cast-modal="roster"]').locator(selector).click()
+   else:page.locator('.workspace>.roster').locator(selector).click()
   page.route('**/api/v1/images/**',lambda route:route.fulfill(content_type='image/png',body=ART))
   page.set_content('''<!doctype html><html><head><base href="http://cast.local/"></head><body style="margin:0;background:#15131a;color:#f0eaf2;font:14px system-ui"><div class="ss-shell"><div class="ss-cast-workspace" id="cast" style="width:min(1200px,100%);height:820px;overflow:auto"></div></div></body></html>''')
   page.add_script_tag(content=JS)
@@ -117,7 +122,7 @@ with sync_playwright() as pw:
   form.locator('[name=name]').fill('Unsaved stale name');form.locator('button[type=submit]').click();page.locator('.cast-warning').get_by_text('Cast changed while',exact=False).wait_for()
   action('reload-cast').click();modal.locator('[data-cast-action=reload-cast-confirm]').click();page.locator('.cast-warning').wait_for(state='detached')
   assert page.evaluate("mock.library.members.find(m=>m.id==='other-id').name==='External edit'")
-  page.locator('[data-cast-action=member][data-id=mina]').click();page.locator('[data-cast-action=member-tab][data-tab=identity]').click()
+  roster_click('[data-cast-action=member][data-id=mina]');page.locator('[data-cast-action=member-tab][data-tab=identity]').click()
   action('remove-member').click();modal.locator('[data-cast-action=confirm-remove]').click();page.wait_for_function("!mock.library.members.some(m=>m.id==='mina')")
   assert page.evaluate("mock.library.members.find(m=>m.id==='shoto').images.joy.id==='new-joy'")
   assert page.evaluate("mock.library.groups[0].recipe.stack[0].weight===.95")

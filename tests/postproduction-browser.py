@@ -4,15 +4,19 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageEnhance
 from playwright.async_api import async_playwright
 root=Path(__file__).resolve().parents[1]
+(root/"test-results").mkdir(exist_ok=True)
 fixture=(root/'tests/ui-harness.html').read_text().replace('import { setup } from "../dist/frontend.js"',(root/'dist/frontend.js').read_text().replace('</script','<\\/script'))
 fixture=fixture.replace('sendToBackend(message) {','''sendToBackend(message) {
         (window.__postCalls ||= []).push(message);
         if(message.type==='finalize_protect')return;
+        if(message.type==='optimize_delivery_image'){later({type:'edit_result',requestId:message.requestId,data:{id:'webp-'+message.imageId,url:'/api/v1/images/webp-'+message.imageId,optimized:true,originalBytes:4000,encodedBytes:1000}});return;}
         if(message.type==='postproduction_capabilities'){later({type:'postproduction_result',requestId:message.requestId,data:{samModels:['sam2.1_hiera_small.safetensors'],reference:true,referenceEnd:true,detectors:['bbox/face_yolov8m.pt','bbox/hand_yolov8s.pt'],upscalers:['Anime.pth'],background:'installed'}});return;}
         if(message.type==='postproduction_source'){later({type:'postproduction_result',requestId:message.requestId,data:{model:'anima-semi-v10.safetensors',prompt:'portrait of an adult character, soft lighting',negativePrompt:'blurry',parameters:{sampler:'euler',scheduler:'simple'},loras:[]}});return;}
         if(message.type==='finalize_recipes'||message.type==='save_finalize_recipe'||message.type==='delete_finalize_recipe'){window.__recipes ||= [];if(message.type==='save_finalize_recipe')window.__recipes=[message.recipe];if(message.type==='delete_finalize_recipe')window.__recipes=[];later({type:'postproduction_result',requestId:message.requestId,data:window.__recipes});return;}
-        if(message.type==='save_local_edit'){const id='local-'+window.__postCalls.filter(m=>m.type==='save_local_edit').length;later({type:'edit_result',requestId:message.requestId,data:{id,url:'/api/v1/images/'+id}});return;}
-        if(message.type==='finalize_stage'||message.type==='smart_selection'){window.__pending ||= new Map();later({type:'folder_expression_progress',requestId:message.requestId,data:{step:3,totalSteps:10}});const timer=setTimeout(()=>{window.__pending.delete(message.requestId);if(window.__failNext){window.__failNext=false;later({type:'studio_error',requestId:message.requestId,error:'Fixture provider unavailable'});return;}const id=message.type==='smart_selection'?'mask-'+(window.__badMask?'bad':'good'):'candidate-'+window.__postCalls.filter(m=>m.type==='finalize_stage').length;later({type:'folder_expression_result',requestId:message.requestId,data:{id,url:'/api/v1/images/'+id}})},window.__delay||120);window.__pending.set(message.requestId,timer);return;}
+        if(message.type==='edit_png_chunk'){const transfers=window.__postTransfers ||= {};const entry=transfers[message.uploadId] ||= {data:'',total:message.total};if(message.offset!==entry.data.length||entry.total!==message.total||message.chunk.length>96*1024)throw Error('Invalid PNG transfer');entry.data+=message.chunk;later({type:'edit_result',requestId:message.requestId,data:{received:entry.data.length}});return;}
+        if(message.type==='discard_edit_png'){delete window.__postTransfers?.[message.uploadId];return;}
+        if(message.type==='save_local_edit'){const entry=window.__postTransfers?.[message.uploadId];if(!entry||entry.data.length!==entry.total||message.png)throw Error('Uncommitted PNG');(window.__postPNGs ||= []).push({message,png:entry.data});delete window.__postTransfers[message.uploadId];const id='local-'+window.__postCalls.filter(m=>m.type==='save_local_edit').length;later({type:'edit_result',requestId:message.requestId,data:{id,url:'/api/v1/images/'+id}});return;}
+        if(message.type==='finalize_stage'||message.type==='smart_selection'){window.__pending ||= new Map();later({type:'folder_expression_progress',requestId:message.requestId,data:{step:3,totalSteps:10}});if(message.type==='finalize_stage'&&window.__liveFrames){setTimeout(()=>later({type:'folder_expression_progress',requestId:message.requestId,data:{step:4,totalSteps:10,preview:fixtureImages.after}}),200);setTimeout(()=>later({type:'folder_expression_progress',requestId:message.requestId,data:{step:5,totalSteps:10,preview:'https://invalid.example/preview.png'}}),350);setTimeout(()=>later({type:'folder_expression_progress',requestId:message.requestId,data:{step:6,totalSteps:10}}),400);}const timer=setTimeout(()=>{window.__pending.delete(message.requestId);if(window.__failNext){window.__failNext=false;later({type:'studio_error',requestId:message.requestId,error:'Fixture provider unavailable'});return;}const id=message.type==='smart_selection'?'mask-'+(window.__badMask?'bad':'good'):'candidate-'+window.__postCalls.filter(m=>m.type==='finalize_stage').length;later({type:'folder_expression_result',requestId:message.requestId,data:{id,url:'/api/v1/images/'+id}})},window.__delay||120);window.__pending.set(message.requestId,timer);return;}
         if(message.type==='stop_folder_expression'){clearTimeout(window.__pending?.get(message.requestId));window.__pending?.delete(message.requestId);later({type:'folder_expression_stopped',requestId:message.requestId});return;}
 ''')
 original=Image.open(root/'tests/fixtures/cast-portrait.png').convert('RGBA').resize((510,684))
@@ -44,7 +48,17 @@ async def main():
    assert await f.locator('.ss-finalize-before').evaluate('el=>el.complete&&el.naturalWidth>0')
    # Enable reference guidance and preserve values when switching stages.
    await f.locator('[data-stage-field="reference"]').check();await f.locator('[data-stage-field="guidance"]').fill('3.25');await f.locator('[data-stage-field="end"]').fill('0.65');await f.locator('[data-stage-field="seed"]').fill('77');await f.locator('[data-finalize="lab"]').click()
-   await f.locator('[data-finalize="compare"]').click();await page.wait_for_function('document.querySelectorAll("[data-finalize=candidate]").length===3 && document.querySelector("[data-finalize=status]").textContent.includes("Choose a candidate")')
+   await page.evaluate('window.__liveFrames=true;window.__delay=1000')
+   await f.locator('[data-finalize="compare"]').click()
+   await page.wait_for_function('document.querySelector("[data-finalize=live-caption]")?.textContent.includes("awaiting result")')
+   assert await f.locator('[data-finalize="split"]').count()==0
+   await page.wait_for_function('document.querySelector("[data-finalize=live-caption]")?.textContent.includes("Live preview")')
+   await page.wait_for_function('document.querySelector("[data-finalize=status]")?.textContent.includes("6/10")')
+   assert await f.locator('[data-finalize="live-image"]').evaluate('(el,expected)=>el.src===expected&&el.complete&&el.naturalWidth>0',data_urls['after'])
+   await page.wait_for_function('document.querySelector(".ss-finalize-live-label strong")?.textContent.includes("Candidate 2/3") && document.querySelector("[data-finalize=live-caption]")?.textContent.includes("awaiting result")')
+   await page.wait_for_function('document.querySelectorAll("[data-finalize=candidate]").length===3 && document.querySelector("[data-finalize=status]").textContent.includes("Choose a candidate")')
+   assert await f.locator('[data-finalize="live-image"]').count()==0 and await f.locator('[data-finalize="split"]').count()==1
+   await page.evaluate('window.__liveFrames=false;window.__delay=120')
    calls=await page.evaluate('window.__postCalls.filter(m=>m.type==="finalize_stage")');assert len(calls)==3 and len({m['imageId'] for m in calls})==1 and [m['stage']['creativity'] for m in calls]==[.15,.25,.4];assert all(m['stage']['seed']==77 and m['stage']['guidance']==3.25 and m['stage']['end']==.65 for m in calls),calls
    if width!=320:await f.screenshot(path=str(root/f'test-results/postproduction-lab-{width}.png'))
    await f.locator('[data-finalize="candidate"][data-index="1"]').click();await page.evaluate('window.__failNext=true');await f.locator('[data-finalize="run"]').click();await page.wait_for_function('document.querySelector("[data-finalize=status]").textContent.includes("Fixture provider unavailable")');assert await f.locator('[data-finalize="preview"]').count()==1
@@ -55,7 +69,28 @@ async def main():
    # Reordering, cancel, and saved recipes remain local to the workspace.
    await f.locator('[data-finalize="reset"]').click();await f.locator('[data-finalize="up"][data-index="1"]').click();assert 'AI upscale' in await f.locator('.ss-finalize-stage-label').first.inner_text()
    page.on('dialog',lambda d:d.accept('My finishing recipe'));await f.locator('[data-finalize="save-recipe"]').click();await page.wait_for_function('window.__recipes?.[0]?.name==="My finishing recipe"')
-   await page.evaluate('window.__delay=1500');await f.locator('[data-finalize="run"]').click();await f.locator('[data-finalize="stop"]').click();await page.wait_for_function('document.querySelector("[data-finalize=status]").textContent.includes("Stopped")');assert await f.locator('[data-finalize="preview"]').count()==0
+   await page.evaluate('window.__delay=1500;window.__liveFrames=true');await f.locator('[data-finalize="run"]').click();await page.wait_for_function('document.querySelector("[data-finalize=live-caption]")?.textContent.includes("Live preview")');await f.locator('[data-finalize="stop"]').click();await page.wait_for_function('document.querySelector("[data-finalize=status]").textContent.includes("Stopped")');assert await f.locator('[data-finalize="preview"]').count()==0 and await f.locator('[data-finalize="live-image"]').count()==0
+   await f.locator('[data-finalize="reset"]').click();await f.locator('[data-finalize="recipe"]').select_option('builtin:1')
+   for i in range(3):await f.locator(f'[data-stage-enabled="{i}"]').uncheck()
+   await f.locator('[data-finalize="run"]').click();await page.wait_for_function('document.querySelector("[data-finalize=status]").textContent.includes("Final artwork ready")')
+   saved=await page.evaluate('window.__postPNGs.find(entry=>entry.message.operation==="finalize-despill")')
+   assert saved and saved['message']['workspaceId'] and saved['message']['sourceId'] and 'png' not in saved['message']
+   assert len(await page.evaluate('(id)=>window.__postCalls.filter(m=>m.type==="edit_png_chunk"&&m.uploadId===id)',saved['message']['uploadId']))>1
+   clean=Image.open(io.BytesIO(base64.b64decode(saved['png'].split(',')[1]))).convert('RGBA');assert clean.size==original.size and clean.getchannel('A').tobytes()==original.getchannel('A').tobytes()
+   print(f'Finalize despill {width}: chunked commit, workspace ownership, native alpha and dimensions PASS',flush=True)
+   assert await page.evaluate('window.__postCalls.filter(m=>m.type==="optimize_delivery_image").length')==0
+   await f.locator('[data-finalize="reset"]').click();await f.locator('[data-finalize="recipe"]').select_option('builtin:0');await f.locator('[data-stage-enabled="1"]').uncheck()
+   await f.locator('[data-finalize="optimize"]').check();await f.locator('[data-finalize="save-recipe"]').click();await page.wait_for_function('window.__recipes?.[0]?.optimizeWebp===true')
+   await page.evaluate('window.__delay=120;window.__liveFrames=false')
+   await f.locator('[data-finalize="run"]').click();await page.wait_for_function('document.querySelector("[data-finalize=status]")?.textContent.includes("WebP ready")')
+   assert await page.evaluate('(()=>{const calls=window.__postCalls;const op=calls.filter(m=>m.type==="optimize_delivery_image");return op.length===1&&op[0].force===true&&op[0].imageId==="candidate-"+calls.filter(m=>m.type==="finalize_stage").length})()')
+   await f.locator('[data-finalize="reset"]').click();await f.locator('[data-finalize="recipe"]').select_option('saved:0')
+   if await f.locator('[data-finalize="lab"]').get_attribute('aria-pressed')!='true':await f.locator('[data-finalize="lab"]').click()
+   await f.locator('[data-finalize="compare"]').click();await page.wait_for_function('document.querySelectorAll("[data-finalize=candidate]").length===3 && document.querySelector("[data-finalize=status]").textContent.includes("Choose a candidate")')
+   assert await page.evaluate('window.__postCalls.filter(m=>m.type==="optimize_delivery_image").length')==1
+   await f.locator('[data-finalize="candidate"][data-index="1"]').click();await page.wait_for_function('document.querySelector("[data-finalize=status]")?.textContent.includes("WebP ready")')
+   assert await page.evaluate('(()=>{const calls=window.__postCalls;const op=calls.filter(m=>m.type==="optimize_delivery_image");return op.length===2&&op[1].force===true&&op[1].imageId==="candidate-"+(calls.filter(m=>m.type==="finalize_stage").length-1)})()')
+   print(f'Finalize terminal WebP {width}: recipe persistence, full chain and selected final candidate only PASS',flush=True)
    await page.locator('[data-action="studio-view"][data-view="generate"]').click();assert not await f.is_visible();await page.locator('[data-action="studio-view"][data-view="finalize"]').click();assert await f.is_visible()
    if width==1440:
     await page.locator('[data-action="studio-view"][data-view="generate"]').click()

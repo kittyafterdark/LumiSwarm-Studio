@@ -1,0 +1,18 @@
+# Expression asset usage and cleanup (alpha.19.13)
+
+Open Library → Expressions → a member, wardrobe or exported expression folder. Each available image has one usage label:
+
+- **Cast asset:** currently referenced by a persisted Cast (including other casts, hidden or archived wardrobes and detached identities). Current Cast use wins over lineage.
+- **Original:** known source or ancestor of a currently referenced Cast image, including the retained original behind WebP delivery. Not necessarily a pristine first render; this can include an intermediate working image.
+- **Unused:** no current Cast reference or known retained-source relationship. This does not prove that a chat, another extension or an external workflow never uses the image.
+- **Unchecked:** usage or historical source lineage cannot be reliably established. Bulk cleanup does not delete these images. Missing source IDs in older optimized imports can make unmatched images in their expression folder unchecked.
+
+Choose a usage filter, enable Select, then Select matching to select the first 200 matching available images across Library pages. Search and the existing non-starred selection setting also apply. Inspect the selection, then Delete. Changing the filter clears the selection. Selecting Original and deleting requires acknowledging loss of retained sources (including lossless refinement/recovery inputs). The operation permanently deletes the selected Lumiverse image files, not just their virtual folder entries. It does not delete Swarm's independent output copy.
+
+Scoped bulk deletion re-reads the account's Cast library and durable provenance under the Cast mutation lock, checks expected status and actual folder membership, and confirms ownership. It protects current Cast references, known Studio job/preset/profile references, favorites, other non-expression folder memberships/bindings and active Finalize leases. Protected or changed entries are skipped, not automatically retried. Missing required Cast/provenance snapshots block the operation. Unresolved older optimized imports are conservatively marked unchecked rather than assigning originals by filename. General Library and inspector deletion retain their existing behavior; these scoped guards apply to bulk deletion within the managed expression folder, not every host deletion path.
+
+The labels and scoped checks are **not** an exhaustive reference graph for the entire host. Other extensions, manually authored chat content and external dependencies are outside this audit. Known non-Cast references may cause an Unused image to be skipped. Other concurrent non-Cast writes are not covered by the Cast lock. Use the existing Vacuum reference review when broader dependency evidence is needed. Inspect before confirming deletion. Existing files and folder IDs are unchanged until an explicit delete succeeds.
+
+Performance: status is indexed from persisted Cast and provenance data once per relevant Library inventory, not per image or page; reads are bounded and do not wait for unrelated generation writes. Ordinary folder landing and incremental pagination retain their existing paths.
+
+Verification: default 57-command contract suite, build, strict typecheck (TypeScript 5.8.3 and pinned Spindle 0.6.84 declarations), new `python tests/library-expression-usage-browser.py`, existing Library navigation, nested expression folders and 5,001-image performance fixtures at 1440, 390 and 320px. Tests use compiled runtime and mocked host storage/transport; actual live deletion and host-wide references have not been verified. No new host permissions or dependencies.

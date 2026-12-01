@@ -234,7 +234,7 @@ try{
  await page.setViewportSize({width:556,height:883});await page.locator('[data-cast-action=member-tab][data-tab=presentation]').click();assert.equal(await page.locator('.member-body .preview-panel').count(),1)
  if(out)await page.screenshot({path:join(out,'presentation-556.png'),fullPage:true})
  await page.setViewportSize({width:390,height:844});if(out)await page.screenshot({path:join(out,'mobile.png'),fullPage:true})
- for(const width of[390,320]){await page.setViewportSize({width,height:844});await action('new-member').click();assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));assert.ok(await dialog.locator('.dialog-body').evaluate(el=>el.scrollWidth<=el.clientWidth+1));await dialog.getByRole('button',{name:'Close dialog',exact:true}).click()}
+ for(const width of[390,320]){await page.setViewportSize({width,height:844});const rosterToggle=action('roster-open');if(await rosterToggle.isVisible()){await rosterToggle.click();await dialog.locator('[data-cast-action=new-member]').click()}else await action('new-member').click();assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));assert.ok(await dialog.locator('.dialog-body').evaluate(el=>el.scrollWidth<=el.clientWidth+1));await dialog.getByRole('button',{name:'Close dialog',exact:true}).click()}
  await page.evaluate(()=>fixture.controller.dispose());assert.equal(await page.evaluate(()=>fixture.listeners.size),0)
  assert.deepEqual(errors,[])
  console.log('Cast album browser PASS: migration, compact hierarchy, independent modal/generation, persistence/defaults, save retry, real export requests, per-chat activation, responsive layouts, Generate preservation and teardown')

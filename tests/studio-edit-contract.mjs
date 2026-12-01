@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { editWand, editCombineSelection, editMorph, editFeather, editClearPixels, editDespill, editPushPixels } from '../dist/frontend.js'
+import { editWand, editCombineSelection, editMorph, editFeather, editClearPixels, editDespill, editPushPixels, editPaintPixel, editBrushCoverage } from '../dist/frontend.js'
 const w=7,h=7,rgba=new Uint8ClampedArray(w*h*4)
 const at=(x,y)=>y*w+x
 const pixel=(x,y,c)=>rgba.set(c,at(x,y)*4)
@@ -25,3 +25,75 @@ assert.deepEqual(warp.slice(0,4),unwarped.slice(0,4));assert.ok(warp[(10*21+10)*
 for(let k=0;k<warp.length;k+=4)if(warp[k+3])assert.deepEqual(Array.from(warp.slice(k,k+3)),[240,80,150])
 const noOp=warp.slice();editPushPixels(warp,21,21,10,10,0,0,6,1);assert.deepEqual(warp,noOp)
 console.log('Liquify push PASS: bounded warp, unchanged exterior, alpha-aware interpolation, no-op')
+
+const base=new Uint8ClampedArray([20,40,60,128]), paint=new Uint8ClampedArray(4)
+editPaintPixel(paint,0,base,0,[220,140,100],.5,false,true)
+assert.deepEqual([...paint],[120,90,80,128])
+editPaintPixel(paint,0,base,0,[220,140,100],.5,false,false)
+assert.equal(paint[3],192);assert.ok(paint[0]>150)
+editPaintPixel(paint,0,base,0,[0,0,0],.5,true,true)
+assert.deepEqual([...paint],[20,40,60,64])
+editPaintPixel(paint,0,new Uint8ClampedArray(4),0,[220,140,100],1,false,false)
+assert.deepEqual([...paint],[220,140,100,255])
+editPaintPixel(paint,0,new Uint8ClampedArray(4),0,[220,140,100],1,false,true)
+assert.deepEqual([...paint],[0,0,0,0])
+assert.equal(editBrushCoverage(5,5,5,5,10,5,5,1),1)
+assert.equal(editBrushCoverage(8,5,5,5,10,5,5,1),1)
+assert.equal(editBrushCoverage(8,12,5,5,10,5,5,1),0)
+assert.ok(editBrushCoverage(8,8,5,5,10,5,5,0)<editBrushCoverage(8,8,5,5,10,5,5,1))
+const buckets=new Uint8ClampedArray(5*4);buckets.set([1,2,3,255],8)
+assert.deepEqual([...editWand(buckets,5,1,0,0,0,true,true)],[255,255,0,0,0])
+assert.deepEqual([...editWand(buckets,5,1,0,0,0,false,true)],[255,255,0,255,255])
+assert.deepEqual([...editWand(buckets,5,1,0,0,0,true,true,new Uint8Array([255,0,255,255,255]))],[255,0,0,0,0])
+console.log('Paint PASS: alpha lock, compositing, erase opacity, hardness and continuous coverage, transparent/selection-clipped bucket')
+
+// Fully transparent pixels match by alpha, not stale hidden RGB; partial alpha is distinct.
+const transparentWand=new Uint8ClampedArray([255,0,0,0,0,255,0,0,0,0,0,1,0,0,255,0,5,5,5,255])
+assert.deepEqual([...editWand(transparentWand,5,1,0,0,100,true,true)],[255,255,0,0,0])
+assert.deepEqual([...editWand(transparentWand,5,1,0,0,100,false,true)],[255,255,0,255,0])
+console.log('Transparent wand PASS: ignores hidden RGB, respects alpha boundaries and connected/global modes')
+
+// Canvas resize is a translation, not a scaling operation. Keep the same
+// selection pixels on all layers, including feathered coverage.
+const {editCanvasFits,editCanvasOffset,editTransformMask}=await import('../dist/frontend.js')
+assert.ok(editCanvasFits(1536,2048,8))
+assert.ok(editCanvasFits(4096,4096,2))
+assert.ok(!editCanvasFits(4096,4096,3))
+assert.ok(!editCanvasFits(1024,1024,9))
+for(const dims of [[0,1,1],[1.5,2,1],[8193,1,1],[5000,5000,1],[NaN,1,1],[1,1,0]])assert.ok(!editCanvasFits(...dims))
+for(let anchor=0;anchor<9;anchor++)assert.deepEqual(editCanvasOffset(10,10,14,16,anchor),{x:(anchor%3)*2,y:Math.floor(anchor/3)*3})
+assert.deepEqual(editCanvasOffset(10,10,7,7,4),{x:-2,y:-2})
+const selection=new Uint8Array([0,10,20,30,40,50])
+assert.deepEqual([...editTransformMask(selection,3,2,5,3,'resize',1,1)],[0,0,0,0,0,0,0,10,20,0,0,30,40,50,0])
+assert.deepEqual([...editTransformMask(selection,3,2,2,2,'crop',-1,0)],[10,20,40,50])
+assert.deepEqual([...editTransformMask(selection,3,2,2,3,'rotate')],[30,0,40,10,50,20])
+assert.deepEqual([...editTransformMask(selection,3,2,3,2,'flip')],[20,10,0,50,40,30])
+console.log('Layered canvas PASS: 9 anchors, clipped resize, mask rotation/flip, dimension and memory bounds')
+
+// New tools use production geometry and premultiplied samples, not test copies.
+const {editPenSplit,editTipCoverage,editGradientFraction,editSmudgeRegion}=await import('../dist/frontend.js')
+const pa={x:2,y:8,dx:3,dy:12,ix:0,iy:0},pb={x:24,y:10,dx:6,dy:-2,ix:-4,iy:8},t=.37
+const [p0,mid,p1]=editPenSplit(pa,pb,t)
+const curve=(a,b,t)=>{const u=1-t;return ['x','y'].map((k,i)=>{const d=i?'dy':'dx',inc=i?'iy':'ix';return u*u*u*a[k]+3*u*u*t*(a[k]+a[d])+3*u*t*t*(b[k]+(b[inc]??-b[d]))+t*t*t*b[k]})}
+for(let i=0;i<=100;i++){const q=i/100,expected=curve(pa,pb,q),actual=q<=t?curve(p0,mid,q/t):curve(mid,p1,(q-t)/(1-t));assert.ok(expected.every((v,j)=>Math.abs(v-actual[j])<1e-9))}
+assert.equal(p0.ix,pa.ix);assert.equal(p1.dx,pb.dx)
+assert.equal(editTipCoverage(6,0,0,0,10,.3,1,0,1,'ellipse'),1)
+assert.equal(editTipCoverage(0,6,0,0,10,.3,1,0,1,'ellipse'),0)
+assert.equal(editTipCoverage(0,6,0,0,10,.3,0,1,1,'chisel'),1)
+assert.equal(editGradientFraction(5,0,{x:0,y:0},{x:10,y:0},false),.5)
+assert.equal(editGradientFraction(0,5,{x:0,y:0},{x:10,y:0},true),.5)
+assert.equal(editGradientFraction(-1,0,{x:0,y:0},{x:10,y:0},false),0)
+const pigment=new Uint8ClampedArray(9*9*4);for(let y=0;y<9;y++)for(let x=0;x<9;x++)pigment.set(x<4?[0,0,255,255]:[255,0,0,0],(y*9+x)*4)
+const original=pigment.slice(),selectedSmudge=new Uint8Array(81);selectedSmudge[4*9+4]=255
+assert.ok(editSmudgeRegion(pigment,9,9,4,4,1,0,3,1,1,false,selectedSmudge,9,0,0));assert.deepEqual([...pigment.slice((4*9+4)*4,(4*9+5)*4)],[0,0,255,255]);assert.deepEqual(pigment.slice(0,(4*9+4)*4),original.slice(0,(4*9+4)*4));assert.deepEqual(pigment.slice((4*9+5)*4),original.slice((4*9+5)*4))
+const locked=original.slice();assert.equal(editSmudgeRegion(locked,9,9,4,4,1,0,3,1,1,true,selectedSmudge,9,0,0),false);assert.deepEqual(locked,original)
+console.log('Illustration primitives PASS: exact Bézier split, tip rotation, gradients, selection-safe premultiplied smudge and alpha lock')
+
+const {editClonePixel,editExtensionMask,editOutpaintMask}=await import('../dist/frontend.js')
+const sample=new Uint8ClampedArray([210,40,30,255,255,255,0,0]),cloneBase=new Uint8ClampedArray([20,60,100,255,0,0,0,0]),cloneOut=new Uint8ClampedArray(4)
+editClonePixel(cloneOut,cloneBase,0,sample,0,.5,false);assert.deepEqual([...cloneOut],[115,50,65,255])
+editClonePixel(cloneOut,cloneBase,4,sample,0,1,true);assert.deepEqual([...cloneOut],[0,0,0,0])
+editClonePixel(cloneOut,cloneBase,0,sample,4,1,false);assert.deepEqual([...cloneOut],[20,60,100,255])
+const extension=editExtensionMask(null,3,2,5,4,'resize',1,1);assert.deepEqual([...extension],[255,255,255,255,255,255,0,0,0,255,255,0,0,0,255,255,255,255,255,255]);assert.equal(editExtensionMask(extension,5,4,3,2,'crop',-1,-1),null)
+const repair=new Uint8Array(25);repair[12]=128;assert.deepEqual([...editOutpaintMask(repair,5,5,1)],[0,0,0,0,0,0,128,128,128,0,0,128,128,128,0,0,128,128,128,0,0,0,0,0,0]);assert.deepEqual(editOutpaintMask(repair,5,5,0),repair)
+console.log('Restoration primitives PASS: frozen clone color, invisible RGB, alpha lock, extension geometry and bounded outpaint overlap')

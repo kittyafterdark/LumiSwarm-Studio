@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
-CODE=(ROOT/'dist/frontend.js').read_text('utf8').rsplit('export {',1)[0].replace('export function ','function ')+'''\nwindow.T={StudioCastNarrative,cleanCastLibrary,castRenderIslands,stageCueProject,theaterSnapshot,theaterSequence,theaterAssemble,theaterLiveVerified,STYLES};'''
+CODE=(ROOT/'dist/frontend.js').read_text('utf8').rsplit('export {',1)[0].replace('export function ','function ')+'''\nwindow.T={StoryTheaterController,StudioCastNarrative,cleanCastLibrary,castRenderIslands,stageCueProject,theaterSnapshot,theaterSequence,theaterAssemble,theaterLiveVerified,STYLES};'''
 FIXTURE={'groups':[{'id':'crew','name':'Crew','defaultPresentation':'vn-hero','defaultBackground':'wrong-room','backgrounds':[{'key':'wrong-room','id':'wrong-img','name':'Wrong room'},{'key':'izakaya-booth','id':'izakaya-img','name':'Izakaya booth'},{'key':'rooftop','id':'roof-img','name':'Rooftop'}]}],'activeGroupId':'crew','chatGroups':{'chat1':'crew'},'members':[{'id':'actor','groupId':'crew','prefix':'shoto','name':'Shōto','defaultExpression':'neutral','presentation':'vn-hero','images':{'neutral':{'id':'neutral-image'}}}]}
 SETUP=r'''raw=>{
  const t=T,store=new Map();Object.defineProperty(window,'localStorage',{configurable:true,value:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)}});
@@ -55,6 +55,18 @@ with sync_playwright() as pw:
   assert page.evaluate("T.theaterSequence(ctx,resolver).frames.find(f=>f.messageId==='m3'&&f.kind==='cast').mood==='golden-hour'")
   assert page.evaluate("T.theaterSequence(ctx,resolver).frames.find(f=>f.messageId==='m3'&&f.kind==='cast').sceneKey==='izakaya-booth'")
   assert page.evaluate("""()=>{const el=document.createElement('div');el.innerHTML='<p>[[scene: izakaya-booth]]<br>[[lighting: golden-hour]]</p>';const frames=T.theaterSnapshot('user',el,false);return frames.length===1&&!frames[0].cueOnly}""")
+  # Rehydrate a canonical scene with variants, and replay exact story cues in Theater.
+  page.evaluate(r'''()=>{const bg=state.library.groups[0].backgrounds.find(b=>b.key==='izakaya-booth');bg.variants={'golden-hour':'sunset-img',rain:'rain-img'};refresh();add('m8','[[scene: izakaya-booth]]\n[[lighting: golden-hour]]\n\n'+packet);add('m9','[[atmosphere: rain]]\n\n'+packet);add('m10','[[atmosphere: none]]\n[[lighting: none]]\n\n'+packet)}''')
+  page.wait_for_function("scene('m8').includes('sunset-img')&&scene('m9').includes('rain-img')&&scene('m10').includes('izakaya-img')")
+  assert page.evaluate("card('m8').style.getPropertyValue('--cast-atmosphere-scene')==='brightness(1)'&&card('m9').style.getPropertyValue('--cast-atmosphere-scene')!=='brightness(1)'")
+  page.evaluate("window.theater=new T.StoryTheaterController(ctx,()=>({enabled:true}),(_chat,key)=>resolver(key));theater.open()")
+  for mid,img in [('m8','sunset-img'),('m9','rain-img'),('m10','izakaya-img')]:
+   result=page.evaluate("""([mid,img])=>{theater.index=theater.frames.findIndex(f=>f.messageId===mid&&f.kind==='cast');const raw=theater.frames[theater.index],resolved=theater.sceneryFrame(raw);theater.render();return {raw:raw.scene,scene:resolved.scene,native:!!resolved.nativeLighting,boundary:raw.sceneBoundary,rendered:theater.get('.scenery').style.backgroundImage}}""",[mid,img])
+   assert result['raw'].endswith('/izakaya-img') and result['scene'].endswith('/'+img),result
+   assert result['native']==(mid=='m8'),result
+   assert img in result['rendered'],result
+   if mid!='m8':assert not result['boundary'],result
+  page.evaluate('theater.destroy()')
   assert not errors,errors
   page.evaluate('narrative.destroy()');page.close();print(f'Stage cue projection {w}px PASS: chat hide, card scene/light inheritance, pending asset, swipe, virtualized history, Markdown line breaks, Theater playback',flush=True)
  browser.close()

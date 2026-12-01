@@ -98,6 +98,29 @@ const COUNT_ATTRIBUTE_GUIDANCE = 'Optionally set count="2boys, 1girl" on the ope
 export function upgradePromptProtocol(value) {
     return value.replace("A canonical character/series tag is allowed only when explicitly supplied as a trained tag.", "Use a verified canonical character/series tag for known franchise characters, or an explicitly supplied trained trigger. Preserve established tag name order (Japanese surname first where canonical); never invent a tag from a conversational name.").replace("Swarm Studio compiles eligible multi-subject scene plans into native SwarmUI <region:x,y,width,height,strength> conditioning with generous overlapping subject regions and a <region:background> environment.", "Depending on the selected compiler, Swarm Studio may compile eligible multi-subject scene plans into native SwarmUI <region:x,y,width,height,strength> conditioning or use natural-language spatial binding. The compiler owns conditioning syntax.").replace(/Treat the tag body as a small visual scene plan\.(?! Mark explicit identity ownership)/, "Treat the tag body as a small visual scene plan. Mark explicit identity ownership on subject headings: left man [character]: ..., right woman [persona]: ..., center person [other]: ... . The marker is internal, not a diffusion token. Use [character] only for one unambiguous saved identity; for multi-NPC cards use [other] and describe each NPC separately. Never mark an invisible viewer. An unmarked subject is not implicitly the persona. Include visible text: followed by the exact quoted lettering and its placement when needed.").replace("Do not use BREAK, XML-like pseudo-scoping, or bracketed character identifiers as semantic separators.", "Do not use BREAK or XML-like pseudo-scoping. Only the documented [character], [persona], [other] heading markers are allowed; Studio removes them before diffusion.");
 }
+function renderStyleReceipt(style, source) {
+    return style ? {
+        id: style.id,
+        name: style.name,
+        source
+    } : undefined;
+}
+function cleanRenderStyleReceipt(raw) {
+    const value = recipeRecord(raw);
+    if (typeof value.id !== "string" || !value.id || typeof value.name !== "string" || !value.name || ![
+        "workspace",
+        "character",
+        "look"
+    ].includes(value.source)) return undefined;
+    return {
+        id: value.id.slice(0, 200),
+        name: value.name.slice(0, 100),
+        source: value.source,
+        ...value.inherited === true ? {
+            inherited: true
+        } : {}
+    };
+}
 function recipeRecord(value) {
     return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
@@ -246,8 +269,29 @@ function finalizeRecipe(raw) {
     if (!Array.isArray(v.stages) || !v.stages.length || v.stages.length > 8) throw new Error("Choose between one and eight stages.");
     return {
         name: typeof v.name === "string" ? v.name.trim().slice(0, 80) || "Untitled" : "Untitled",
-        stages: v.stages.map(finalizeStage)
+        stages: v.stages.map(finalizeStage),
+        ...v.optimizeWebp === true ? {
+            optimizeWebp: true
+        } : {}
     };
+}
+function automaticFinalizeStages(recipe) {
+    const stages = recipe.stages.filter((stage)=>stage.enabled);
+    if (!stages.length) throw new Error("The recipe has no enabled stages.");
+    if (stages.some((stage)=>stage.kind === "despill")) throw new Error("Despill requires the manual Finalize workspace.");
+    for (const stage of stages){
+        if (stage.kind === "upscale" && (!stage.model || ![
+            1,
+            2,
+            3,
+            4
+        ].includes(stage.scale))) throw new Error("Choose an upscaler and an integer 1–4× factor in the recipe.");
+        if (stage.kind === "detail" && (!stage.detector || stage.detailGuide > stage.detailMax)) throw new Error("Choose a detector and valid crop sizes in the recipe.");
+    }
+    return stages;
+}
+function inlineFinalizeRecipeName(value) {
+    return typeof value === "string" ? value.trim().slice(0, 80) : "";
 }
 function finalizeComparison(stage, field, values) {
     if (stage.kind !== "refine" || values.length < 2 || values.length > 4 || values.some((v)=>!Number.isFinite(v))) throw new Error("Compare two to four refinement values.");
@@ -761,7 +805,7 @@ const CAST_PRESENTATION_ENTRIES = [
         name: "Afterglow Subtitle · Letterbox",
         composition: "scene",
         origin: "atelier",
-        markup: "<div class=\"atelier-curated\"><div class=\"stage world afterglow-letterbox\">\n<div class=\"scene-shade\"></div>\n<div class=\"actor afterglow-actor-letterbox\">\n<img alt=\"%CAST_ALT%\" class=\"photo\" data-cast-asset=\"true\" src=\"%CAST_IMG%\"/>\n</div>\n<div class=\"afterglow-caption-letterbox\">\n<span class=\"meta-name\"><span class=\"scene-speaker\">%CAST_NAME_SHORT%</span><span class=\"scene-expression\">%CAST_EXPRESSION%</span></span>\n<div class=\"quote\" data-swarm-cast-dialogue=\"true\">%CAST_DIALOGUE%</div>\n</div>\n</div></div>"
+        markup: "<div class=\"atelier-curated\"><div class=\"stage world afterglow-letterbox\">\n<div class=\"scene-shade\"></div>\n<div class=\"actor afterglow-actor-letterbox\">\n<img alt=\"%CAST_ALT%\" class=\"photo\" data-cast-asset=\"true\" src=\"%CAST_IMG%\"/>\n</div>\n<div class=\"afterglow-caption-letterbox\">\n<span class=\"meta-name\"><span class=\"scene-speaker\">%CAST_NAME_SHORT%</span><span class=\"scene-expression\">%CAST_EXPRESSION%</span></span>\n<div class=\"quote\" data-swarm-cast-dialogue=\"true\">%CAST_DIALOGUE%</div>\n</div>\n<div aria-hidden=\"true\" class=\"letterbox-mattes\"></div></div></div>"
     },
     {
         id: "comic-establishing-redux",
@@ -907,7 +951,7 @@ const CAST_PRESENTATION_STAGE_WIDTHS = {
 function castPresentationStageWidth(id) {
     return CAST_PRESENTATION_STAGE_WIDTHS[id] || 560;
 }
-const CAST_PRESENTATION_CSS = "@keyframes vnBlink{\n      from { opacity: 0.2; transform: rotate(45deg) scale(0.8); }\n      to { opacity: 1; transform: rotate(45deg) scale(1.2); }\n    }\n.ss-cast-design .square-editorial-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 96px 1fr;\n      gap: 24px;\n      align-items: center;\n      padding: 10px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);}\n.ss-cast-design .square-editorial-avatar{width: 96px;\n      height: 96px;\n      position: relative;\n      border-radius: 4px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.4);}\n.ss-cast-design .square-editorial-avatar img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-editorial-avatar::after{content: \"\";\n      position: absolute;\n      bottom: 0; left: 0; right: 0;\n      height: 3px;\n      background: var(--cast-color);}\n.ss-cast-design .square-editorial-content{position: relative;}\n.ss-cast-design .square-editorial-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 6px;}\n.ss-cast-design .square-editorial-cite{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .square-manga-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 18px;}\n.ss-cast-design .square-manga-frame{width: 88px;\n      height: 88px;\n      flex-shrink: 0;\n      border: 3px solid #000000;\n      box-shadow: 4px 4px 0px var(--cast-color);\n      background: #000000;\n      overflow: hidden;}\n.ss-cast-design .square-manga-frame img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-manga-balloon{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #111111;\n      border: 3px solid #111111;\n      border-radius: 14px;\n      padding: 16px 20px;\n      box-shadow: 4px 4px 0px #111111;}\n.ss-cast-design .square-manga-balloon::before{content: \"\";\n      position: absolute;\n      left: -14px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 9px 12px 9px 0;\n      border-color: transparent #111111 transparent transparent;}\n.ss-cast-design .square-manga-balloon::after{content: \"\";\n      position: absolute;\n      left: -9px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 7px 10px 7px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .square-manga-header{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 2px;}\n.ss-cast-design .square-manga-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-chamfered-card{margin: 36px 0;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 18px 24px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      display: flex;\n      align-items: center;\n      gap: 20px;\n      position: relative;\n      clip-path: polygon(18px 0%, 100% 0%, 100% 100%, 18px 100%, 0% 50%);}\n.ss-cast-design .tag-chamfered-grommet{width: 14px;\n      height: 14px;\n      border-radius: 50%;\n      border: 3px solid #888888;\n      background: #17151a;\n      flex-shrink: 0;\n      margin-left: -4px;}\n.ss-cast-design .tag-chamfered-photo-4-3{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      border: 1px solid #c2bba8;\n      overflow: hidden;\n      flex-shrink: 0;}\n.ss-cast-design .tag-chamfered-photo-4-3 img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-chamfered-info{flex: 1;}\n.ss-cast-design .tag-chamfered-title{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: #666666;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .tag-chamfered-title span{color: var(--cast-color);}\n.ss-cast-design .tag-chamfered-speech{font-family: \"Newsreader\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-slide-mount-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .tag-slide-mount-frame{background: #f1ede4;\n      padding: 10px 10px 22px 10px;\n      border-radius: 4px;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.5);\n      flex-shrink: 0;\n      width: 130px;\n      transform: rotate(-2deg);}\n.ss-cast-design .tag-slide-mount-img{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      overflow: hidden;\n      background: #000000;}\n.ss-cast-design .tag-slide-mount-img img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-slide-mount-caption{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.68rem;\n      color: #333333;\n      text-align: center;\n      margin-top: 6px;}\n.ss-cast-design .tag-slide-mount-quote-pane{flex: 1;}\n.ss-cast-design .tag-slide-mount-header{font-family: \"Fira Code\", monospace;\n      font-size: 0.72rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .tag-slide-mount-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.4;}\n@media (max-width: 768px){.ss-cast-design .square-editorial-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card{flex-direction: column;\n        grid-template-columns: 1fr;\n        text-align: center;}.ss-cast-design .square-editorial-avatar,.ss-cast-design .square-manga-frame,.ss-cast-design .tag-chamfered-photo-4-3,.ss-cast-design .tag-slide-mount-frame{margin: 0 auto;}.ss-cast-design .square-manga-balloon::before,.ss-cast-design .square-manga-balloon::after{display: none;}}\n.ss-cast-design .persona-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: stretch;\n      filter: drop-shadow(6px 6px 0px rgba(0, 0, 0, 0.7));\npadding: 9px 12px;\nmax-width: min(100%,520px);}\n.ss-cast-design .persona-avatar-wrap{flex: 0 0 105px;\n      position: relative;\n      background: #000000;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      overflow: hidden;\n      z-index: 2;}\n.ss-cast-design .persona-avatar-wrap img{width: 130%;\n      height: 130%;\n      margin-left: -15%;\n      margin-top: -10%;\n      object-fit: cover;\n      object-position: 30% 15%;\n      transform: skew(8deg);\n      filter: contrast(115%) saturate(110%);}\n.ss-cast-design .persona-emotion-stamp{position: absolute;\n      bottom: 2px;\n      right: 0px;\n      background: #ffffff;\n      color: #000;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 0.65rem;\n      padding: 1px 5px;\n      text-transform: uppercase;\n      letter-spacing: 0.5px;}\n.ss-cast-design .persona-bubble{flex: 1;\n      margin-left: -12px;\n      background: #111;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      padding: 13px 18px 13px 24px;\n      display: flex;\n      flex-direction: column;\n      justify-content: center;\n      position: relative;\n      box-shadow: inset 4px 0 0 var(--cast-color);}\n.ss-cast-design .persona-speaker-ribbon{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 4px;\n      display: flex;\n      align-items: center;\n      gap: 8px;}\n.ss-cast-design .persona-speaker-ribbon::after{content: \"\";\n      flex: 1;\n      height: 2px;\n      background: linear-gradient(90deg, var(--cast-color), transparent);}\n.ss-cast-design .persona-dialogue{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 1.1rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;}\n.ss-cast-design .manga-panel-card{margin: 28px 0;\n      display: flex;\n      align-items: flex-end;\n      gap: 18px;}\n.ss-cast-design .manga-avatar-circ{width: 80px;\n      height: 80px;\n      border-radius: 50%;\n      border: 3px solid #1a1a1a;\n      box-shadow: 3px 3px 0 var(--cast-color);\n      overflow: hidden;\n      flex-shrink: 0;\n      background: #000;}\n.ss-cast-design .manga-avatar-circ img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 12%;}\n.ss-cast-design .manga-bubble-wrap{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #121212;\n      border: 3px solid #121212;\n      border-radius: 20px;\n      padding: 16px 22px;\n      box-shadow: 4px 4px 0px var(--cast-color);}\n.ss-cast-design .manga-bubble-wrap::before{content: \"\";\n      position: absolute;\n      bottom: 16px;\n      left: -14px;\n      border-style: solid;\n      border-width: 10px 14px 10px 0;\n      border-color: transparent #121212 transparent transparent;}\n.ss-cast-design .manga-bubble-wrap::after{content: \"\";\n      position: absolute;\n      bottom: 18px;\n      left: -9px;\n      border-style: solid;\n      border-width: 8px 11px 8px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .manga-name-tag{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.75rem;\n      background: var(--cast-color);\n      color: #29232d;\n      padding: 2px 8px;\n      border-radius: 4px;\n      margin-bottom: 6px;\n      text-transform: uppercase;}\n.ss-cast-design .manga-state-badge{font-size: 0.7rem;\n      font-weight: 700;\n      color: #555;\n      margin-left: 6px;}\n.ss-cast-design .manga-text{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .cinematic-cutscene{margin: 32px 0;\n      position: relative;\n      background: #000000;\n      border-radius: 8px;\n      overflow: hidden;\n      border-top: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      border-bottom: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      height: 140px;\n      display: flex;\n      align-items: center;}\n.ss-cast-design .cinematic-bg-art{position: absolute;\n      left: 0;\n      top: 0;\n      width: 45%;\n      height: 100%;\n      mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);\n      -webkit-mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);}\n.ss-cast-design .cinematic-bg-art img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 15%;\n      filter: brightness(0.85) contrast(1.1);}\n.ss-cast-design .cinematic-content{position: relative;\n      z-index: 2;\n      margin-left: auto;\n      width: 75%;\n      padding: 0 32px 0 0;\n      text-align: right;}\n.ss-cast-design .cinematic-speaker{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      margin-bottom: 6px;\n      text-transform: uppercase;\n      font-weight: 700;}\n.ss-cast-design .cinematic-subtext{font-family: \"Outfit\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 400;\n      color: #ffffff;\n      text-shadow: 0 2px 8px rgba(0,0,0,0.8);\n      font-style: italic;}\n@keyframes bounceArrow{\n      from { transform: translateY(0); }\n      to { transform: translateY(5px); }\n    }\n.ss-cast-design .editorial-quote-card{margin: 34px 0;\n      display: grid;\n      grid-template-columns: 100px 1fr;\n      gap: 24px;\n      padding: 16px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);\n      align-items: center;}\n.ss-cast-design .editorial-portrait{position: relative;\n      height: 120px;\n      border-radius: 6px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.3);}\n.ss-cast-design .editorial-portrait img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 20% 12%;}\n.ss-cast-design .editorial-portrait-badge{position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      background: rgba(0,0,0,0.7);\n      backdrop-filter: blur(4px);\n      text-align: center;\n      font-size: 0.65rem;\n      font-family: \"Inter\", sans-serif;\n      font-weight: 700;\n      color: var(--cast-color);\n      padding: 2px 0;\n      text-transform: uppercase;}\n.ss-cast-design .editorial-main{position: relative;}\n.ss-cast-design .editorial-marks{font-family: \"Playfair Display\", serif;\n      font-size: 3.5rem;\n      color: var(--cast-color);\n      opacity: 0.35;\n      line-height: 0;\n      position: absolute;\n      top: 10px;\n      left: -14px;\n      pointer-events: none;}\n.ss-cast-design .editorial-quote-text{font-family: \"Playfair Display\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 8px;}\n.ss-cast-design .editorial-cite{font-size: 0.82rem;\n      color: var(--text-muted);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      font-weight: 600;}\n.ss-cast-design .editorial-cite span{color: var(--cast-color);}\n.ss-cast-design .manga-sfx-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 5px 9px 17px;\n      min-height: 0;\n      background: none;\nflex-direction: column;}\n.ss-cast-design .manga-kanji-sfx{position: absolute;\n      left: 60px;\n      top: 30px;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 5rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      opacity: 0.15;\n      line-height: 1;\n      pointer-events: none;\n      letter-spacing: -2px;\n      text-shadow: 0 0 20px var(--cast-color);}\n.ss-cast-design .manga-figure-center{position: relative;\n      height: 245px;\n      z-index: 2;\nwidth: min(100%,240px);\ndisplay: flex;\njustify-content: center;\nalign-items: flex-end;}\n.ss-cast-design .manga-figure-center img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 12px 24px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .manga-floating-card{position: relative;\n      right: auto;\n      bottom: auto;\n      max-width: 100%;\n      background: #ffffff;\n      color: #19171d;\n      border: 3px solid #19171d;\n      border-radius: 14px;\n      padding: 15px 20px 17px;\n      box-shadow: 5px 6px 0 var(--cast-color);\n      z-index: 3;\nmargin: -27px auto 0;\nwidth: calc(100% - 8px);\ntext-align: left;}\n.ss-cast-design .manga-floating-card::before{content: \"?!\";\n      position: absolute;\n      top: -16px;\n      right: 18px;\n      background: var(--cast-color);\n      color: #ffffff;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 1rem;\n      padding: 2px 10px;\n      border-radius: 4px;\n      border: 2px solid #19171d;\n      transform: rotate(6deg);}\n.ss-cast-design .manga-speaker-name{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 800;\n      color: #555;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .manga-dialogue-bold{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 700;\n      color: #19171d;\n      line-height: 1.4;}\n.ss-cast-design .versus-select-card{margin: 8px auto;\n      max-width: min(100%,550px);\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .versus-figure-stage{position: relative;\n      height: 300px;\n      width: 100%;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      overflow: visible;\nisolation: isolate;}\n.ss-cast-design .versus-figure-stage::before{content: \"\";\n      position: absolute;\n      top: 0;\n      width: 150px;\n      height: 100%;\n      background: linear-gradient(135deg, var(--cast-color) 0%, rgba(255, 255, 255, 0.1) 100%);\n      transform: rotate(20deg);\n      opacity: .23;\n      z-index: 0;}\n.ss-cast-design .versus-full-img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      position: relative;\n      z-index: 3;\n      filter: drop-shadow(0 10px 20px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .versus-banner-dock{width: 97%;\n      position: relative;\n      z-index: 2;\n      margin-top: -18px;\n      background: #1b1920;\n      border-top: 3px solid var(--cast-color);\n      border-bottom: 2px solid #fff;\n      padding: 9px 15px;\n      clip-path: polygon(0 0, 100% 0, 97% 100%, 3% 100%);\n      box-shadow: 0 10px 25px rgba(0,0,0,0.6);}\n.ss-cast-design .versus-name-row{display: flex;\n      justify-content: space-between;\n      align-items: center;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.8rem;\n      font-weight: 900;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .versus-voice-quote{font-family: \"Outfit\", sans-serif;\n      font-size: 0.96rem;\n      font-weight: 700;\n      color: #ffffff;\n      text-transform: uppercase;\n      letter-spacing: .015em;\n      text-align: center;\nline-height: 1.45;}\n.ss-cast-design .vhs-sub-card{margin: 8px auto;\n      max-width: 100%;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .vhs-figure-pane{position: relative;\n      height: 265px;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\nwidth: 100%;}\n.ss-cast-design .vhs-figure-pane img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 20px rgba(0,0,0,0.7));}\n.ss-cast-design .vhs-tracking-header{position: absolute;\n      top: 10px;\n      left: 10px;\n      font-family: \"VT323\", monospace;\n      font-size: 1.1rem;\n      color: var(--cast-color);\n      letter-spacing: 1px;\n      text-shadow: 0 0 8px var(--cast-color);}\n.ss-cast-design .vhs-sub-floating{margin-top: -24px;\n      position: relative;\n      z-index: 3;\n      text-align: center;\n      padding: 10px 14px 12px;\nmax-width: 100%;\nwidth: calc(100% - 24px);\nbackground: transparent;\nborder-block: 0;}\n.ss-cast-design .vhs-speaker-tag{font-family: \"Outfit\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 2px;\n      margin-bottom: 2px;}\n.ss-cast-design .vhs-yellow-sub{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 800;\n      color: #ffe600;\n      text-shadow: 2px 2px 0px #000000, -2px -2px 0px #000000, 2px -2px 0px #000000, -2px 2px 0px #000000, 0 4px 10px rgba(0,0,0,0.8);\n      line-height: 1.4;}\n.ss-cast-design .synth-stage{position: relative;\n      height: 260px;\n      width: min(100%,460px);\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      line-height: 0;\nbackground: linear-gradient(180deg,transparent 40%,color-mix(in srgb,var(--cast-color) 13%,transparent) 100%);\nborder-bottom: 1px solid color-mix(in srgb,var(--cast-color) 65%,transparent);\noverflow: hidden;}\n.ss-cast-design .synth-stage::after{content: \"\";\n      position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      height: 36px;\n      background: repeating-linear-gradient(100deg,transparent 0 27px,color-mix(in srgb,var(--cast-color) 28%,transparent) 28px 29px),repeating-linear-gradient(0deg,transparent 0 10px,color-mix(in srgb,var(--cast-color) 20%,transparent) 11px 12px);\n      box-shadow: 0 -6px 22px color-mix(in srgb,var(--cast-color) 15%,transparent);}\n.ss-cast-design .synth-stage img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      position: relative;\n      z-index: 2;\n      filter: drop-shadow(0 6px 14px rgba(0,0,0,0.8));}\n.ss-cast-design .synth-dialogue-under{margin-top: 2px;\n      text-align: center;\n      width: 100%;\n      padding: 9px 12px;}\n.ss-cast-design .synth-speaker-chip{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 4px;}\n.ss-cast-design .synth-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.7);}\n.ss-cast-design .editorial-dissolve-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 22px;\n      align-items: center;\n      padding: 10px 0;}\n.ss-cast-design .editorial-dissolve-figure{height: 220px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 65%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 65%, transparent 100%);}\n.ss-cast-design .editorial-dissolve-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .editorial-dissolve-content{padding-left: 10px;\n      border-left: 3px solid var(--cast-color);}\n.ss-cast-design .editorial-dissolve-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .editorial-dissolve-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-box{margin: 36px 0;\n      background: #ffffff;\n      border: 3px solid #111111;\n      border-radius: 6px;\n      padding: 18px 24px;\n      display: grid;\n      grid-template-columns: 1fr 130px;\n      gap: 20px;\n      align-items: center;\n      box-shadow: 5px 5px 0px #111111;}\n.ss-cast-design .manga-panel-dialogue-col{display: flex;\n      flex-direction: column;\n      justify-content: center;}\n.ss-cast-design .manga-panel-name-chip{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: #111111;\n      border-bottom: 2px solid var(--cast-color);\n      padding-bottom: 2px;\n      margin-bottom: 8px;\n      text-transform: uppercase;\n      letter-spacing: 1px;}\n.ss-cast-design .manga-panel-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-figure-col{height: 190px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .manga-panel-figure-col img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-card{margin: 40px 0;\n      position: relative;\n      background: var(--bg-card);\n      border: 1px solid var(--border-subtle);\n      border-radius: 12px;\n      padding: 26px 30px;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 24px;\n      align-items: center;\n      box-shadow: 0 14px 32px rgba(0,0,0,0.25);}\n.ss-cast-design .lookbook-figure-wrap{height: 210px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .lookbook-figure-wrap img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-quote-wrap{position: relative;}\n.ss-cast-design .lookbook-quote-wrap::before{content: \"“\";\n      position: absolute;\n      top: -30px;\n      left: -12px;\n      font-family: \"Newsreader\", serif;\n      font-size: 4.5rem;\n      color: var(--cast-color);\n      opacity: 0.25;\n      line-height: 1;\n      pointer-events: none;}\n.ss-cast-design .lookbook-quote-text{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      font-weight: 500;\n      color: var(--text-main);\n      line-height: 1.45;\n      margin-bottom: 8px;}\n.ss-cast-design .lookbook-caption{font-family: \"Outfit\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .open-horizon-card{margin: 8px auto;\n      max-width: 480px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .open-horizon-figure{height: 234px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      position: relative;\n      line-height: 0;}\n.ss-cast-design .open-horizon-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      filter: drop-shadow(0 10px 18px rgba(0,0,0,0.6));}\n.ss-cast-design .open-horizon-rule{width: 65%;\n      height: 1px;\n      background: linear-gradient(90deg,transparent,color-mix(in srgb,var(--cast-color) 26%,transparent),transparent);\n      box-shadow: none;}\n.ss-cast-design .open-horizon-quote-pane{margin-top: 5px;\n      text-align: center;\n      width: 100%;\n      padding: 3px 12px;}\n.ss-cast-design .open-horizon-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .open-horizon-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.8);}\n.ss-cast-design .shonen-burst-card{margin: 8px auto;\n      display: flex;\n      align-items: flex-end;\n      gap: 0;\n      position: relative;\nmax-width: 100%;\npadding: 10px 12px 16px;}\n.ss-cast-design .shonen-burst-figure{height: 260px;\n      width: auto;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: none;\n      -webkit-mask-image: none;\noverflow: visible;\nflex: 0 0 clamp(105px,28%,188px);\nmin-width: 0;\nposition: relative;\nz-index: 1;\njustify-content: center;}\n.ss-cast-design .shonen-burst-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\nmax-width: 100%;}\n.ss-cast-design .shonen-burst-balloon{flex: 1 1 0;\n      position: relative;\n      background: none;\n      color: #ffffff;\n      padding: 21px 23px 23px;\n      border: 0;\n      box-shadow: none;\n      clip-path: none;\nmargin-bottom: 22px;\nmin-width: 0;\nisolation: isolate;\nmargin: 0 0 14px -24px;\nz-index: 2;}\n.ss-cast-design .shonen-burst-tag{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.9rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;\n      transform: rotate(-2deg);\n      display: inline-block;}\n.ss-cast-design .shonen-burst-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.35rem;\n      font-weight: 800;\n      color: #ffffff;\n      line-height: 1.3;\n      text-transform: uppercase;}\n.ss-cast-design .tarot-arch-card{margin: 8px auto;\n      max-width: 430px;\n      position: relative;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--cast-color) 15.0%, transparent) 0%, transparent 70%);\n      padding: 12px 0 14px;}\n.ss-cast-design .tarot-arch-frame{position: relative;\n      width: min(240px,75%);\n      height: 270px;\n      border-radius: 120px 120px 0 0;\n      border: 2px solid var(--cast-color);\n      border-bottom: none;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      box-shadow: 0 0 25px var(--cast-subtle);\noverflow: hidden;\nisolation: isolate;}\n.ss-cast-design .tarot-arch-frame::before{content: \"\";\n      position: absolute;\n      top: 18px;\n      font-family: \"Cinzel\", serif;\n      font-size: 0.65rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      font-weight: 700;\ntext-shadow: none;}\n.ss-cast-design .tarot-arch-frame img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 18px rgba(0,0,0,0.8));\nmax-width: 100%;\nobject-position: center bottom;}\n.ss-cast-design .tarot-quote-dock{margin-top: 10px;\n      text-align: center;\n      width: 100%;\n      padding: 0 10px;\nposition: relative;\nz-index: 2;}\n.ss-cast-design .tarot-name-ribbon{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 3px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .tarot-speech{font-family: \"Cinzel\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;}\n.ss-cast-design .washi-scrap-card{margin: 40px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .washi-scrap-figure{height: 200px;\n      width: 130px;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .washi-scrap-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .washi-scrap-note{flex: 1;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 24px 28px;\n      border-radius: 2px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      position: relative;\n      transform: rotate(1deg);}\n.ss-cast-design .washi-scrap-note::before{content: \"\";\n      position: absolute;\n      top: -12px;\n      left: 30px;\n      width: 70px;\n      height: 22px;\n      background: var(--cast-color);\n      opacity: 0.75;\n      transform: rotate(-3deg);\n      box-shadow: 0 2px 5px rgba(0,0,0,0.2);}\n.ss-cast-design .washi-scrap-speaker{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.85rem;\n      color: #333333;\n      margin-bottom: 4px;}\n.ss-cast-design .washi-scrap-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .manga{width:min(100%,458px);background:#f5f1eb;color:#28252a;border:1.5px solid #2d2b31;box-shadow:4px 4px 0 #0002;overflow:hidden;border-radius:3px}\n.ss-cast-design .manga .head{border-bottom:2px solid #2b292b;display:flex;gap:12px;align-items:center;justify-content:space-between;min-height:29px;padding:5px 11px 4px;font:700 10px/1.2 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.08em}\n.ss-cast-design .manga .head .panel-lines{display:flex;align-items:center;gap:3px}\n.ss-cast-design .manga .head .panel-lines span{height:8px;background:#363039;width:2px;transform:skew(-17deg)}\n.ss-cast-design .manga .manga-core{display:grid;grid-template-columns:125px minmax(0,1fr);align-items:stretch;min-height:146px}\n.ss-cast-design .manga .manga-photo{min-height:145px;overflow:hidden;position:relative;border-right:2px solid #312c32;background:repeating-radial-gradient(circle at 80% 27%,#25232a25 0 1px,transparent 1px 7px),#e5e1db}\n.ss-cast-design .manga .manga-photo .crop-frame{position:absolute;inset:0}\n.ss-cast-design .manga .manga-photo img{width:100%;height:100%;object-fit:cover;object-position:50% 50%}\n.ss-cast-design .manga .manga-copy{display:flex;align-items:center;padding:11px 14px;min-width:0;background:#28252e}\n.ss-cast-design .manga .quoted{font:italic 600 var(--quote-size)/1.42 Georgia,serif;color:var(--speaker);display:block;margin:0;text-wrap:pretty}\n.ss-cast-design .manga .foot{border-top:1.5px solid #312c32;display:flex;min-height:23px;align-items:center;justify-content:space-between;padding:3px 8px 3px 11px;font:9px system-ui,sans-serif;letter-spacing:.09em;color:#777078}\n.ss-cast-design .manga .foot .expression{color:#fff;background:#332f35;border-radius:2px;padding:3px 8px;font:700 9px/1.1 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.06em}\n.ss-cast-design .manga .foot .mark{font:12px Georgia,serif;letter-spacing:.05em}\n.ss-cast-design .manga.variant-chapter .head{background:#e8e1e5;border-bottom-color:#383038}\n.ss-cast-design .manga.variant-chapter .head:before{content:\"CH.\";font:700 8px/1 system-ui,sans-serif;letter-spacing:.05em;color:#524953;margin-right:-5px}\n.ss-cast-design .manga.variant-chapter .foot{background:#ede7e9}\n.ss-cast-design .polaroid{width:min(100%,442px);display:grid;grid-template-columns:142px minmax(0,1fr);gap:18px;padding:8px 2px;background:transparent;border:0;border-radius:0;align-items:center;box-shadow:none}\n.ss-cast-design .polaroid .instant{position:relative;padding:8px 8px 5px;background:#faf5ef;color:#53414f;box-shadow:0 5px 16px #0005;transform:rotate(-3deg);border-radius:2px;min-width:0}\n.ss-cast-design .polaroid .instant:after{content:\"\";position:absolute;width:28px;height:11px;top:-8px;left:calc(50% - 14px);background:#e2c7b597;transform:rotate(6deg);box-shadow:0 0 0 1px #fff2}\n.ss-cast-design .polaroid .photo{height:119px;overflow:hidden;position:relative;background:linear-gradient(140deg,#a9a3ae,#c3bbbf 55%,#a6b0bd)}\n.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover}\n.ss-cast-design .polaroid .photo-name{font:italic 13px/1.1 \"Segoe Print\",\"Bradley Hand\",Georgia,serif;text-align:center;min-height:19px;padding-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.025em}\n.ss-cast-design .polaroid .polaroid-quote{min-width:0;padding:0 5px 0 0;position:relative}\n.ss-cast-design .polaroid .polaroid-quote:before{content:\"\";display:block;width:29px;height:1px;background:var(--look-accent);opacity:.7;margin:0 0 10px}\n.ss-cast-design .polaroid .quoted{color:var(--speaker);font:italic var(--quote-size)/1.48 Georgia,serif;margin:0;text-wrap:pretty}\n.ss-cast-design .polaroid.variant-below{width:min(100%,355px);display:flex;flex-direction:column;gap:9px;padding:9px 2px 3px}\n.ss-cast-design .polaroid.variant-below .instant{width:151px;margin:0 auto}\n.ss-cast-design .polaroid.variant-below .polaroid-quote{width:100%;padding:5px 7px;text-align:center}\n.ss-cast-design .polaroid.variant-below .polaroid-quote:before{margin:0 auto 9px}\n.ss-cast-design .lineup-entry .compare-art .polaroid{max-width:380px}\n.ss-cast-design .lineup-entry .compare-art .manga{max-width:400px}\n.ss-cast-design .moonlit{width:min(100%,455px);text-align:center;padding:4px 0 8px;background:none;border:0;box-shadow:none}\n.ss-cast-design .moonlit-portrait{position:relative;display:flex;justify-content:center;align-items:flex-end;isolation:isolate;margin:0 auto;width:max-content;max-width:100%;min-height:0}\n.ss-cast-design .moonlit-portrait:before{content:\"\";position:absolute;inset:3% -21% 3%;z-index:-2;pointer-events:none;background:radial-gradient(ellipse 45% 42% at 52% 38%,color-mix(in srgb,var(--look-accent),transparent 77%),transparent 95%),radial-gradient(ellipse 50% 45% at 50% 58%,#b9c6ed13,transparent);filter:blur(13px)}\n.ss-cast-design .moonlit-portrait .moonlight{position:absolute;z-index:-1;top:6%;left:50%;transform:translateX(-50%);width:calc(var(--image-size) * .95);height:calc(var(--image-size) * .95);border:1px solid color-mix(in srgb,var(--look-accent),transparent 42%);border-radius:50%;background:radial-gradient(circle at 45% 45%,color-mix(in srgb,var(--look-accent),transparent 91%),transparent 71%);box-shadow:0 0 0 13px color-mix(in srgb,var(--look-accent),transparent 95%),0 0 37px color-mix(in srgb,var(--look-accent),transparent 80%);pointer-events:none}\n.ss-cast-design .moonlit-portrait .moonlight:before{content:\"\";position:absolute;inset:-16px;border-radius:50%;border:1px solid color-mix(in srgb,var(--look-accent),transparent 89%)}\n.ss-cast-design .moonlit-portrait .mooncut{position:relative;width:var(--image-size);overflow:hidden}\n.ss-cast-design .moonlit .moon-caption{width:min(100%,430px);margin:5px auto 0;padding:0 12px}\n.ss-cast-design .moonlit .moon-name{font:10px system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;color:var(--look-accent);margin:0 0 4px}\n.ss-cast-design .moonlit .quoted{font:italic 500 var(--quote-size)/1.56 Georgia,serif;margin:0 auto;max-width:390px;text-wrap:pretty;text-shadow:0 0 18px color-mix(in srgb,var(--look-accent),transparent 90%)}\n.ss-cast-design .moonlit.variant-glow .moonlight{border-color:color-mix(in srgb,var(--look-accent),transparent 63%);background:radial-gradient(circle at 50% 43%,color-mix(in srgb,var(--look-accent),transparent 79%) 0%,transparent 76%);box-shadow:0 0 0 15px color-mix(in srgb,var(--look-accent),transparent 97%),0 0 57px color-mix(in srgb,var(--look-accent),transparent 75%)}\n.ss-cast-design .moonlit.variant-glow .moonlight:before{inset:-24px;border-top-color:color-mix(in srgb,var(--look-accent),transparent 64%);border-bottom-color:transparent;transform:rotate(-19deg)}\n.ss-cast-design .lineup-entry .compare-art .moonlit{max-width:340px}\n/* Canonical Cast Material Edition components. One image and one native dialogue\n   slot per composition. No generic left-edge accent rails. Speaker color affects\n   MATERIAL, not the authored dialogue (which the host paints independently). */\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema){\n --m-ink:#17121b;--m-blend:color-mix(in srgb,var(--cast-voice) 18%,#1d1720);--m-edge:color-mix(in srgb,var(--cast-voice) 54%,#b4abb9);--m-soft:color-mix(in srgb,var(--cast-voice) 10%,#201b24);--m-panel-strong:color-mix(in srgb,var(--cast-voice) 18%,#1a151d);--m-panel-mid:color-mix(in srgb,var(--cast-voice) 12%,#14111a);--m-panel-soft:color-mix(in srgb,var(--cast-voice) 7%,#0d0b10);--m-copy:#f1eaf3;--m-ui:#d8cfde;\n width:100%;max-width:100%;position:relative;isolation:isolate;color:var(--m-copy);overflow-wrap:anywhere;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) img{display:block;width:100%;height:100%;object-fit:contain;object-position:center bottom;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) [data-swarm-cast-dialogue]{line-height:1.48;font-size:13px;font-weight:500;}\n/* VN HERO · proscenium scene with a wide lacquer script strip. */\n.ss-cast-design .r-vn-hero{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#171019);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#120e16);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 3%,#09070d);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c3b5c4);min-height:306px;display:flex;align-items:flex-end;padding:0 14px 16px;background:radial-gradient(ellipse at 34% 34%,color-mix(in srgb,var(--cast-voice) 9%,transparent),transparent 54%);}\n.ss-cast-design .r-vn-stage{position:absolute;inset:16px 24px 54px;border-top:1px solid color-mix(in srgb,var(--m-edge) 42%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--cast-voice) 8%,transparent),transparent 40%),radial-gradient(circle at 32% 54%,color-mix(in srgb,var(--cast-voice) 12%,transparent),transparent 52%);}\n.ss-cast-design .r-vn-light{position:absolute;inset:18px 52px 70px 118px;clip-path:polygon(10% 0,100% 0,86% 100%,0 100%);background:linear-gradient(102deg,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 72%);opacity:.55;}\n.ss-cast-design .r-vn-figure{position:absolute;z-index:2;left:24px;bottom:58px;width:208px;height:248px;pointer-events:none;filter:drop-shadow(0 10px 18px #000a);}\n.ss-cast-design .r-vn-script{position:relative;z-index:3;width:100%;margin-top:204px;min-height:84px;padding:21px 22px 16px 180px;background:transparent;box-shadow:0 12px 26px #0007;}\n.ss-cast-design .r-vn-script::before{content:\"\";position:absolute;inset:0;background:linear-gradient(108deg,var(--m-surface-top),var(--m-surface-mid) 45%,var(--m-surface-bottom));clip-path:polygon(0 14px,18px 0,100% 0,calc(100% - 18px) 100%,0 100%);}\n.ss-cast-design .r-vn-script::after{content:\"\";position:absolute;inset:4px 7px;border-top:1px solid color-mix(in srgb,var(--m-edge) 78%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);pointer-events:none;}\n.ss-cast-design .r-vn-speaker{position:absolute;z-index:4;top:-14px;left:170px;max-width:calc(100% - 186px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:900 10px/1.25 system-ui,sans-serif;letter-spacing:.14em;padding:6px 14px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 82%,white),var(--m-edge));color:#18131a;clip-path:polygon(0 0,100% 0,94% 100%,0 100%);box-shadow:4px 4px 0 #0006;}\n.ss-cast-design .r-vn-speaker small{font-size:9px;opacity:.78;letter-spacing:.08em;}\n.ss-cast-design .r-vn-speech{position:relative;z-index:1;}\n/* CORNER POP-OUT · pinned memo with a folded dog-ear and pasted-note energy. */\n.ss-cast-design .r-popout{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#19151b);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#120f15);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 4%,#0a0910);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#cdc0c8);display:grid;grid-template-columns:34% minmax(0,1fr);align-items:end;min-height:260px;padding:20px 4px 12px;}\n.ss-cast-design .r-popout-figure{position:relative;z-index:3;height:232px;margin-right:-34px;filter:drop-shadow(6px 10px 14px #0009);}\n.ss-cast-design .r-popout-note{position:relative;z-index:2;min-height:142px;margin:0 2px 16px 0;padding:24px 20px 18px 34px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));clip-path:polygon(0 18px,18px 0,calc(100% - 42px) 0,100% 26px,100% calc(100% - 14px),calc(100% - 18px) 100%,0 100%);box-shadow:0 14px 24px #0009;transform:rotate(-1.25deg);}\n.ss-cast-design .r-popout-note::before{content:\"\";position:absolute;inset:0;border:1px solid color-mix(in srgb,var(--m-edge) 38%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-popout-note::after{content:\"\";position:absolute;top:0;right:0;width:40px;height:26px;background:linear-gradient(135deg,color-mix(in srgb,var(--m-edge) 78%,white),color-mix(in srgb,var(--m-edge) 36%,#6b5b69));clip-path:polygon(0 0,100% 100%,100% 0);box-shadow:-3px 3px 0 #0004;}\n.ss-cast-design .r-popout-pin{position:absolute;top:12px;left:14px;width:13px;height:13px;border-radius:50%;background:radial-gradient(circle at 34% 34%,#fff,color-mix(in srgb,var(--m-edge) 84%,#e3d9e4) 36%,color-mix(in srgb,var(--m-edge) 48%,#66596b) 72%);box-shadow:0 1px 0 #0006;}\n.ss-cast-design .r-popout-label{font:900 10px system-ui,sans-serif;letter-spacing:.12em;color:#f7eef8;text-transform:uppercase;margin:0 0 10px 10px;}\n.ss-cast-design .r-popout-label small{color:color-mix(in srgb,var(--m-edge) 30%,#f4eef8);font-size:9px;}\n/* ANGLED CUTOUT · graphic slanted banner, more poster sash than dialogue card. */\n.ss-cast-design .r-angle{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#201822);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#141018);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 36%,#c9bfcd);display:grid;grid-template-columns:35% minmax(0,1fr);align-items:center;gap:0;min-height:254px;padding:0 6px;background:linear-gradient(110deg,transparent 0 26%,color-mix(in srgb,var(--cast-voice) 11%,transparent) 44%,transparent 85%);}\n.ss-cast-design .r-angle-swash{position:absolute;left:132px;right:34px;top:26px;bottom:24px;background:linear-gradient(96deg,color-mix(in srgb,var(--cast-voice) 11%,transparent),transparent 74%);clip-path:polygon(10% 0,100% 0,88% 100%,0 100%);pointer-events:none;}\n.ss-cast-design .r-angle-art{height:244px;position:relative;z-index:2;filter:drop-shadow(5px 7px 10px #0008);}\n.ss-cast-design .r-angle-panel{position:relative;z-index:3;margin-left:-22px;min-height:146px;display:flex;flex-direction:column;justify-content:center;padding:26px 30px 22px 40px;background:linear-gradient(144deg,var(--m-surface-top),var(--m-surface-mid) 52%,var(--m-surface-bottom));clip-path:polygon(0 16px,85% 0,100% 0,92% 100%,12px 100%);box-shadow:0 12px 28px #0007;}\n.ss-cast-design .r-angle-panel::before{content:\"\";position:absolute;left:-18px;top:18px;bottom:18px;width:24px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 20%,transparent),transparent 74%);clip-path:polygon(100% 0,0 50%,100% 100%);}\n.ss-cast-design .r-angle-label{font:900 10px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.16em;margin-bottom:10px;color:color-mix(in srgb,var(--m-edge) 32%,#f4eef8);}\n/* TECH MESSENGER · tiny portrait, asymmetric chat tail and message chrome. */\n.ss-cast-design .r-messenger{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#1c161e);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 11%,#18121c);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 5%,#0f0d14);--m-edge:color-mix(in srgb,var(--cast-voice) 56%,#c9b6c8);display:grid;grid-template-columns:64px minmax(0,1fr);gap:13px;align-items:end;padding:12px 4px 15px;}\n.ss-cast-design .r-messenger-avatar{height:64px;width:64px;border-radius:50%;padding:4px;background:radial-gradient(circle at 50% 20%,var(--m-soft),#100e14);border:2px solid var(--m-edge);overflow:hidden;box-shadow:0 4px 15px #0007;}\n.ss-cast-design .r-messenger-thread{position:relative;padding:12px 15px 9px;border-radius:17px 17px 17px 5px;background:linear-gradient(155deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 47%,transparent);box-shadow:0 8px 18px #0006;}\n.ss-cast-design .r-messenger-thread::before{content:\"\";position:absolute;bottom:0;left:-10px;width:14px;height:16px;clip-path:polygon(100% 0,100% 100%,0 100%);background:var(--m-surface-mid);}\n.ss-cast-design .r-messenger-top{display:flex;gap:6px;justify-content:space-between;align-items:baseline;margin-bottom:6px;font:700 11px system-ui,sans-serif;color:var(--m-copy);}\n.ss-cast-design .r-messenger-top small{color:color-mix(in srgb,var(--m-edge) 65%,#aaa);font:600 8px system-ui,sans-serif;text-transform:uppercase;}\n.ss-cast-design .r-messenger-footer{font:600 8px system-ui,sans-serif;letter-spacing:.12em;text-align:right;margin-top:7px;color:var(--m-ui);}\n.ss-cast-design .r-messenger-footer span{color:var(--m-edge);}\n/* AGENCY LANYARD · cream laminated pass, metal clip, photo and dark inset quote. */\n.ss-cast-design .r-badge{--m-surface-top:color-mix(in srgb,var(--cast-voice) 5%,#f0e9df);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 8%,#ded4c9);--m-quote-top:color-mix(in srgb,var(--cast-voice) 12%,#211920);--m-quote-bottom:#100d12;--m-edge:color-mix(in srgb,var(--cast-voice) 24%,#d0c5b8);width:min(100%,425px);padding:8px 0 12px;margin:auto;color:#30252b;}\n.ss-cast-design .r-badge-tether{height:24px;position:relative;z-index:2;display:flex;justify-content:center;}\n.ss-cast-design .r-badge-tether::before{content:\"\";width:26px;height:22px;border:5px solid #a5a2ab;border-radius:9px 9px 3px 3px;background:linear-gradient(#c8c4cc,#7e7b82);box-shadow:0 2px 0 #0005;}\n.ss-cast-design .r-badge-tether span{position:absolute;bottom:-6px;width:35px;height:10px;background:#66636b;border:2px solid #c1bac6;border-radius:3px;}\n.ss-cast-design .r-badge-plastic{position:relative;z-index:1;padding:15px 16px 9px;background:linear-gradient(125deg,var(--m-surface-top),var(--m-surface-bottom) 90%);border-radius:8px;border:1px solid #f9f4ed;box-shadow:0 12px 20px #0007,inset 0 1px #fff;}\n.ss-cast-design .r-badge-head{display:flex;justify-content:space-between;align-items:center;font:900 10px system-ui,sans-serif;letter-spacing:.17em;color:#4b3843;padding-bottom:8px;border-bottom:2px solid #84707a;}\n.ss-cast-design .r-badge-head b{color:var(--m-edge);font-size:16px;}\n.ss-cast-design .r-badge-main{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:10px 0;}\n.ss-cast-design .r-badge-photo{height:92px;background:#292129;border:3px solid white;box-shadow:0 1px 3px #0004;overflow:hidden;}\n.ss-cast-design .r-badge-photo img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-badge-info{display:grid;align-content:center;gap:4px;text-transform:uppercase;}\n.ss-cast-design .r-badge-info small{font:700 9px system-ui,sans-serif;color:#745e6b;letter-spacing:.1em;}\n.ss-cast-design .r-badge-info strong{font:900 18px system-ui,sans-serif;color:#2b212a;}\n.ss-cast-design .r-badge-info span{font:700 10px system-ui,sans-serif;color:#6d4e62;}\n.ss-cast-design .r-badge-caption{padding:10px 12px;background:linear-gradient(160deg,var(--m-quote-top),var(--m-quote-bottom) 78%);color:#fff;border:1px solid color-mix(in srgb,var(--m-edge) 34%,transparent);border-radius:2px;box-shadow:inset 0 0 0 1px #ffffff08;}\n.ss-cast-design .r-badge-serial{display:flex;justify-content:space-between;gap:8px;padding-top:7px;font:600 8px ui-monospace,monospace;letter-spacing:.08em;color:#63515d;}\n.ss-cast-design .r-badge-serial span{font-weight:900;letter-spacing:0;}\n/* CYBER COMMS · die-cut monitor frame and luminous voice screen. */\n.ss-cast-design .r-comms{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#152021);--m-surface-bottom:#070d0e;--m-edge:color-mix(in srgb,var(--cast-voice) 47%,#a6c4c1);padding:10px 15px 12px;background:radial-gradient(circle at 30% 35%,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 55%),var(--m-surface-bottom);border:1px solid color-mix(in srgb,var(--m-edge) 64%,#35414b);clip-path:polygon(0 13px,13px 0,100% 0,100% calc(100% - 13px),calc(100% - 13px) 100%,0 100%);font-family:ui-monospace,monospace;}\n.ss-cast-design .r-comms::before{content:\"\";position:absolute;inset:4px;border:1px dashed color-mix(in srgb,var(--m-edge) 27%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-comms-header{display:flex;justify-content:space-between;gap:12px;padding:3px 0 8px;border-bottom:1px solid var(--m-edge);font:700 9px ui-monospace,monospace;letter-spacing:.035em;color:color-mix(in srgb,var(--m-edge) 42%,#f2edf6);}\n.ss-cast-design .r-comms-header b{color:var(--m-edge);}\n.ss-cast-design .r-comms-body{display:grid;grid-template-columns:92px minmax(0,1fr);gap:17px;padding:13px 0;align-items:center;}\n.ss-cast-design .r-comms-screen{height:110px;border:1px solid var(--m-edge);background:repeating-linear-gradient(0deg,transparent 0 4px,#fff1 5px 6px),radial-gradient(circle at 50% 40%,var(--m-soft),#080b0e);padding:3px;overflow:hidden;}\n.ss-cast-design .r-comms-screen img{object-fit:cover;object-position:center 14%;filter:contrast(1.08);}\n.ss-cast-design .r-comms-voice{padding:8px 2px;font:500 12px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-comms-footer{display:flex;justify-content:space-between;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);font:700 8px ui-monospace,monospace;color:var(--m-edge);}\n/* 16-BIT RPG · pixel border, double inset frame and inset sprite. */\n.ss-cast-design .r-rpg{--m-surface-top:color-mix(in srgb,var(--cast-voice) 9%,#131020);--m-surface-bottom:#09080f;--m-edge:color-mix(in srgb,var(--cast-voice) 48%,#e0d5e9);padding:6px 8px 11px;}\n.ss-cast-design .r-rpg-battle{display:grid;grid-template-columns:89px minmax(0,1fr);gap:12px;min-height:134px;padding:14px;background:linear-gradient(135deg,var(--m-surface-top),var(--m-surface-bottom));border:4px solid #e5dcf2;box-shadow:inset 0 0 0 4px #151221,inset 0 0 0 6px color-mix(in srgb,var(--m-edge) 78%,#eee),5px 6px 0 #06050c;image-rendering:pixelated;}\n.ss-cast-design .r-rpg-portrait{height:104px;border:2px solid #c9b9d7;background:color-mix(in srgb,var(--cast-voice) 10%,#16121d);overflow:hidden;}\n.ss-cast-design .r-rpg-portrait img{object-fit:cover;object-position:center 12%;}\n.ss-cast-design .r-rpg-dialogue{align-self:center;position:relative;padding-bottom:12px;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-rpg-dialogue strong{display:block;font:700 10px ui-monospace,monospace;letter-spacing:.07em;color:var(--m-copy);margin-bottom:10px;}\n.ss-cast-design .r-rpg-dialogue strong small{font-size:8px;color:var(--m-edge);}\n.ss-cast-design .r-rpg-prompt{position:absolute;right:0;bottom:-5px;color:var(--m-edge);font:700 12px ui-monospace,monospace;}\n/* VN STANDEE · scenic cutout with a rigid display placard and inset caption window. */\n.ss-cast-design .r-standee{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#18121c);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#110e16);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c6b4c8);min-height:262px;display:grid;grid-template-columns:41% minmax(0,1fr);align-items:end;padding:16px 6px;}\n.ss-cast-design .r-standee-scene{position:absolute;inset:20px 10px 16px;background:linear-gradient(160deg,transparent 38%,color-mix(in srgb,var(--cast-voice) 12%,transparent) 96%),radial-gradient(circle at 26% 60%,var(--m-soft),transparent 56%);border-top:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);}\n.ss-cast-design .r-standee-art{position:relative;z-index:2;height:238px;filter:drop-shadow(5px 6px 11px #000a);margin-right:-12px;}\n.ss-cast-design .r-standee-dialogue{position:relative;z-index:1;min-height:138px;padding:18px 16px 18px 16px;margin:0 4px 14px 0;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 12%,#17131c),color-mix(in srgb,var(--m-edge) 4%,#0f0d14));border:1px solid color-mix(in srgb,var(--m-edge) 48%,transparent);box-shadow:0 10px 20px #0007,inset 0 0 0 1px #ffffff10;}\n.ss-cast-design .r-standee-dialogue::after{content:\"\";position:absolute;left:18px;right:18px;bottom:-8px;height:8px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 10%,#1f1a24),#0e0b11);clip-path:polygon(8px 0,100% 0,calc(100% - 8px) 100%,0 100%);}\n.ss-cast-design .r-standee-plaque{position:absolute;top:-14px;left:14px;padding:6px 13px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 78%,white),var(--m-edge));color:#17111b;font:900 11px system-ui,sans-serif;letter-spacing:.07em;box-shadow:3px 3px 0 #0007;}\n.ss-cast-design .r-standee-plaque small{font-size:8px;opacity:.7;}\n.ss-cast-design .r-standee-window{min-height:96px;padding:18px 14px 14px;margin-top:8px;background:linear-gradient(132deg,var(--m-surface-top),var(--m-surface-mid) 56%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 58%,transparent);box-shadow:inset 0 0 0 4px #ffffff07;}\n/* GOTHIC FOLIO · engraved cream vellum and an inset ink quotation. */\n.ss-cast-design .r-folio{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#e0d3bb);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#c4b49d);--m-quote-top:color-mix(in srgb,var(--cast-voice) 10%,#241b22);--m-quote-bottom:#191218;--m-edge:color-mix(in srgb,var(--cast-voice) 18%,#a48970);padding:13px;background:linear-gradient(133deg,var(--m-surface-top),var(--m-surface-bottom));color:#261b22;box-shadow:0 11px 25px #0008;}\n.ss-cast-design .r-folio-border{padding:16px;display:grid;grid-template-columns:31% minmax(0,1fr);gap:16px;align-items:center;border:3px double #5c4b40;outline:1px solid #f9e9d1;outline-offset:3px;min-height:188px;}\n.ss-cast-design .r-folio-art{height:160px;overflow:hidden;clip-path:ellipse(49% 48% at 50% 50%);background:radial-gradient(circle,#7c665e,#2c2429);border:2px solid #6d5648;}\n.ss-cast-design .r-folio-art img{object-fit:cover;object-position:center 14%;filter:sepia(.12);}\n.ss-cast-design .r-folio-script{min-width:0;text-align:center;}\n.ss-cast-design .r-folio-rule{font:20px Georgia,serif;color:#705642;}\n.ss-cast-design .r-folio-script h3{font:700 21px Georgia,serif;letter-spacing:.035em;color:#2b1d27;margin:0;}\n.ss-cast-design .r-folio-script small{display:block;font:700 9px Georgia,serif;letter-spacing:.16em;text-transform:uppercase;color:#6c4d4a;margin:3px 0 10px;}\n.ss-cast-design .r-folio-quote{padding:9px 10px;background:linear-gradient(145deg,var(--m-quote-top),var(--m-quote-bottom) 82%);border:1px solid #85716a;box-shadow:2px 3px 0 #0002;text-align:left;}\n/* MECHA HUD · an armored angular telemetry console, rather than chat card. */\n.ss-cast-design .r-mecha{--m-surface-top:color-mix(in srgb,var(--cast-voice) 8%,#171c20);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#101519);--m-edge:color-mix(in srgb,var(--cast-voice) 44%,#b6c5cb);padding:12px 16px 14px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-bottom) 74%);clip-path:polygon(0 15px,25px 0,100% 0,100% calc(100% - 16px),calc(100% - 26px) 100%,0 100%);border-top:3px solid color-mix(in srgb,var(--m-edge) 85%,#eee);box-shadow:inset 0 0 0 4px #ffffff08;}\n.ss-cast-design .r-mecha-status{display:flex;justify-content:space-between;gap:8px;align-items:center;padding-bottom:8px;border-bottom:2px solid color-mix(in srgb,var(--m-edge) 55%,#444);font:700 9px ui-monospace,monospace;letter-spacing:.08em;color:var(--m-copy);}\n.ss-cast-design .r-mecha-status b{color:var(--m-edge);}\n.ss-cast-design .r-mecha-body{display:grid;grid-template-columns:121px minmax(0,1fr);gap:13px;align-items:center;padding-top:12px;}\n.ss-cast-design .r-mecha-optic{height:146px;display:grid;place-items:center;background:radial-gradient(circle,var(--m-soft),#11161b 70%);clip-path:polygon(20% 0,80% 0,100% 22%,100% 78%,80% 100%,20% 100%,0 78%,0 22%);padding:5px;}\n.ss-cast-design .r-mecha-reticle{height:100%;width:100%;background:repeating-linear-gradient(0deg,transparent 0 9px,#fff1 10px 11px);border:1px solid var(--m-edge);}\n.ss-cast-design .r-mecha-reticle img{object-fit:cover;object-position:center 14%;}\n.ss-cast-design .r-mecha-speech{padding:11px 8px;border-block:1px solid color-mix(in srgb,var(--m-edge) 50%,transparent);font:500 12px ui-monospace,monospace;}\n.ss-cast-design .r-mecha-speech small{display:block;margin-top:12px;color:var(--m-edge);font:700 8px ui-monospace,monospace;}\n/* TERMINAL CONSOLE · shell window with phosphor text and true code pane. */\n.ss-cast-design .r-terminal{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#111811);--m-surface-bottom:#080b09;--m-edge:color-mix(in srgb,var(--cast-voice) 30%,#a1cbaa);background:linear-gradient(160deg,var(--m-surface-top),var(--m-surface-bottom));border:1px solid #5e645e;border-radius:5px;overflow:hidden;box-shadow:0 10px 24px #0009;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-terminal-header{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#25292a;padding:8px 11px;color:#c6d6cb;font:500 10px ui-monospace,monospace;border-bottom:1px solid #525e56;}\n.ss-cast-design .r-terminal-lights{display:flex;gap:5px;}\n.ss-cast-design .r-terminal-lights i{width:8px;height:8px;border-radius:50%;background:#cf665d;}\n.ss-cast-design .r-terminal-lights i:nth-child(2){background:#dbc76f;}\n.ss-cast-design .r-terminal-lights i:nth-child(3){background:#75b88e;}\n.ss-cast-design .r-terminal-content{display:grid;grid-template-columns:91px minmax(0,1fr);gap:15px;align-items:center;padding:14px;}\n.ss-cast-design .r-terminal-pfp{height:110px;padding:3px;border:1px dashed #6c8575;background:#14211a;overflow:hidden;}\n.ss-cast-design .r-terminal-pfp img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-terminal-log{font:11px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-terminal-prompt{display:block;color:color-mix(in srgb,var(--cast-voice) 25%,#c5e9cd);font:600 10px ui-monospace,monospace;margin-bottom:7px;}\n.ss-cast-design .r-terminal-cursor{color:#93e5ab;font-size:12px;}\n/* CINEMATIC BLEED · widescreen matte and atmospheric rim, minimal chrome. */\n.ss-cast-design .r-cinema{--m-surface-top:color-mix(in srgb,var(--cast-voice) 15%,#1a1118);--m-surface-bottom:#050409;--m-edge:color-mix(in srgb,var(--cast-voice) 35%,#d3bfce);min-height:245px;background:radial-gradient(ellipse at 26% 45%,var(--m-surface-top),var(--m-surface-bottom) 74%);overflow:hidden;display:grid;grid-template-columns:45% minmax(0,1fr);align-items:center;border-top:12px solid #020104;border-bottom:12px solid #020104;}\n.ss-cast-design .r-cinema-sheen{position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,#040309bb 65%);pointer-events:none;}\n.ss-cast-design .r-cinema-figure{height:224px;position:relative;z-index:1;mask-image:linear-gradient(to right,#000 65%,transparent);}\n.ss-cast-design .r-cinema-caption{position:relative;z-index:2;padding:22px 24px 18px 2px;text-shadow:0 2px 8px #000;}\n.ss-cast-design .r-cinema-caption span{display:block;font:700 10px system-ui,sans-serif;letter-spacing:.17em;text-transform:uppercase;color:color-mix(in srgb,var(--m-edge) 40%,#f5eff8);margin-bottom:12px;}\n.ss-cast-design .r-cinema-caption [data-swarm-cast-dialogue]{font:500 14px/1.5 Georgia,serif;}\n/* Component-width safeguards: preserve silhouettes, keep readable captions. */\n@container (max-width:370px){\n.ss-cast-design .r-vn-hero{min-height:245px;padding-inline:4px;}.ss-cast-design .r-vn-stage{inset:14px 8px 48px;}.ss-cast-design .r-vn-light{inset:18px 22px 66px 84px;}.ss-cast-design .r-vn-figure{height:198px;width:140px;left:5px;bottom:54px;}.ss-cast-design .r-vn-script{padding:18px 10px 12px 123px;min-height:78px;}.ss-cast-design .r-vn-speaker{left:118px;max-width:calc(100% - 128px);}\n.ss-cast-design .r-popout{grid-template-columns:30% minmax(0,1fr);min-height:220px;}.ss-cast-design .r-popout-figure{height:199px;margin-right:-18px;}.ss-cast-design .r-popout-note{padding:18px 10px 12px 20px;transform:rotate(-.8deg);}\n.ss-cast-design .r-angle{grid-template-columns:28% minmax(0,1fr);min-height:205px;}.ss-cast-design .r-angle-swash{left:82px;right:14px;top:20px;bottom:18px;}.ss-cast-design .r-angle-art{height:205px;}.ss-cast-design .r-angle-panel{margin-left:-12px;padding:18px 14px 17px 24px;min-height:132px;}\n.ss-cast-design .r-badge-plastic{padding-inline:10px;}.ss-cast-design .r-badge-main{grid-template-columns:70px minmax(0,1fr);}.ss-cast-design .r-badge-info strong{font-size:15px;}\n.ss-cast-design .r-standee{grid-template-columns:33% minmax(0,1fr);}.ss-cast-design .r-standee-art{height:205px;}.ss-cast-design .r-standee-dialogue{padding:18px 10px 12px 10px;min-height:124px;}.ss-cast-design .r-standee-window{padding:15px 10px 12px;}\n.ss-cast-design .r-mecha-body{grid-template-columns:80px minmax(0,1fr);gap:7px;}.ss-cast-design .r-mecha-optic{height:115px;}\n.ss-cast-design .r-comms-body,.ss-cast-design .r-terminal-content{grid-template-columns:67px minmax(0,1fr);gap:10px;}.ss-cast-design .r-comms-screen,.ss-cast-design .r-terminal-pfp{height:96px;}\n.ss-cast-design .r-folio{padding:8px;}.ss-cast-design .r-folio-border{grid-template-columns:25% minmax(0,1fr);gap:8px;padding:10px;}.ss-cast-design .r-folio-art{height:132px;}.ss-cast-design .r-folio-script h3{font-size:17px;}\n.ss-cast-design .r-cinema{grid-template-columns:36% minmax(0,1fr);}.ss-cast-design .r-cinema-caption{padding-right:12px;}\n}\n\n.ss-cast-design{display:block;max-width:100%;width:min(100%,var(--cast-stage-width,560px));box-sizing:border-box;margin:12px auto;line-height:normal;--cast-voice:var(--lumiverse-prose-dialogue,#b9b2bf);--cast-color:color-mix(in srgb,var(--cast-voice) 30%,#b6afbb);--cast-border:color-mix(in srgb,var(--cast-color) 42%,transparent);--cast-subtle:color-mix(in srgb,var(--cast-color) 12%,transparent);--cast-glow:color-mix(in srgb,var(--cast-color) 26%,transparent);--bg-page:#15151b;--bg-card:#191820;--text-main:var(--lumiverse-text,#f6f1f7);--text-muted:#c8bfce;--text-paragraph:inherit;--speaker:var(--lumiverse-prose-dialogue,inherit);--quote-size:15px;--image-size:210px;--look-accent:var(--cast-color);overflow-wrap:anywhere;container-type:inline-size;}\n.ss-cast-design *{box-sizing:border-box;min-width:0}\n.ss-cast-design [data-cast-asset]{max-width:100%;}\n/* Only an explicitly enabled crop overrides the source preset's focal point.\n   The high-specificity, !important position wins original donated rules like\n   .cyber-avatar-box img { object-position:25% 10% } without changing defaults. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] [data-cast-asset]{object-position:var(--cast-crop-x,50%) var(--cast-crop-y,20%)!important;scale:var(--cast-crop-scale,1);}\n/* Crop belongs to the image bay, not the standee's full painted page. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] :has(> [data-cast-asset]){overflow:clip;}\n.ss-cast-design [data-swarm-cast-dialogue]{overflow-wrap:anywhere;white-space:normal;min-width:0;font-size:var(--cast-dialogue-size,inherit);}\n.ss-cast-design .cast-look{max-width:100%;margin:0 auto;}\n.ss-cast-design .mooncut img{width:var(--image-size);height:auto;display:block;}\n.ss-cast-design .manga .manga-photo img,.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover;}\n.ss-cast-design [hidden]{display:none!important}\n.ss-cast-design{overflow-x:clip}\n.ss-cast-design .cinematic-cutscene{height:auto;min-height:140px;padding-top:14px;padding-bottom:14px}\n.ss-cast-design .cinematic-content{padding-top:10px;padding-bottom:10px}\n.ss-cast-design .manga .quoted{color:var(--speaker)}\n.ss-cast-design .polaroid .quoted{color:var(--speaker)}\n.ss-cast-design .moonlit .quoted{color:var(--speaker)}\n.ss-cast-design :is(.overlap-vn-stage,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.tag-lanyard-card,.tag-chamfered-card,.tag-slide-mount-card,.persona-card,.cyber-hud-card,.manga-panel-card,.cinematic-cutscene,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.manga-sfx-card,.versus-select-card,.vhs-sub-card,.synth-stage,.editorial-dissolve-card,.gothic-card,.cockpit-hud-card,.manga-panel-box,.terminal-console-card,.lookbook-card,.open-horizon-card,.bleed-letterbox-card,.shonen-burst-card,.tarot-arch-card,.washi-scrap-card){margin:8px auto;}\n@container (max-width:350px){.ss-cast-design .overlap-popout-card,.ss-cast-design .overlap-angled-card,.ss-cast-design .square-editorial-card,.ss-cast-design .square-tech-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-lanyard-body,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card,.ss-cast-design .persona-card,.ss-cast-design .cyber-hud-card,.ss-cast-design .manga-panel-card,.ss-cast-design .editorial-quote-card,.ss-cast-design .vn-standee-card,.ss-cast-design .editorial-dissolve-card,.ss-cast-design .gothic-card,.ss-cast-design .cockpit-hud-body,.ss-cast-design .manga-panel-box,.ss-cast-design .terminal-body,.ss-cast-design .lookbook-card,.ss-cast-design .bleed-letterbox-card,.ss-cast-design .shonen-burst-card,.ss-cast-design .washi-scrap-card{grid-template-columns:1fr;flex-direction:column;gap:10px;text-align:center;}\n.ss-cast-design .manga .manga-core{grid-template-columns:100px minmax(0,1fr)}.ss-cast-design .polaroid{grid-template-columns:112px minmax(0,1fr);gap:12px}\n.ss-cast-design .overlap-popout-body,.ss-cast-design .overlap-angled-banner{padding:12px 16px}.ss-cast-design .editorial-dissolve-figure,.ss-cast-design .gothic-figure-pane,.ss-cast-design .cockpit-avatar-pane{max-height:160px}}\n\n.ss-cast-quick-picker{\n  --cq-bg:var(--lumiverse-surface-raised,var(--lumiverse-surface,var(--lumiverse-fill,#1c1a22)));\n  --cq-field:color-mix(in srgb,var(--cq-text) 6%,var(--cq-bg));\n  --cq-text:var(--lumiverse-text,#f3edf3);\n  --cq-muted:var(--lumiverse-text-muted,#afa6b3);\n  --cq-border:var(--lumiverse-border,#59515d);\n  --cq-accent:var(--lumiverse-accent,var(--lumiverse-primary,#b8a6c5));\n  position:fixed;z-index:2147482000;display:flex;flex-direction:column;gap:0;\n  width:min(306px,calc(100vw - 16px));max-height:min(445px,calc(100dvh - 16px));\n  padding:12px;border:1px solid var(--cq-border);border-radius:12px;\n  background:var(--cq-bg);color:var(--cq-text);box-shadow:0 18px 45px #0009;\n  font:12px/1.5 system-ui,sans-serif;isolation:isolate;\n}\n.ss-cast-quick-picker *{box-sizing:border-box}\n.ss-cast-quick-picker [hidden]{display:none!important}\n.ss-cast-quick-picker header{display:flex;justify-content:space-between;align-items:center;gap:9px;margin:0;padding:0;color:var(--cq-text);background:none;border:0;position:static;min-height:0}\n.ss-cast-quick-picker header strong{font:600 13px/1.3 system-ui,sans-serif}\n.ss-cast-quick-close{border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);cursor:pointer;font-size:19px;line-height:23px;height:27px;width:29px}\n.ss-cast-quick-picker p{margin:4px 0 9px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;margin:10px 0;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--cq-text) 5%,var(--cq-bg));border:1px solid var(--cq-border)}\n.ss-cast-quick-tab{border:0;border-radius:6px;background:transparent;color:var(--cq-muted);padding:6px;font-weight:650;cursor:pointer}\n.ss-cast-quick-tab[aria-selected=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cq-accent) 32%,var(--cq-border))}\n.ss-cast-quick-panel{min-height:0;display:flex;flex-direction:column;overflow:hidden;flex:1 1 auto}\n.ss-cast-quick-filter-row{display:flex;gap:6px;align-items:flex-start}\n.ss-cast-quick-filter-row select{min-width:0;flex:1}\n.ss-cast-quick-search-toggle{width:35px;height:33px;flex:0 0 35px;display:grid;place-items:center;border:1px solid var(--cq-border);background:var(--cq-field);border-radius:7px;color:var(--cq-text);cursor:pointer}\n.ss-cast-quick-search-toggle[aria-expanded=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg))}\n.ss-cast-quick-position{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 8px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-position-choices{display:flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--cq-border);background:var(--cq-field)}\n.ss-cast-quick-position-choices button{padding:5px 8px;border:0;background:transparent;color:var(--cq-muted);border-radius:5px;cursor:pointer;font-size:10px}\n.ss-cast-quick-position-choices button[aria-pressed=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-bottom{display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--cq-border);margin-top:8px;padding-top:7px}\n.ss-cast-quick-open-member{display:flex;align-items:center;justify-content:center;gap:7px;min-height:29px;border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);font-size:11px;cursor:pointer}\n.ss-cast-quick-open-member:hover{border-color:var(--cq-accent)}\n.ss-cast-quick-picker select,.ss-cast-quick-picker input[type=search]{width:100%;border:1px solid var(--cq-border);background:var(--cq-field);color:var(--cq-text);border-radius:7px;padding:7px 9px;margin-bottom:7px;outline-offset:2px}\n.ss-cast-quick-picker select:focus-visible,.ss-cast-quick-picker input:focus-visible,.ss-cast-quick-picker button:focus-visible{outline:2px solid var(--cq-accent);outline-offset:2px}\n.ss-cast-quick-list{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;gap:2px;padding-right:2px}\n.ss-cast-quick-choice{display:flex;gap:9px;align-items:center;min-height:32px;text-align:left;background:none;color:var(--cq-text);border:1px solid transparent;border-radius:7px;padding:5px 7px;cursor:pointer;font:12px/1.3 system-ui,sans-serif}\n.ss-cast-quick-choice:hover,.ss-cast-quick-choice:focus-visible{background:color-mix(in srgb,var(--cq-accent) 9%,var(--cq-bg));border-color:color-mix(in srgb,var(--cq-accent) 28%,var(--cq-border))}\n.ss-cast-quick-choice[aria-current=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-check{display:grid;place-items:center;flex:0 0 17px;width:17px;height:17px;border-radius:5px;color:var(--cq-muted);background:var(--cq-field);border:1px solid var(--cq-border);font-size:12px}\n.ss-cast-quick-choice[aria-current=true] .ss-cast-quick-check{background:color-mix(in srgb,var(--cq-accent) 30%,var(--cq-bg));color:var(--cq-text);border-color:var(--cq-accent)}\n.ss-cast-quick-status{margin:7px 0 0!important;min-height:0;color:var(--cq-muted)!important}\n.ss-cast-quick-crop{gap:7px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}\n.ss-cast-quick-toggle{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;cursor:pointer}\n.ss-cast-quick-toggle input{accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-well{position:relative;width:100%;height:142px;flex:0 0 142px;overflow:hidden;border:1px solid var(--cq-border);border-radius:10px;background:radial-gradient(ellipse at 50% 40%,color-mix(in srgb,var(--cq-accent) 12%,transparent),transparent 72%),repeating-conic-gradient(color-mix(in srgb,var(--cq-text) 4%,transparent) 0 25%,transparent 0 50%) 50% / 16px 16px,var(--cq-field);touch-action:none;cursor:grab;user-select:none;isolation:isolate}\n.ss-cast-quick-crop-well[data-enabled=false]{cursor:default}\n.ss-cast-quick-crop-well:active[data-enabled=true]{cursor:grabbing}\n.ss-cast-quick-crop-well img{display:block;width:100%;height:100%;object-fit:cover;object-position:var(--cast-quick-x,50%) var(--cast-quick-y,20%);transform:scale(var(--cast-quick-zoom,1));transform-origin:center center;pointer-events:none}\n.ss-cast-quick-crop-well small{position:absolute;bottom:5px;left:50%;transform:translateX(-50%);padding:3px 6px;border-radius:4px;background:#0008;color:#fff;font-size:9px;letter-spacing:.09em;white-space:nowrap;pointer-events:none}\n.ss-cast-quick-crop-fields{display:grid;gap:6px}\n.ss-cast-quick-crop-field{display:grid;gap:2px;font-size:10px;color:var(--cq-text)}\n.ss-cast-quick-crop-field>span{display:flex;justify-content:space-between;gap:8px}\n.ss-cast-quick-crop-field output{color:var(--cq-muted);font-variant-numeric:tabular-nums}\n.ss-cast-quick-crop-field input{width:100%;margin:0;accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-field input:disabled{opacity:.42}\n.ss-cast-quick-crop-actions{display:flex;justify-content:flex-end}\n.ss-cast-quick-reset{border:1px solid var(--cq-border);color:var(--cq-text);background:var(--cq-field);padding:5px 9px;border-radius:7px;cursor:pointer;font-size:11px}\n\n.ss-cast-design .atelier-curated .photo{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;}\n.ss-cast-design .atelier-curated .scene-shade{position: absolute;\n  inset: 0;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .stage.world{background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  position: relative;}\n.ss-cast-design .atelier-curated .corner-cinematic{min-height: 360px;\n  position: relative;\n  isolation: isolate;\n  padding: 38px 34px 20px;\n  display: grid;\n  align-items: end;\n  background: radial-gradient(ellipse at 42% 57%, #c49b9a24, transparent 65%);}\n.ss-cast-design .atelier-curated .corner-doodle{position: absolute;\n  left: 8%;\n  top: 3%;\n  transform: rotate(-9deg);\n  color: #ddc1aa8d;\n  font: italic 18px Georgia, serif;}\n.ss-cast-design .atelier-curated .corner-page{position: relative;\n  min-height: 285px;\n  width: 96%;\n  margin: 10px auto 4px;\n  transform: rotate(-3deg);\n  background: linear-gradient(135deg, #f0dab7, #dbbc9b 72%, #b88f7e);\n  box-shadow: 12px 18px 0 #0003, 5px 10px 18px #0007;\n  clip-path: polygon(0 0, calc(100% - 57px) 0, 100% 57px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-page:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(180deg, transparent 0 29px, #9b766a22 30px 31px);\n  opacity: .75;}\n.ss-cast-design .atelier-curated .corner-fold{position: absolute;\n  right: 0;\n  top: 0;\n  width: 57px;\n  height: 57px;\n  background: linear-gradient(142deg, #c49b86, #f2d9b8);\n  clip-path: polygon(0 0, 0 100%, 100% 100%);}\n.ss-cast-design .atelier-curated .corner-tape{position: absolute;\n  z-index: 4;\n  left: 10%;\n  top: -14px;\n  width: 88px;\n  height: 23px;\n  background: #e6e1c499;\n  border-inline: 1px dashed #fff8;\n  transform: rotate(9deg);}\n.ss-cast-design .atelier-curated .corner-heading{position: absolute;\n  z-index: 1;\n  left: 9%;\n  top: 26px;\n  transform: rotate(-1deg);\n  font: italic 25px Georgia, serif;\n  color: #503a41;}\n.ss-cast-design .atelier-curated .corner-heading small{display: block;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #805c59;\n  margin-top: 7px;}\n.ss-cast-design .atelier-curated .corner-sprite{position: absolute;\n  z-index: 3;\n  right: 5%;\n  bottom: 0;\n  width: 45%;\n  height: 307px;\n  transform: rotate(4deg);\n  filter: drop-shadow(-10px 9px 7px #0006);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .corner-mini{position: relative;\n  z-index: 5;\n  width: 75%;\n  margin: 137px 0 15px 5%;\n  padding: 16px 20px 17px;\n  background: linear-gradient(145deg, #ffe4cf, #f1bfc0 70%, #e3aab4);\n  color: #382730;\n  box-shadow: 4px 7px 0 #8e6a6252, 9px 13px 10px #0003;\n  transform: rotate(3deg);\n  clip-path: polygon(0 0, calc(100% - 17px) 0, 100% 17px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-mini:before{content: \"✦\";\n  position: absolute;\n  right: 13px;\n  top: 12px;\n  font-size: 16px;\n  color: #b67d7d;}\n.ss-cast-design .atelier-curated .corner-mini-label{font: 900 10px ui-monospace, monospace;\n  letter-spacing: .04em;\n  text-transform: uppercase;\n  color: #633e50;\n  margin: 0 18px 7px 0;}\n.ss-cast-design .atelier-curated .corner-mini .quote{color: color-mix(in srgb, var(--atelier-voice) 36%, #352638);\n  font-size: 12px;\n  line-height: 1.52;\n  font-weight: 700;}\n.ss-cast-design .atelier-curated .corner-mini-stamp{font: 9px ui-monospace, monospace;\n  color: #6e4e58;\n  letter-spacing: .1em;\n  margin-top: 11px;}\n.ss-cast-design .atelier-curated .corner-page-mark{position: absolute;\n  left: 7%;\n  bottom: 8px;\n  font: italic 15px Georgia, serif;\n  color: #77535a;}\n.ss-cast-design .atelier-curated .angle-cinematic{min-height: 346px;\n  position: relative;\n  isolation: isolate;\n  overflow: hidden;\n  background: #090a0e;}\n.ss-cast-design .atelier-curated .angle-cinematic:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(119deg, transparent 0 29px, #fff1 30px 32px, transparent 33px 53px);}\n.ss-cast-design .atelier-curated .angle-blade{position: absolute;\n  z-index: 1;\n  left: -5%;\n  top: 24px;\n  width: 112%;\n  height: 255px;\n  background: color-mix(in srgb, var(--atelier-voice) 75%, #f1e9e1);\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);\n  transform: rotate(-3deg);}\n.ss-cast-design .atelier-curated .angle-blade:before{content: \"\";\n  position: absolute;\n  inset: 12px;\n  background: #090a0f;\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);}\n.ss-cast-design .atelier-curated .angle-noise{position: absolute;\n  z-index: 1;\n  top: 62px;\n  left: 7%;\n  color: #ffffff22;\n  font: 900 90px/.9 system-ui;\n  letter-spacing: -.09em;\n  transform: rotate(-11deg);}\n.ss-cast-design .atelier-curated .angle-sprite{position: absolute;\n  z-index: 3;\n  right: 3%;\n  bottom: 0;\n  width: 40%;\n  height: 325px;\n  filter: drop-shadow(-9px 6px 0 #000d);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .angle-number{position: absolute;\n  z-index: 4;\n  top: 27px;\n  left: 5%;\n  padding: 5px 10px;\n  background: #eee7e5;\n  color: #18141b;\n  font: 900 12px ui-monospace, monospace;\n  transform: rotate(-6deg);}\n.ss-cast-design .atelier-curated .angle-label{position: absolute;\n  z-index: 4;\n  left: 8%;\n  top: 91px;\n  transform: rotate(-5deg);\n  color: #f6edf2;\n  font: 900 12px ui-monospace, monospace;\n  letter-spacing: .13em;\n  text-transform: uppercase;\n  text-shadow: 0 2px #000;}\n.ss-cast-design .atelier-curated .angle-speech{position: relative;\n  z-index: 5;\n  width: 78%;\n  margin: 178px auto 40px 2%;\n  padding: 23px 17% 24px 24px;\n  transform: rotate(-4deg);\n  background: #f2e5df;\n  clip-path: polygon(0 10%, 89% 0, 100% 30%, 93% 88%, 9% 100%, 0 81%);\n  box-shadow: 7px 8px 0 #000;\n  min-height: 93px;}\n.ss-cast-design .atelier-curated .angle-speech:before{content: \"\";\n  position: absolute;\n  left: 11px;\n  top: 17px;\n  height: 4px;\n  width: 52px;\n  background: color-mix(in srgb, var(--atelier-voice) 78%, #070912);}\n.ss-cast-design .atelier-curated .angle-speech .quote{color: #191521;\n  font-size: 14px;\n  font-weight: 800;\n  line-height: 1.48;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content: \"“\";\n  color: color-mix(in srgb, var(--atelier-voice) 70%, #1e1721);\n  font-size: 22px;}\n.ss-cast-design .atelier-curated .angle-corner-mark{position: absolute;\n  z-index: 6;\n  right: 2%;\n  bottom: 16px;\n  background: var(--atelier-voice);\n  color: #0b0c12;\n  padding: 5px 8px;\n  font: 900 10px ui-monospace, monospace;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .vn{min-height: 345px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .vn .scene-shade{background: linear-gradient(180deg, transparent 40%, #030408e0 80%, #030408 100%);}\n.ss-cast-design .atelier-curated .vn-top{position: absolute;\n  top: 18px;\n  left: 18px;\n  padding: 5px 9px;\n  background: #0d0f1999;\n  border-left: 2px solid var(--atelier-voice);\n  color: #dfd8dc;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .16em;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .vn-actor{left: 6%;\n  bottom: 0;\n  height: 320px;\n  width: 32%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .vn-script{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 4;\n  padding: 18px 24px 22px 34%;\n  background: linear-gradient(180deg, transparent, #080910f2 26%, #05060bee);\n  border-top: 1px solid #ffffff26;}\n.ss-cast-design .atelier-curated .vn-name{display: block;\n  font: 800 12px ui-monospace, monospace;\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-curated .vn-name small{color: #8c8290;\n  font-weight: 500;\n  margin-left: 8px;\n  font-size: 10px;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f7eff3;\n  text-shadow: 0 1px 3px #000;}\n.ss-cast-design .atelier-curated .afterglow-cinema{min-height: 352px;\n  overflow: hidden;\n  border-top: 13px solid #030508;\n  border-bottom: 13px solid #030508;\n  box-shadow: 0 16px 23px #000a;}\n.ss-cast-design .atelier-curated .afterglow-cinema .scene-shade{background: linear-gradient(90deg, #02040a7c, transparent 65%), linear-gradient(0deg, #020205ed, #06090a55 31%, transparent 68%);}\n.ss-cast-design .atelier-curated .afterglow-kicker{position: absolute;\n  top: 18px;\n  left: 19px;\n  color: #f7d2b3;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .15em;\n  text-shadow: 0 1px 3px #000;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 6%;\n  bottom: 0;\n  height: 300px;\n  width: 36%;\n  z-index: 2;\n  position: absolute;\n  filter: drop-shadow(5px 9px 9px #000e);}\n.ss-cast-design .atelier-curated .postcard-original{min-height: 360px;\n  padding: 18px;\n  background: linear-gradient(145deg, #eacfa6, #bba181);\n  box-shadow: 0 12px 24px #0008;\n  transform: rotate(-1deg);\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-original:before{content: \"\";\n  position: absolute;\n  inset: 8px;\n  border: 1px solid #8e7667;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{position: absolute;\n  inset: 18px 18px 107px;\n  border: 7px solid #eee0be;\n  box-shadow: 0 5px 10px #0003;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(0deg, #12101d91, transparent 65%);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-stamp{position: absolute;\n  z-index: 3;\n  right: 29px;\n  top: 29px;\n  background: #f7e9bf;\n  color: #65535b;\n  border: 3px dotted #bcb099;\n  padding: 8px;\n  font: 800 10px Georgia, serif;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 5%;\n  bottom: 22px;\n  height: 290px;\n  width: 38%;\n  z-index: 3;\n  position: absolute;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-date{position: absolute;\n  bottom: 19px;\n  left: 16px;\n  color: #695665;\n  font: italic 18px Georgia, serif;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .rain{min-height: 348px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .rain .scene-shade{background: linear-gradient(180deg, #09121a88, #05080eeb);}\n.ss-cast-design .atelier-curated .rain-frame{position: absolute;\n  inset: 0;\n  border: 1px solid #ffffff1a;\n  background: repeating-linear-gradient(90deg, transparent 0 120px, #ffffff0d 121px 122px);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .rain-number{position: absolute;\n  top: 16px;\n  left: 16px;\n  z-index: 4;\n  padding: 5px 8px;\n  background: #0a111a;\n  color: #7ab8e0;\n  border: 1px solid #234157;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .13em;}\n.ss-cast-design .atelier-curated .rain-actor{right: 8%;\n  bottom: 0;\n  height: 300px;\n  width: 34%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .film{min-height: 350px;\n  background: #080709;\n  overflow: hidden;\n  position: relative;}\n.ss-cast-design .atelier-curated .film-strip{display: flex;\n  gap: 10px;\n  padding: 18px 12px;\n  position: absolute;\n  inset: 0;\n  background: #050406;}\n.ss-cast-design .atelier-curated .film-cell{flex: 1;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  border: 4px solid #141118;\n  border-radius: 2px;\n  filter: contrast(1.1) brightness(.85);\n  position: relative;}\n.ss-cast-design .atelier-curated .film-cell:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(180deg, transparent 40%, #000c);}\n.ss-cast-design .atelier-curated .film-index{position: absolute;\n  top: 24px;\n  left: 20px;\n  z-index: 4;\n  color: #d1b490;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .14em;}\n.ss-cast-design .atelier-curated .film-actor{left: 12%;\n  bottom: 0;\n  height: 310px;\n  width: 32%;\n  z-index: 3;\n  position: absolute;\n  filter: drop-shadow(4px 8px 12px #000);}\n.ss-cast-design .atelier-curated .afterglow-letterbox{min-height: 338px;\n  position: relative;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before,.ss-cast-design .atelier-curated .afterglow-letterbox:after{content: \"\";\n  position: absolute;\n  left: 0;\n  right: 0;\n  height: 38px;\n  background: #090a0f;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before{top: 0;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:after{bottom: 0;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{left: 5%;\n  bottom: 26px;\n  width: 30%;\n  height: 285px;\n  position: absolute;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comicbw{min-height: 338px;\n  position: relative;\n  overflow: hidden;\n  filter: grayscale(1);}\n.ss-cast-design .atelier-curated .comic-world{position: absolute;\n  inset: 0;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: grayscale(1) contrast(1.15) brightness(.92);}\n.ss-cast-design .atelier-curated .comic-world:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: radial-gradient(#fff3 0.8px, transparent 1px);\n  background-size: 5px 5px;\n  mix-blend-mode: multiply;\n  opacity: .45;}\n.ss-cast-design .atelier-curated .comic-frame{position: absolute;\n  inset: 16px;\n  border: 6px solid #0d0e13;\n  box-shadow: 0 0 0 2px #f5f5f7 inset;\n  z-index: 2;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .comic-kicker{position: absolute;\n  left: 28px;\n  top: 22px;\n  z-index: 5;\n  background: #fff;\n  color: #111;\n  padding: 6px 10px;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;\n  box-shadow: 4px 4px 0 #111;}\n.ss-cast-design .atelier-curated .comic-actor{position: absolute;\n  left: 4%;\n  bottom: 0;\n  width: 28%;\n  height: 304px;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comic-burst{position: absolute;\n  right: 4%;\n  bottom: 24px;\n  z-index: 5;\n  width: 50%;\n  padding: 16px 18px;\n  background: #fff;\n  color: #111;\n  clip-path: polygon(8% 0, 100% 0, 100% 86%, 86% 100%, 0 100%, 0 12%);\n  box-shadow: 8px 8px 0 #111;}\n.ss-cast-design .atelier-curated .comic-burst .meta-name{display: block;\n  margin-bottom: 8px;\n  color: #111;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;}\n.ss-cast-design .atelier-curated .comic-burst .quote{color: #111;\n  font-weight: 700;\n  font-size: 13px;\n  line-height: 1.45;}\n.ss-cast-design .atelier-curated .postcard-rebellion{min-height: 350px;\n  padding: 18px;\n  background: #1e1816;\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-photo-rebellion{position: absolute;\n  inset: 18px;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: saturate(.9) contrast(.96);}\n.ss-cast-design .atelier-curated .postcard-rebellion:before{content: \"\";\n  position: absolute;\n  inset: 18px;\n  border: 16px solid #f1e6d8;\n  box-shadow: 0 0 0 1px #cabfad, 0 16px 24px #0008;\n  pointer-events: none;\n  z-index: 2;}\n.ss-cast-design .atelier-curated .postcard-stamp-rebellion{position: absolute;\n  top: 34px;\n  right: 34px;\n  z-index: 5;\n  background: #ede4d7;\n  color: #5a4e4c;\n  border: 1px solid #b8a898;\n  padding: 8px 10px;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  transform: rotate(5deg);}\n.ss-cast-design .atelier-curated .postcard-actor-tall{position: absolute;\n  left: 8%;\n  bottom: 20px;\n  width: 32%;\n  height: 326px;\n  z-index: 4;}\n@container  (max-width: 480px) {.ss-cast-design .atelier-curated .corner-cinematic{padding: 34px 5px 16px; min-height: 340px;}.ss-cast-design .atelier-curated .corner-page{width: 96%;}.ss-cast-design .atelier-curated .corner-heading{font-size: 22px;}.ss-cast-design .atelier-curated .corner-mini{width: 78%; padding: 13px 19px 16px 13px; margin-left: 2%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 11px;}.ss-cast-design .atelier-curated .corner-sprite{right: 0; width: 48%; height: 268px;}.ss-cast-design .atelier-curated .angle-sprite{width: 46%; height: 292px; right: 0;}.ss-cast-design .atelier-curated .angle-speech{width: 88%; padding: 20px 20% 21px 15px; margin-top: 180px;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 12px;}.ss-cast-design .atelier-curated .angle-label{top: 82px; font-size: 10px;}.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 0; width: 46%; height: 285px;}.ss-cast-design .atelier-curated .postcard-original{min-height: 355px; padding: 12px;}.ss-cast-design .atelier-curated .postcard-original .postcard-photo{inset: 15px 13px 100px;}.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 0; width: 43%; height: 276px;}.ss-cast-design .atelier-curated .rain-actor{width: 45%;}.ss-cast-design .atelier-curated .film-actor{width: 40%; left: 4%;}.ss-cast-design .atelier-curated .comic-burst{width: 62%; right: 2%;}.ss-cast-design .atelier-curated .comic-actor{width: 34%;}.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{width: 36%; height: 290px;}}\n@container  (max-width: 350px) {.ss-cast-design .atelier-curated .corner-mini{width: 83%;}.ss-cast-design .atelier-curated .corner-sprite{width: 46%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 10px;}.ss-cast-design .atelier-curated .angle-speech{width: 93%; padding-right: 22%;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 11px;}.ss-cast-design .atelier-curated .vn-script{padding-left: 105px;}.ss-cast-design .atelier-curated .comic-burst .quote{font-size: 11px;}}\n.ss-cast-design .atelier-overlap .stage-canvas{position: relative;\n  height: 380px;\n  overflow: hidden;\n  background: #0e0d14;\n  display: flex;\n  align-items: flex-end;\n  justify-content: center;}\n.ss-cast-design .atelier-overlap .stage-actor{position: absolute;\n  bottom: 0;\n  height: 345px;\n  width: 44%;\n  z-index: 2;\n  pointer-events: none;\n  transition: transform .2s ease;}\n.ss-cast-design .atelier-overlap .stage-actor img{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;\n  filter: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.75));}\n.ss-cast-design .atelier-overlap .strip-materia{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 20px;\n  z-index: 5;\n  background: rgba(22, 20, 32, 0.65);\n  backdrop-filter: blur(20px) saturate(180%);\n  -webkit-backdrop-filter: blur(20px) saturate(180%);\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-top: 1px solid rgba(255, 255, 255, 0.32);\n  border-radius: 14px;\n  padding: 16px 20px;\n  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.15);}\n.ss-cast-design .atelier-overlap .materia-pill{display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  padding: 3px 9px 3px 7px;\n  border-radius: 20px;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .materia-dot{width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  box-shadow: 0 0 6px var(--atelier-voice);}\n.ss-cast-design .atelier-overlap .materia-name{font: 800 10px var(--font-mono);\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .materia-expr{font: 500 10px var(--font-mono);\n  color: var(--text-faint);}\n.ss-cast-design .atelier-overlap .strip-materia .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #ffffff;\n  font-weight: 500;\n  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);}\n.ss-cast-design .atelier-overlap .strip-console{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(180deg, rgba(14, 13, 20, 0.94) 0%, #08070d 100%);\n  border-top: 2px solid var(--atelier-voice);\n  padding: 16px 26px 22px;\n  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.7);}\n.ss-cast-design .atelier-overlap .console-tab{position: absolute;\n  left: 26px;\n  top: -26px;\n  background: var(--atelier-voice);\n  color: #080c14;\n  padding: 4px 18px 4px 14px;\n  font: 900 11px var(--font-mono);\n  letter-spacing: .15em;\n  text-transform: uppercase;\n  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);\n  display: flex;\n  align-items: baseline;\n  gap: 8px;}\n.ss-cast-design .atelier-overlap .console-tab small{font-size: 9px;\n  font-weight: 600;\n  color: rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .strip-console .quote-render{font-size: 14px;\n  line-height: 1.52;\n  color: #f3f0f7;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-washi{position: absolute;\n  left: 24px;\n  right: 24px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(145deg, #f6ede2, #e8dbc9);\n  color: #2b2326;\n  border-radius: 4px;\n  padding: 18px 22px 16px;\n  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.55), 0 2px 4px rgba(0, 0, 0, 0.3);\n  transform: rotate(-0.75deg);}\n.ss-cast-design .atelier-overlap .washi-tape-strip{position: absolute;\n  left: 18px;\n  top: -12px;\n  width: 76px;\n  height: 22px;\n  background: rgba(220, 205, 175, 0.75);\n  border-left: 2px dashed rgba(255, 255, 255, 0.6);\n  border-right: 2px dashed rgba(255, 255, 255, 0.6);\n  transform: rotate(3deg);\n  box-shadow: 0 1px 4px rgba(0,0,0,0.15);}\n.ss-cast-design .atelier-overlap .washi-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .washi-speaker{font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #68484f;}\n.ss-cast-design .atelier-overlap .washi-stamp{font: 700 9px var(--font-mono);\n  letter-spacing: .12em;\n  color: #9c7b82;}\n.ss-cast-design .atelier-overlap .strip-washi .quote-render{font-family: var(--font-serif);\n  font-size: 14px;\n  line-height: 1.48;\n  font-style: italic;\n  font-weight: 600;\n  color: #2b2326;}\n.ss-cast-design .atelier-overlap .strip-manga{position: absolute;\n  left: 18px;\n  right: 18px;\n  bottom: 18px;\n  z-index: 5;\n  background: #ffffff;\n  color: #000000;\n  border: 3px solid #000000;\n  box-shadow: 6px 6px 0 #000000;\n  padding: 16px 22px;\n  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-overlap .manga-notch{position: absolute;\n  left: 24px;\n  top: -14px;\n  width: 0;\n  height: 0;\n  border-left: 10px solid transparent;\n  border-right: 10px solid transparent;\n  border-bottom: 14px solid #000000;}\n.ss-cast-design .atelier-overlap .manga-header{display: flex;\n  align-items: baseline;\n  gap: 8px;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .manga-name{font: 900 13px var(--font-sans);\n  letter-spacing: -.01em;\n  text-transform: uppercase;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .manga-expr{font: 700 9px var(--font-mono);\n  letter-spacing: .1em;\n  color: #555555;}\n.ss-cast-design .atelier-overlap .strip-manga .quote-render{font-size: 13px;\n  line-height: 1.45;\n  font-weight: 800;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .strip-cyber{position: absolute;\n  left: 16px;\n  right: 16px;\n  bottom: 16px;\n  z-index: 5;\n  background: rgba(10, 14, 22, 0.88);\n  border: 1px solid var(--atelier-voice);\n  border-left: 4px solid var(--atelier-voice);\n  padding: 14px 18px;\n  box-shadow: 0 0 18px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 8px;\n  padding-bottom: 4px;\n  border-bottom: 1px dashed rgba(56, 189, 248, 0.28);}\n.ss-cast-design .atelier-overlap .cyber-telemetry-status{display: flex;\n  align-items: center;\n  gap: 5px;}\n.ss-cast-design .atelier-overlap .cyber-pulse{width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  animation: cast-atelier-pulse 1.4s infinite ease-in-out;}\n@keyframes cast-atelier-pulse{\n  0%, 100% { opacity: 1; transform: scale(1); }\n  50% { opacity: 0.3; transform: scale(0.7); }\n}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: #e0f2fe;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-swiss{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: #000000;\n  border-top: 1px solid #ffffff;\n  padding: 16px 28px 20px;}\n.ss-cast-design .atelier-overlap .swiss-masthead{display: flex;\n  justify-content: space-between;\n  align-items: baseline;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .swiss-name{font: 900 13px var(--font-sans);\n  letter-spacing: .18em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .swiss-issue{font: 700 8px var(--font-mono);\n  letter-spacing: .18em;\n  color: #888888;}\n.ss-cast-design .atelier-overlap .strip-swiss .quote-render{font-family: var(--font-serif);\n  font-size: 15px;\n  line-height: 1.45;\n  font-style: italic;\n  color: #f5f5f5;}\n.ss-cast-design .atelier-overlap .strip-capsule{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(180deg, #252136 0%, #1a1728 100%);\n  border: 1px solid #484168;\n  border-radius: 40px;\n  padding: 14px 22px 14px 18px;\n  display: flex;\n  align-items: center;\n  gap: 16px;\n  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.4);}\n.ss-cast-design .atelier-overlap .capsule-badge{width: 44px;\n  height: 44px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  color: #0b111a;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font: 900 16px var(--font-mono);\n  flex-shrink: 0;\n  box-shadow: 0 4px 10px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .capsule-content{flex: 1;\n  min-width: 0;}\n.ss-cast-design .atelier-overlap .capsule-name{display: block;\n  font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: var(--atelier-voice);\n  margin-bottom: 2px;}\n.ss-cast-design .atelier-overlap .strip-capsule .quote-render{font-size: 13px;\n  line-height: 1.45;\n  color: #ffffff;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-docket{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 18px;\n  z-index: 5;\n  background: #f1ebd8;\n  color: #1e181c;\n  padding: 16px 22px 14px;\n  box-shadow: 0 10px 24px rgba(0,0,0,0.6);\n  border-radius: 2px;\n  clip-path: polygon(\n    0% 4px, 3% 0px, 8% 5px, 14% 1px, 20% 4px, 26% 0px, 32% 5px, 38% 1px, \n    44% 4px, 50% 0px, 56% 5px, 62% 1px, 68% 4px, 74% 0px, 80% 5px, 86% 1px, \n    92% 4px, 97% 0px, 100% 4px, 100% 100%, 0% 100%\n  );}\n.ss-cast-design .atelier-overlap .docket-stamp{position: absolute;\n  right: 18px;\n  top: 10px;\n  border: 2px solid #8e3b4a;\n  color: #8e3b4a;\n  font: 900 8px var(--font-mono);\n  letter-spacing: .12em;\n  padding: 2px 6px;\n  border-radius: 2px;\n  transform: rotate(4deg);}\n.ss-cast-design .atelier-overlap .docket-label{font: 800 9px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #5c4749;\n  margin-bottom: 4px;}\n.ss-cast-design .atelier-overlap .strip-docket .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.48;\n  font-weight: 600;\n  color: #21191d;}\n.ss-cast-design .atelier-overlap .strip-origami{position: absolute;\n  left: 14px;\n  right: 14px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(135deg, #2b223c 0%, #1e182e 100%);\n  border: 1px solid #4a3c68;\n  padding: 16px 24px;\n  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .origami-crest{position: absolute;\n  left: 24px;\n  top: -14px;\n  background: color-mix(in srgb, var(--atelier-voice) 80%, #ffffff);\n  color: #0b0f19;\n  font: 900 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  padding: 4px 12px;\n  clip-path: polygon(10% 0, 100% 0, 90% 100%, 0 100%);\n  box-shadow: 0 4px 8px rgba(0,0,0,0.4);}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f1edfb;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-cinema{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(0deg, rgba(8, 7, 12, 0.98) 0%, rgba(8, 7, 12, 0.85) 65%, transparent 100%);\n  padding: 38px 30px 24px;}\n.ss-cast-design .atelier-overlap .cinema-beam{position: absolute;\n  left: 30px;\n  right: 30px;\n  top: 24px;\n  height: 1px;\n  background: linear-gradient(90deg, transparent, var(--atelier-voice), transparent);\n  opacity: .8;}\n.ss-cast-design .atelier-overlap .cinema-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .16em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{font-size: 14.5px;\n  line-height: 1.55;\n  color: #ffffff;\n  font-weight: 600;\n  text-align: center;\n  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);}\n@container  (max-width: 460px) {.ss-cast-design .atelier-overlap .stage-actor{width: 58%;\n    height: 310px;}.ss-cast-design .atelier-overlap .strip-materia{left: 12px; right: 12px; bottom: 12px; padding: 12px 14px;}.ss-cast-design .atelier-overlap .strip-console{padding: 14px 18px 18px;}.ss-cast-design .atelier-overlap .strip-washi{left: 14px; right: 14px; bottom: 14px; padding: 14px 16px;}.ss-cast-design .atelier-overlap .strip-manga{left: 10px; right: 10px; bottom: 10px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cyber{left: 10px; right: 10px; bottom: 10px; padding: 10px 14px;}.ss-cast-design .atelier-overlap .strip-swiss{padding: 12px 18px 16px;}.ss-cast-design .atelier-overlap .strip-capsule{left: 10px; right: 10px; bottom: 14px; padding: 10px 14px; gap: 10px;}.ss-cast-design .atelier-overlap .capsule-badge{width: 36px; height: 36px; font-size: 13px;}.ss-cast-design .atelier-overlap .strip-docket{left: 10px; right: 10px; bottom: 12px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-origami{left: 8px; right: 8px; bottom: 14px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cinema{padding: 30px 16px 18px;}.ss-cast-design .atelier-overlap .strip-cinema .cinema-beam{left: 16px; right: 16px;}.ss-cast-design .atelier-overlap .quote-render{font-size: 12px !important;}}\n/* Runtime adaptation of the submitted designs: natural-height speech, scene assets,\n   and isolated selectors. The original doctype remains the visual reference. */\n.ss-cast-design :is(.atelier-curated,.atelier-overlap){--atelier-voice:color-mix(in srgb,var(--cast-voice) 70%,#b6afbb);--font-sans:system-ui,sans-serif;--font-mono:ui-monospace,monospace;--font-serif:Georgia,serif;--text-faint:#aaa4b3;--world:var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);display:block;position:relative;isolation:isolate;color:#f5eff5;line-height:1.5;}\n.ss-cast-design .atelier-overlap .stage-canvas{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:auto;min-height:0;overflow:visible;background:none;padding:0 0 10px;}\n.ss-cast-design .atelier-overlap .stage-actor{position:relative;bottom:auto;width:min(74%,270px);height:clamp(200px,60cqw,300px);flex:none;}\n.ss-cast-design .atelier-overlap .stage-actor img{filter:drop-shadow(0 8px 12px #0006);}\n.ss-cast-design .atelier-overlap [class^=\"strip-\"]{position:relative;inset:auto;width:calc(100% - 24px);max-width:100%;margin:-43px auto 0;flex:none;min-width:0;overflow-wrap:anywhere;}\n.ss-cast-design .atelier-overlap :is(.strip-console,.strip-swiss,.strip-cinema){width:100%;}\n.ss-cast-design .atelier-overlap .strip-manga{clip-path:none;border-radius:0 9px 0 0;}\n.ss-cast-design .atelier-overlap .strip-materia{background:color-mix(in srgb,var(--atelier-voice) 10%,#161420b8);}\n.ss-cast-design .atelier-overlap .strip-docket{padding-top:24px;}\n.ss-cast-design .atelier-overlap .docket-label{padding-right:72px;}\n.ss-cast-design .atelier-overlap .quote-render{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{text-align:center;}\n.ss-cast-design .atelier-curated :where(.corner-mini) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated :where(.angle-speech) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .comic-burst .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .stage{display:flex;flex-direction:column;justify-content:flex-end;position:relative;isolation:isolate;}\n.ss-cast-design .atelier-curated .stage.world{background-color:#161419;}\n.ss-cast-design .atelier-curated :is(.vn-script,.comic-burst){position:relative;inset:auto;flex:none;}\n.ss-cast-design .atelier-curated .vn-script{margin:220px 0 0;width:100%;padding-left:28%;}\n.ss-cast-design .atelier-curated .comic-burst{align-self:flex-end;margin:205px 4% 24px 0;width:50%;clip-path:polygon(8% 0,100% 0,100% calc(100% - 16px),calc(100% - 16px) 100%,0 100%,0 16px);}\n.ss-cast-design .atelier-curated .angle-speech{clip-path:polygon(0 10px,89% 0,100% 30px,93% calc(100% - 10px),9% 100%,0 calc(100% - 16px));padding-top:30px;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content:none;}\n.ss-cast-design .atelier-curated .corner-mini{background:linear-gradient(145deg,#ffe4cf,color-mix(in srgb,var(--atelier-voice) 24%,#f1d1c0));}\n.ss-cast-design .atelier-curated .comicbw{filter:none;}\n.ss-cast-design .atelier-curated .comic-actor img{filter:grayscale(1) contrast(1.12);}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .comic-burst{width:62%;margin-right:2%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:24%;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .corner-cinematic{padding-inline:4px;}\n .ss-cast-design .atelier-curated .angle-speech{padding-right:16%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;}\n .ss-cast-design .atelier-curated .comic-burst{width:74%;}\n}\n@media(prefers-reduced-motion:reduce){.ss-cast-design .atelier-overlap .cyber-pulse{animation:none;}}\n/* Authored dialogue paint is immutable. Only switch the local material when\n   that paint would disappear on its default light/dark backing. Uncolored\n   dialogue keeps the exact original stationery and monochrome treatment. */\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap :is(.washi-speaker,.washi-stamp,.docket-label){color:#dcc4b5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .docket-stamp{color:#f3aaae;border-color:#f3aaae;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga{background:#080808;color:#fff;border-color:#f7f7f7;box-shadow:6px 6px 0 #777;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga :is(.manga-name,.manga-expr){color:#fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .manga-notch{border-bottom-color:#f7f7f7;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini{background:linear-gradient(145deg,color-mix(in srgb,var(--atelier-voice) 14%,#25151c),#1c1119);color:#f6e4d5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini :is(.corner-mini-label,.corner-mini-stamp){color:#f1ccbb;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .angle-speech{background:color-mix(in srgb,var(--atelier-voice) 12%,#110f13);box-shadow:7px 8px 0 #dfd4cf;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst{background:#090909;color:white;box-shadow:8px 8px 0 #fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst .meta-name{color:#fff;}\n/* Dark explicit ink gets a pale local caption field; scenery remains intact. */\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-console,.strip-swiss,.strip-cinema){background:linear-gradient(135deg,#fffcf9,#eae6e8);color:#18141b;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.materia-name,.materia-expr,.cyber-top-telemetry,.swiss-name,.swiss-issue,.capsule-name,.cinema-meta){color:#312d36;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-cinema) .quote-render{text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script{background:linear-gradient(180deg,#f7f1e9d9,#f7f1e9);color:#211b21;text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated :is(.vn-name,.vn-name small){color:#403443;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script .quote{text-shadow:none;}\n\n/* Stage blocking: actor dimensions stay independent of dialogue length,\n   but their lower edge follows the growing scenic frame. */\n.ss-cast-design .atelier-curated .vn-actor{width:46%;height:320px;top:auto;bottom:0;left:2%;}\n.ss-cast-design .atelier-curated .vn-script{margin-top:232px;padding-left:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:2%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:24px;padding-right:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-top{left:auto;right:18px;border-left:0;border-right:2px solid var(--atelier-voice);}\n.ss-cast-design .atelier-curated .stage>.actor{top:auto;}\n.ss-cast-design .atelier-curated .rain-actor{bottom:0;}\n.ss-cast-design .atelier-curated .film-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .comic-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{bottom:38px;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{bottom:0;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{bottom:18px;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{bottom:25px;}\n.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{bottom:34px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-stamp{left:29px;right:auto;transform:rotate(-8deg);}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{left:auto;right:12%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-index{left:auto;right:20px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .afterglow-actor-letterbox{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-actor{left:auto;right:4%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{align-self:flex-start;margin-left:4%;margin-right:0;clip-path:polygon(0 0,92% 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px));}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-kicker{left:auto;right:28px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-rebellion .postcard-actor-tall{left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-stamp-rebellion{left:34px;right:auto;transform:rotate(-5deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:6%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-kicker{left:auto;right:19px;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .scene-shade{background:linear-gradient(270deg,#02040a7c,transparent 65%),linear-gradient(0deg,#020205ed,#06090a55 45%,transparent);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-actor{left:8%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-number{left:auto;right:16px;}\n/* The stage's minimum height is the scenic floor, not an extra spacer\n   above every line of dialogue. Captions consume available height first;\n   only truly long speech grows the stage. The actor follows its lower edge. */\n.ss-cast-design .atelier-curated .stage :is(.vn-script,.comic-burst){margin-top:64px;}\n/* On narrow VN cards the caption spans the actor bay. Keep space for the\n   illustration and let the script expand rather than covering the face. */\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .stage .vn-script{margin-top:232px;}\n}\n/* The two graphic panels have right-hand actors in Auto. Keep readable text\n   and artwork intact when moving to the opposite side. */\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.corner-sprite,.angle-sprite){right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-sprite{transform:rotate(-4deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-heading{left:auto;right:9%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-mini{margin-left:auto;margin-right:5%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-page-mark{left:auto;right:7%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{margin-left:auto;margin-right:2%;padding-left:17%;padding-right:24px;transform:rotate(4deg);clip-path:polygon(0 30px,11% 0,100% 10px,100% calc(100% - 16px),91% 100%,7% calc(100% - 10px));}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.angle-label,.angle-number,.angle-noise){left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-corner-mark{right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-blade{transform:scaleX(-1) rotate(-3deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-overlap .stage-actor{align-self:flex-start;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-overlap .stage-actor{align-self:flex-end;}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .vn-actor{width:51%;height:310px;left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{right:4%;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{margin-left:2%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{right:0;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design .atelier-curated .vn-actor{width:62%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{padding-left:16%;padding-right:15px;}\n}\n\n/* Each caption owns its typography, material and blocking. The root selector\n   is deliberately the stable preset ID, never a global .quote or .meta-name.\n   Only the underlying scene/actor mechanics remain shared. */\n/* VN: character tab and an understated mood tag on the script rail. */\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;margin-bottom:8px;font:750 15px/1.25 system-ui,sans-serif;letter-spacing:0;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name>span{border-radius:5px 5px 0 0;background:color-mix(in srgb,var(--atelier-voice) 16%,#10121a);border-bottom:2px solid var(--atelier-voice);padding:3px 10px;color:#f4f1f6;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name small{margin:0;font:500 10px/1.4 system-ui,sans-serif;letter-spacing:0;color:#c3c2ce;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name>span{background:#e7dfe4;color:#30252c;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name small{color:#594e55;}\n/* Afterglow: cinema subtitles, centered serif type on a soft optical matte. */\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{position:relative;z-index:4;flex:none;margin:64px 32% 25px 5%;padding:12px 10px 14px;background:linear-gradient(90deg,transparent,#080a10b8 17%,#080a10b8 83%,transparent);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .meta-name{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:5px;margin-bottom:6px;color:#fff5e9;font:700 11px/1.3 Georgia,serif;letter-spacing:.065em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression{font:italic 400 10px/1.3 Georgia,serif;letter-spacing:0;text-transform:none;opacity:.9;}.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression::before{content:\"·\";padding-right:5px;font-style:normal;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .quote{font:500 var(--cast-dialogue-size,17px)/1.42 Georgia,serif;color:#fff4e8;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-shade{background:linear-gradient(0deg,#02040abf,transparent 65%);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:32%;margin-right:5%;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .afterglow-caption{background:linear-gradient(90deg,#f4ede2c9,#fff9ef,#f4ede2c9);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .meta-name{color:#2d2424;}\n/* Rainbound: a suspended architectural sign, with fasteners and glazing. */\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain .scene-shade{background:linear-gradient(125deg,#0a222c65,#07131e24 55%,#07131e5c);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-frame{inset:9px;border:6px solid #132c37bd;box-shadow:inset 0 0 0 1px #d0e3e655; background:repeating-linear-gradient(90deg,transparent 0 31%,#55737f95 31.4%,#b4c6cbaa 32%,#29444f99 33%,transparent 33.5% 34%),repeating-linear-gradient(104deg,transparent 0 38px,#e3f6ff0b 39px 41px,transparent 42px 56px);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{position:relative;z-index:4;flex:none;margin:64px 36% 40px 7%;padding:23px 15px 20px;min-height:136px;background:linear-gradient(160deg,#102933f2,#11202bee);border:1px solid #a2c4c98c;border-top:5px solid #d4e2db;box-shadow:0 8px 18px #0009;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before,.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{content:\"\";position:absolute;top:7px;width:5px;height:5px;border-radius:50%;background:#b5d2d3;box-shadow:0 0 0 1px #0004;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before{left:7px;}.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{right:7px;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .meta-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;margin-bottom:9px;color:#d8eff0;font:750 12px/1.3 system-ui,sans-serif;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .scene-expression{font:600 9px/1.3 ui-monospace,monospace;letter-spacing:.035em;padding:2px 5px;border:1px solid #a2c4c95c;border-radius:2px;color:#b6d0d3;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#e3f3f5;text-align:left;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:36%;margin-right:7%;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .rain-sign{background:linear-gradient(155deg,#e8f3f2,#c6dcdf);border-color:#8baeb2;border-top-color:#4b737d;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .scene-expression{color:#23424b;}\n/* Memory: three exposures with perforated celluloid rails and a film-leader caption. */\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip{padding:35px 10px 31px;gap:6px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{content:\"\";position:absolute;left:10px;right:10px;height:8px;background:repeating-linear-gradient(90deg,#d6c6ae 0 13px,transparent 13px 29px);z-index:2;pointer-events:none;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before{top:12px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{bottom:10px;opacity:.68;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-index{top:24px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{position:relative;inset:auto;z-index:4;flex:none;align-self:flex-end;margin:64px 5% 24px 0;width:59%;padding:12px 14px 14px;background:linear-gradient(110deg,#16111beF,#100d12f5);border-top:1px solid #d2b798;border-bottom:1px solid #d2b798;box-shadow:0 8px 15px #0008;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:3px 8px;margin-bottom:7px;color:#f0d5b4;font:700 10px/1.35 ui-monospace,monospace;letter-spacing:.12em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-expression{font:500 9px/1.3 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:#d5bda8;border:1px dashed currentColor;padding:2px 5px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-speaker{font:700 13px/1.2 Georgia,serif;letter-spacing:.04em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#f1e9e0;text-align:left;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-side=\"right\"] .film-caption{align-self:flex-start;margin-left:5%;margin-right:0;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .film-caption{background:linear-gradient(110deg,#f4e9d8,#e0d2bb);border-color:#876a4e;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .scene-expression{color:#64452d;}\n/* Postcard: actual writing paper, italic inscription, printed stamp. No slogan. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{position:relative;z-index:4;flex:none;margin:64px 3% 9px 32%;padding:15px 17px 16px;background:linear-gradient(110deg,#fff8e7f5,#e5d8bfe8);border-radius:1px 13px 3px 1px;box-shadow:3px 5px 0 #806f5b60,0 6px 14px #0004;transform:rotate(1deg);min-height:100px;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .meta-name{display:flex;align-items:baseline;gap:5px 9px;flex-wrap:wrap;margin-bottom:6px;color:#594035;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression{font:italic 400 11px/1.3 Georgia,serif;opacity:.9;}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::before{content:\"(\";}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::after{content:\")\";}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .quote{font:italic 600 var(--cast-dialogue-size,16px)/1.45 Georgia,serif;color:#30231f;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:32%;border-radius:13px 1px 1px 3px;transform:rotate(-1deg);}\n/* Bright authored ink uses smoked stationery, not a generic black dialogue panel. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .postcard-note{background:repeating-linear-gradient(0deg,#e7ca9a0c 0 1px,transparent 1px 23px),linear-gradient(115deg,#382b24f5,#211a17f5);box-shadow:3px 5px 0 #b69a7866,0 5px 13px #0006;border:1px solid #d5b8947a;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .meta-name{color:#f0dcc3;}\n/* Letterbox variant: conventional centered subtitle + small speaker slug,\n   intentionally distinct from Afterglow's serif optical caption. */\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 44px 33%;padding:8px 12px 13px;background:linear-gradient(0deg,#08090de8,#090b1255);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .meta-name{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 7px;font:650 10px/1.35 system-ui,sans-serif;color:#ebe8e5;letter-spacing:.035em;margin:0 auto 7px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-speaker{background:#141720e8;padding:3px 7px;border-radius:2px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression{font:500 9px/1.3 system-ui,sans-serif;opacity:.85;}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::before{content:\"[\";}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::after{content:\"]\";}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .quote{font:600 var(--cast-dialogue-size,15px)/1.48 system-ui,sans-serif;color:#fff;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:33%;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .afterglow-caption-letterbox{background:linear-gradient(0deg,#fcf7ee,#e9e1d5de);}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .meta-name{color:#332b29;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .scene-speaker{background:#ddd4c6;}\n/* Postal Note: translucent folded letter, separate from the printed postcard. */\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 12px 30%;padding:17px 17px 18px;background:linear-gradient(135deg,#fff9ebf0,#e6dbc9d9);border-top:2px solid #e5d9c8;border-radius:0 16px 3px 0;transform:rotate(-1deg);box-shadow:0 8px 12px #0005;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 9px;margin-bottom:7px;padding-bottom:5px;border-bottom:1px dashed #a58d775e;color:#594342;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .scene-expression{font:650 9px/1.3 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase;transform:rotate(-3deg);border:1px solid currentColor;border-radius:2px;padding:3px 6px;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .quote{font:italic 500 var(--cast-dialogue-size,16px)/1.42 Georgia,serif;color:#342c2d;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:30%;border-radius:16px 0 0 3px;transform:rotate(1deg);}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .postcard-note-rebellion{background:linear-gradient(145deg,#48332beF,#211917ee);border-top-color:#b99c7e;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .meta-name{color:#e9d9c7;}\n/* Graphic establishing shot: retain ink burst, replace repeated metadata strip. */\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .comic-burst .meta-name{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;font:900 14px/1.2 system-ui,sans-serif;letter-spacing:.015em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .scene-expression{font:700 9px/1.3 ui-monospace,monospace;border:1px solid currentColor;padding:2px 4px;}\n/* Narrow cards: widen the individual caption instead of imposing a shared box. */\n@container(max-width:480px){\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{min-height:110px;margin-right:29%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:29%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:63%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:24%;}\n}\n@container(max-width:350px){\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{margin-right:22%;padding-inline:5px;}\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:22%;margin-right:5%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{margin-right:17%;padding-inline:11px;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:17%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:74%;padding-inline:10px;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{margin-left:20%;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:20%;}\n}\n\n/* Open-caption readability (1.0.53): paint only, no new plates or geometry.\n   A tight contact shadow protects glyph edges over skin; a softer second\n   layer separates the text from busy scenery. Explicit dark ink already\n   receives a pale caption surface and must not inherit these shadows. */\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-script,.afterglow-caption,.afterglow-caption-letterbox,.rain-sign,.film-caption) [data-swarm-cast-dialogue],\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.strip-materia,.strip-cinema) [data-swarm-cast-dialogue]{text-shadow:0 1px 1px #000e,0 0 3px #000c,0 2px 5px #0008;}\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-name,.vn-script .vn-name small,.afterglow-caption .meta-name,.afterglow-caption-letterbox .meta-name,.rain-sign .meta-name,.film-caption .meta-name),\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.materia-name,.materia-expr,.cinema-meta){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n/* These scene labels sit on scenery regardless of the caption ink mode. */\n.ss-cast-design .atelier-curated :is(.vn-top,.afterglow-kicker,.film-index){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n\n/* Overlap art direction: keep the cast silhouette and the material independent\n   of authored dialogue paint. All quote boxes grow in flow. */\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{margin-left:0;margin-right:-24px;}\n.ss-cast-design .shonen-burst-balloon::before,.ss-cast-design .shonen-burst-balloon::after{content:\"\";position:absolute;inset:0;z-index:-2;pointer-events:none;clip-path:polygon(0 14px,13px 0,calc(100% - 26px) 3px,calc(100% - 13px) 0,calc(100% - 10px) 11px,100% 19px,calc(100% - 7px) 34%,100% 43%,calc(100% - 6px) 57%,100% calc(100% - 18px),calc(100% - 21px) 100%,12px calc(100% - 3px),0 calc(100% - 16px),6px 67%,0 57%,7px 41%);background:#f7f3e9;}\n.ss-cast-design .shonen-burst-balloon::after{inset:3px;z-index:-1;background:#08080a;}\n.ss-cast-design .shonen-burst-tag{color:#f7f3e9;font-family:system-ui,sans-serif;font-weight:900;font-style:italic;letter-spacing:.07em;transform:none;border-bottom:2px solid var(--cast-color);padding-bottom:4px;margin-bottom:7px;}\n.ss-cast-design .shonen-burst-text{font-size:var(--cast-dialogue-size,14px);line-height:1.44;font-weight:800;text-align:left;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::before{background:#17171a;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::after{background:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-tag{color:#17171a;}\n/* Graphic speed-line accents sit outside the reading field and mirror with the actor. */\n.ss-cast-design .shonen-burst-card::before{content:\"\";position:absolute;z-index:0;top:12%;bottom:12%;left:0;width:29%;opacity:.65;background:repeating-linear-gradient(145deg,transparent 0 19px,var(--cast-color) 19px 21px,transparent 21px 25px);clip-path:polygon(0 4%,97% 21%,82% 80%,0 100%,0 77%,63% 52%,0 26%);pointer-events:none;}\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:auto;right:0;transform:scaleX(-1);}\n/* At narrow widths, preserve a genuine overlap instead of a 90px text column. */\n@container (max-width:430px){\n .ss-cast-design .shonen-burst-card{flex-direction:column;align-items:center;padding-inline:8px;}\n .ss-cast-design .shonen-burst-card::before,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:10%;right:auto;top:8px;bottom:auto;height:180px;width:80%;}\n .ss-cast-design[data-cast-preset=\"shonen-burst\"] .shonen-burst-figure{flex:none;width:min(70%,200px);height:218px;}\n .ss-cast-design .shonen-burst-balloon,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{flex:none;width:100%;margin:-28px 0 0;padding:19px 20px 21px;}\n}\n/* Manga SFX retains its pop-out punctuation and graphic offset shadow. */\n.ss-cast-design .manga-dialogue-bold{font-size:var(--cast-dialogue-size,14px);line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-floating-card{background:#08080a;border-color:#f5f1ea;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-speaker-name{color:#f5f1ea;}\n.ss-cast-design .manga-floating-card::before{background:#f4efe8;color:#17171a;border-color:#17171a;}\n/* OVA: bare outlined subtitles, with only the speaker metadata on a plaque. */\n.ss-cast-design .vhs-tracking-header{z-index:4;max-width:calc(100% - 20px);overflow-wrap:anywhere;text-shadow:0 1px 2px #000,1px 0 #000,-1px 0 #000,0 -1px #000;font-size:11px;}\n.ss-cast-design .vhs-speaker-tag{display:inline-block;background:#efede8;color:#111;padding:3px 8px;margin:0 0 6px;border-radius:2px;letter-spacing:.08em;}\n.ss-cast-design .vhs-yellow-sub{--ova-outline:#08080a;font-size:var(--cast-dialogue-size,14px);text-shadow:1px 1px var(--ova-outline),-1px -1px var(--ova-outline),1px -1px var(--ova-outline),-1px 1px var(--ova-outline),0 2px 5px #0009;line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-yellow-sub{--ova-outline:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-speaker-tag{background:#151519;color:#fff;}\n/* Paper stationery, with two genuine stock treatments (not voice washes). */\n.ss-cast-design .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#8e76530a 0 1px,transparent 1px 5px),linear-gradient(135deg,#fff8ec,#e8d9c1);border:1px solid #c5b497;padding:16px 19px 18px;}\n.ss-cast-design .atelier-overlap .washi-tape-strip{background:repeating-linear-gradient(125deg,#b5a17c9c 0 5px,#e5d7b59c 5px 10px);width:82px;}\n.ss-cast-design .atelier-overlap .washi-meta{gap:8px;flex-wrap:wrap;border-bottom:1px solid #9e89736b;padding-bottom:5px;}\n.ss-cast-design .atelier-overlap .washi-stamp{color:#6f554c;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#d4c5a60d 0 1px,transparent 1px 5px),linear-gradient(135deg,#10100e,#191510);border-color:#98876b;color:#f6e6cd;}\n.ss-cast-design .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#8e76530d 0 1px,transparent 1px 5px),#f8efda;padding:23px 20px 16px 30px;}\n.ss-cast-design .atelier-overlap .strip-docket::before{content:\"\";position:absolute;top:9px;bottom:9px;left:10px;width:9px;background:radial-gradient(circle at 4px 5px,#6a594d 0 2px,transparent 2.5px) 0 0/9px 15px repeat-y;border-right:1px dashed #99816a;pointer-events:none;}\n.ss-cast-design .atelier-overlap .docket-label{border-bottom:1px dashed #99816a;padding-bottom:7px;margin-bottom:8px;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#c4b2930e 0 1px,transparent 1px 5px),#12110f;color:#f8efda;}\n/* Cyber: a segmented communications instrument, not a tinted rectangle. */\n.ss-cast-design .atelier-overlap .strip-cyber{--telemetry:#8fd8c7;--telemetry-edge:#42665e;--telemetry-shell:#10191d;--telemetry-field:#060a0c;background:var(--telemetry-shell);border:1px solid var(--telemetry-edge);border-inline:6px solid var(--telemetry-edge);padding:10px 14px 8px;box-shadow:inset 0 0 0 3px var(--telemetry-field),0 7px 18px #0008;clip-path:polygon(0 9px,9px 0,calc(100% - 9px) 0,100% 9px,100% calc(100% - 9px),calc(100% - 9px) 100%,9px 100%,0 calc(100% - 9px));}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{background:var(--telemetry-field);color:var(--telemetry);border-bottom:1px solid var(--telemetry-edge);padding:6px 7px;gap:6px;flex-wrap:wrap;letter-spacing:.09em;}\n.ss-cast-design .atelier-overlap .cyber-pulse{background:var(--telemetry);}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{background:var(--telemetry-field);border-inline:2px solid var(--telemetry-edge);padding:8px 10px;font-family:ui-monospace,monospace;font-weight:500;line-height:1.55;color:#e2f8ef;}\n.ss-cast-design .atelier-overlap .cyber-rail{display:flex;justify-content:flex-end;align-items:center;gap:10px;color:var(--telemetry);font:10px/1.2 ui-monospace,monospace;margin-top:6px;}\n.ss-cast-design .atelier-overlap .cyber-rail::before{content:\"\";height:4px;flex:1;background:repeating-linear-gradient(90deg,var(--telemetry-edge) 0 9px,transparent 9px 13px);}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber{--telemetry:#174f48;--telemetry-edge:#74968f;--telemetry-shell:#dbe8e5;--telemetry-field:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber .cyber-top-telemetry{color:var(--telemetry);}\n/* Capsule: real portrait medallion, fixed circular shape even with long prose. */\n.ss-cast-design .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#111319,#090a0d 65%);border:1px solid #777e89;border-radius:34px;padding:12px 19px 13px 13px;gap:13px;align-items:center;box-shadow:inset 0 1px 0 #ffffff24,0 8px 20px #0008;}\n.ss-cast-design .atelier-overlap .capsule-badge{width:52px;height:52px;flex:0 0 52px;background:var(--cast-badge-image,none) center 6%/200% auto no-repeat,radial-gradient(circle at 50% 30%,#677481,#272c35);border:2px solid #d1d7df;box-shadow:0 0 0 3px #080a0e,0 5px 12px #0008;}\n.ss-cast-design .atelier-overlap .capsule-name{color:#d5dce5;letter-spacing:.09em;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#fff,#dce1e7);border-color:#9da5b0;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .capsule-name{color:#333a44;}\n/* Origami: folded ribbon ends and a layered crease, with a flat safe text field. */\n.ss-cast-design .atelier-overlap .strip-origami{--fold-face:#111218;--fold-edge:#777f8e;--fold-back:#3e4859;isolation:isolate;background:var(--fold-face);border:0;border-block:1px solid var(--fold-edge);width:calc(100% - 44px);padding:12px 19px 17px;box-shadow:0 8px 15px #0006;}\n.ss-cast-design .atelier-overlap .strip-origami::before,.ss-cast-design .atelier-overlap .strip-origami::after{content:\"\";position:absolute;z-index:-1;top:8px;bottom:-9px;width:22px;background:linear-gradient(140deg,var(--fold-back) 0 48%,var(--fold-edge) 49% 51%,var(--fold-back) 52%,var(--fold-edge) 53% 55%,var(--fold-back) 56%);clip-path:polygon(0 0,100% 10px,100% calc(100% - 10px),0 100%,5px 50%);pointer-events:none;}\n.ss-cast-design .atelier-overlap .strip-origami::before{left:-17px;}\n.ss-cast-design .atelier-overlap .strip-origami::after{right:-17px;transform:scaleX(-1);}\n.ss-cast-design .atelier-overlap .origami-crest{position:relative;left:auto;top:auto;display:table;max-width:100%;margin:-22px 0 8px;padding:5px 15px;background:linear-gradient(120deg,#ded8c8 0 80%,#a69a82 81%);color:#211e1a;clip-path:polygon(0 0,100% 0,calc(100% - 10px) 100%,0 100%);letter-spacing:.08em;box-shadow:none;}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{border-top:1px solid var(--fold-edge);padding-top:8px;font-weight:500;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-origami{--fold-face:#fff;--fold-edge:#9d9587;--fold-back:#c1b4a0;}\n@container(max-width:350px){\n .ss-cast-design .atelier-overlap .strip-capsule{padding:10px 13px;gap:10px;}\n .ss-cast-design .atelier-overlap .capsule-badge{width:40px;height:40px;flex-basis:40px;}\n .ss-cast-design .atelier-overlap .strip-origami{width:calc(100% - 38px);padding-inline:12px;}\n .ss-cast-design .atelier-overlap .strip-cyber{padding-inline:8px;}\n .ss-cast-design[data-cast-preset=\"manga-sfx\"] .manga-floating-card{padding-inline:13px;}\n}\n\n/* Cast atmosphere compositor: background paint only, separate actor light. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated {\n  --world:var(--cast-atmosphere-wash),var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);\n}\n/* The world stage also contains dialogue and actors: grade only its background paint.\n   Other scene presets already have dedicated scenery elements. Preserve their intrinsic filters. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world{background-image:none;isolation:isolate}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world::before{content:\"\";position:absolute;inset:0;z-index:-1;pointer-events:none;background-image:var(--world);background-size:cover;background-position:center;filter:var(--cast-atmosphere-scene,none);border-radius:inherit}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo{filter:var(--cast-atmosphere-scene,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .film-cell{filter:var(--cast-atmosphere-scene,none) contrast(1.1) brightness(.85)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-world{filter:var(--cast-atmosphere-scene,none) grayscale(1) contrast(1.15) brightness(.92)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo-rebellion{filter:var(--cast-atmosphere-scene,none) saturate(.9) contrast(.96)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none) grayscale(1) contrast(1.12)}\n/* No continuous effects, no layout animations, no full-card/dialogue filters. */\n@media (prefers-reduced-motion:no-preference){\n .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{transition:filter 180ms ease-out}\n @starting-style { .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{filter:none} .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .comic-actor img[data-cast-asset]{filter:grayscale(1) contrast(1.12)} }\n .ss-cast-design[data-cast-atmosphere-animation=\"true\"] .atelier-curated .actor img[data-cast-asset]{animation:ss-cast-atmosphere-reveal 220ms ease-out both}\n}\n@keyframes ss-cast-atmosphere-reveal{from{opacity:.82}to{opacity:1}}\n";
+const CAST_PRESENTATION_CSS = "@keyframes vnBlink{\n      from { opacity: 0.2; transform: rotate(45deg) scale(0.8); }\n      to { opacity: 1; transform: rotate(45deg) scale(1.2); }\n    }\n.ss-cast-design .square-editorial-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 96px 1fr;\n      gap: 24px;\n      align-items: center;\n      padding: 10px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);}\n.ss-cast-design .square-editorial-avatar{width: 96px;\n      height: 96px;\n      position: relative;\n      border-radius: 4px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.4);}\n.ss-cast-design .square-editorial-avatar img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-editorial-avatar::after{content: \"\";\n      position: absolute;\n      bottom: 0; left: 0; right: 0;\n      height: 3px;\n      background: var(--cast-color);}\n.ss-cast-design .square-editorial-content{position: relative;}\n.ss-cast-design .square-editorial-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 6px;}\n.ss-cast-design .square-editorial-cite{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .square-manga-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 18px;}\n.ss-cast-design .square-manga-frame{width: 88px;\n      height: 88px;\n      flex-shrink: 0;\n      border: 3px solid #000000;\n      box-shadow: 4px 4px 0px var(--cast-color);\n      background: #000000;\n      overflow: hidden;}\n.ss-cast-design .square-manga-frame img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-manga-balloon{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #111111;\n      border: 3px solid #111111;\n      border-radius: 14px;\n      padding: 16px 20px;\n      box-shadow: 4px 4px 0px #111111;}\n.ss-cast-design .square-manga-balloon::before{content: \"\";\n      position: absolute;\n      left: -14px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 9px 12px 9px 0;\n      border-color: transparent #111111 transparent transparent;}\n.ss-cast-design .square-manga-balloon::after{content: \"\";\n      position: absolute;\n      left: -9px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 7px 10px 7px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .square-manga-header{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 2px;}\n.ss-cast-design .square-manga-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-chamfered-card{margin: 36px 0;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 18px 24px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      display: flex;\n      align-items: center;\n      gap: 20px;\n      position: relative;\n      clip-path: polygon(18px 0%, 100% 0%, 100% 100%, 18px 100%, 0% 50%);}\n.ss-cast-design .tag-chamfered-grommet{width: 14px;\n      height: 14px;\n      border-radius: 50%;\n      border: 3px solid #888888;\n      background: #17151a;\n      flex-shrink: 0;\n      margin-left: -4px;}\n.ss-cast-design .tag-chamfered-photo-4-3{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      border: 1px solid #c2bba8;\n      overflow: hidden;\n      flex-shrink: 0;}\n.ss-cast-design .tag-chamfered-photo-4-3 img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-chamfered-info{flex: 1;}\n.ss-cast-design .tag-chamfered-title{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: #666666;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .tag-chamfered-title span{color: var(--cast-color);}\n.ss-cast-design .tag-chamfered-speech{font-family: \"Newsreader\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-slide-mount-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .tag-slide-mount-frame{background: #f1ede4;\n      padding: 10px 10px 22px 10px;\n      border-radius: 4px;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.5);\n      flex-shrink: 0;\n      width: 130px;\n      transform: rotate(-2deg);}\n.ss-cast-design .tag-slide-mount-img{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      overflow: hidden;\n      background: #000000;}\n.ss-cast-design .tag-slide-mount-img img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-slide-mount-caption{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.68rem;\n      color: #333333;\n      text-align: center;\n      margin-top: 6px;}\n.ss-cast-design .tag-slide-mount-quote-pane{flex: 1;}\n.ss-cast-design .tag-slide-mount-header{font-family: \"Fira Code\", monospace;\n      font-size: 0.72rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .tag-slide-mount-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.4;}\n@media (max-width: 768px){.ss-cast-design .square-editorial-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card{flex-direction: column;\n        grid-template-columns: 1fr;\n        text-align: center;}.ss-cast-design .square-editorial-avatar,.ss-cast-design .square-manga-frame,.ss-cast-design .tag-chamfered-photo-4-3,.ss-cast-design .tag-slide-mount-frame{margin: 0 auto;}.ss-cast-design .square-manga-balloon::before,.ss-cast-design .square-manga-balloon::after{display: none;}}\n.ss-cast-design .persona-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: stretch;\n      filter: drop-shadow(6px 6px 0px rgba(0, 0, 0, 0.7));\npadding: 9px 12px;\nmax-width: min(100%,520px);}\n.ss-cast-design .persona-avatar-wrap{flex: 0 0 105px;\n      position: relative;\n      background: #000000;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      overflow: hidden;\n      z-index: 2;}\n.ss-cast-design .persona-avatar-wrap img{width: 130%;\n      height: 130%;\n      margin-left: -15%;\n      margin-top: -10%;\n      object-fit: cover;\n      object-position: 30% 15%;\n      transform: skew(8deg);\n      filter: contrast(115%) saturate(110%);}\n.ss-cast-design .persona-emotion-stamp{position: absolute;\n      bottom: 2px;\n      right: 0px;\n      background: #ffffff;\n      color: #000;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 0.65rem;\n      padding: 1px 5px;\n      text-transform: uppercase;\n      letter-spacing: 0.5px;}\n.ss-cast-design .persona-bubble{flex: 1;\n      margin-left: -12px;\n      background: #111;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      padding: 13px 18px 13px 24px;\n      display: flex;\n      flex-direction: column;\n      justify-content: center;\n      position: relative;\n      box-shadow: inset 4px 0 0 var(--cast-color);}\n.ss-cast-design .persona-speaker-ribbon{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 4px;\n      display: flex;\n      align-items: center;\n      gap: 8px;}\n.ss-cast-design .persona-speaker-ribbon::after{content: \"\";\n      flex: 1;\n      height: 2px;\n      background: linear-gradient(90deg, var(--cast-color), transparent);}\n.ss-cast-design .persona-dialogue{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 1.1rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;}\n.ss-cast-design .manga-panel-card{margin: 28px 0;\n      display: flex;\n      align-items: flex-end;\n      gap: 18px;}\n.ss-cast-design .manga-avatar-circ{width: 80px;\n      height: 80px;\n      border-radius: 50%;\n      border: 3px solid #1a1a1a;\n      box-shadow: 3px 3px 0 var(--cast-color);\n      overflow: hidden;\n      flex-shrink: 0;\n      background: #000;}\n.ss-cast-design .manga-avatar-circ img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 12%;}\n.ss-cast-design .manga-bubble-wrap{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #121212;\n      border: 3px solid #121212;\n      border-radius: 20px;\n      padding: 16px 22px;\n      box-shadow: 4px 4px 0px var(--cast-color);}\n.ss-cast-design .manga-bubble-wrap::before{content: \"\";\n      position: absolute;\n      bottom: 16px;\n      left: -14px;\n      border-style: solid;\n      border-width: 10px 14px 10px 0;\n      border-color: transparent #121212 transparent transparent;}\n.ss-cast-design .manga-bubble-wrap::after{content: \"\";\n      position: absolute;\n      bottom: 18px;\n      left: -9px;\n      border-style: solid;\n      border-width: 8px 11px 8px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .manga-name-tag{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.75rem;\n      background: var(--cast-color);\n      color: #29232d;\n      padding: 2px 8px;\n      border-radius: 4px;\n      margin-bottom: 6px;\n      text-transform: uppercase;}\n.ss-cast-design .manga-state-badge{font-size: 0.7rem;\n      font-weight: 700;\n      color: #555;\n      margin-left: 6px;}\n.ss-cast-design .manga-text{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .cinematic-cutscene{margin: 32px 0;\n      position: relative;\n      background: #000000;\n      border-radius: 8px;\n      overflow: hidden;\n      border-top: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      border-bottom: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      height: 140px;\n      display: flex;\n      align-items: center;}\n.ss-cast-design .cinematic-bg-art{position: absolute;\n      left: 0;\n      top: 0;\n      width: 45%;\n      height: 100%;\n      mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);\n      -webkit-mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);}\n.ss-cast-design .cinematic-bg-art img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 15%;\n      filter: brightness(0.85) contrast(1.1);}\n.ss-cast-design .cinematic-content{position: relative;\n      z-index: 2;\n      margin-left: auto;\n      width: 75%;\n      padding: 0 32px 0 0;\n      text-align: right;}\n.ss-cast-design .cinematic-speaker{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      margin-bottom: 6px;\n      text-transform: uppercase;\n      font-weight: 700;}\n.ss-cast-design .cinematic-subtext{font-family: \"Outfit\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 400;\n      color: #ffffff;\n      text-shadow: 0 2px 8px rgba(0,0,0,0.8);\n      font-style: italic;}\n@keyframes bounceArrow{\n      from { transform: translateY(0); }\n      to { transform: translateY(5px); }\n    }\n.ss-cast-design .editorial-quote-card{margin: 34px 0;\n      display: grid;\n      grid-template-columns: 100px 1fr;\n      gap: 24px;\n      padding: 16px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);\n      align-items: center;}\n.ss-cast-design .editorial-portrait{position: relative;\n      height: 120px;\n      border-radius: 6px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.3);}\n.ss-cast-design .editorial-portrait img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 20% 12%;}\n.ss-cast-design .editorial-portrait-badge{position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      background: rgba(0,0,0,0.7);\n      backdrop-filter: blur(4px);\n      text-align: center;\n      font-size: 0.65rem;\n      font-family: \"Inter\", sans-serif;\n      font-weight: 700;\n      color: var(--cast-color);\n      padding: 2px 0;\n      text-transform: uppercase;}\n.ss-cast-design .editorial-main{position: relative;}\n.ss-cast-design .editorial-marks{font-family: \"Playfair Display\", serif;\n      font-size: 3.5rem;\n      color: var(--cast-color);\n      opacity: 0.35;\n      line-height: 0;\n      position: absolute;\n      top: 10px;\n      left: -14px;\n      pointer-events: none;}\n.ss-cast-design .editorial-quote-text{font-family: \"Playfair Display\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 8px;}\n.ss-cast-design .editorial-cite{font-size: 0.82rem;\n      color: var(--text-muted);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      font-weight: 600;}\n.ss-cast-design .editorial-cite span{color: var(--cast-color);}\n.ss-cast-design .manga-sfx-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 5px 9px 17px;\n      min-height: 0;\n      background: none;\nflex-direction: column;}\n.ss-cast-design .manga-kanji-sfx{position: absolute;\n      left: 60px;\n      top: 30px;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 5rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      opacity: 0.15;\n      line-height: 1;\n      pointer-events: none;\n      letter-spacing: -2px;\n      text-shadow: 0 0 20px var(--cast-color);}\n.ss-cast-design .manga-figure-center{position: relative;\n      height: 245px;\n      z-index: 2;\nwidth: min(100%,240px);\ndisplay: flex;\njustify-content: center;\nalign-items: flex-end;}\n.ss-cast-design .manga-figure-center img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 12px 24px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .manga-floating-card{position: relative;\n      right: auto;\n      bottom: auto;\n      max-width: 100%;\n      background: #ffffff;\n      color: #19171d;\n      border: 3px solid #19171d;\n      border-radius: 14px;\n      padding: 15px 20px 17px;\n      box-shadow: 5px 6px 0 var(--cast-color);\n      z-index: 3;\nmargin: -27px auto 0;\nwidth: calc(100% - 8px);\ntext-align: left;}\n.ss-cast-design .manga-floating-card::before{content: \"?!\";\n      position: absolute;\n      top: -16px;\n      right: 18px;\n      background: var(--cast-color);\n      color: #ffffff;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 1rem;\n      padding: 2px 10px;\n      border-radius: 4px;\n      border: 2px solid #19171d;\n      transform: rotate(6deg);}\n.ss-cast-design .manga-speaker-name{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 800;\n      color: #555;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .manga-dialogue-bold{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 700;\n      color: #19171d;\n      line-height: 1.4;}\n.ss-cast-design .versus-select-card{margin: 8px auto;\n      max-width: min(100%,550px);\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .versus-figure-stage{position: relative;\n      height: 300px;\n      width: 100%;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      overflow: visible;\nisolation: isolate;}\n.ss-cast-design .versus-figure-stage::before{content: \"\";\n      position: absolute;\n      top: 0;\n      width: 150px;\n      height: 100%;\n      background: linear-gradient(135deg, var(--cast-color) 0%, rgba(255, 255, 255, 0.1) 100%);\n      transform: rotate(20deg);\n      opacity: .23;\n      z-index: 0;}\n.ss-cast-design .versus-full-img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      position: relative;\n      z-index: 3;\n      filter: drop-shadow(0 10px 20px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .versus-banner-dock{width: 97%;\n      position: relative;\n      z-index: 2;\n      margin-top: -18px;\n      background: #1b1920;\n      border-top: 3px solid var(--cast-color);\n      border-bottom: 2px solid #fff;\n      padding: 9px 15px;\n      clip-path: polygon(0 0, 100% 0, 97% 100%, 3% 100%);\n      box-shadow: 0 10px 25px rgba(0,0,0,0.6);}\n.ss-cast-design .versus-name-row{display: flex;\n      justify-content: space-between;\n      align-items: center;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.8rem;\n      font-weight: 900;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .versus-voice-quote{font-family: \"Outfit\", sans-serif;\n      font-size: 0.96rem;\n      font-weight: 700;\n      color: #ffffff;\n      text-transform: uppercase;\n      letter-spacing: .015em;\n      text-align: center;\nline-height: 1.45;}\n.ss-cast-design .vhs-sub-card{margin: 8px auto;\n      max-width: 100%;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .vhs-figure-pane{position: relative;\n      height: 265px;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\nwidth: 100%;}\n.ss-cast-design .vhs-figure-pane img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 20px rgba(0,0,0,0.7));}\n.ss-cast-design .vhs-tracking-header{position: absolute;\n      top: 10px;\n      left: 10px;\n      font-family: \"VT323\", monospace;\n      font-size: 1.1rem;\n      color: var(--cast-color);\n      letter-spacing: 1px;\n      text-shadow: 0 0 8px var(--cast-color);}\n.ss-cast-design .vhs-sub-floating{margin-top: -24px;\n      position: relative;\n      z-index: 3;\n      text-align: center;\n      padding: 10px 14px 12px;\nmax-width: 100%;\nwidth: calc(100% - 24px);\nbackground: transparent;\nborder-block: 0;}\n.ss-cast-design .vhs-speaker-tag{font-family: \"Outfit\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 2px;\n      margin-bottom: 2px;}\n.ss-cast-design .vhs-yellow-sub{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 800;\n      color: #ffe600;\n      text-shadow: 2px 2px 0px #000000, -2px -2px 0px #000000, 2px -2px 0px #000000, -2px 2px 0px #000000, 0 4px 10px rgba(0,0,0,0.8);\n      line-height: 1.4;}\n.ss-cast-design .synth-stage{position: relative;\n      height: 260px;\n      width: min(100%,460px);\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      line-height: 0;\nbackground: linear-gradient(180deg,transparent 40%,color-mix(in srgb,var(--cast-color) 13%,transparent) 100%);\nborder-bottom: 1px solid color-mix(in srgb,var(--cast-color) 65%,transparent);\noverflow: hidden;}\n.ss-cast-design .synth-stage::after{content: \"\";\n      position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      height: 36px;\n      background: repeating-linear-gradient(100deg,transparent 0 27px,color-mix(in srgb,var(--cast-color) 28%,transparent) 28px 29px),repeating-linear-gradient(0deg,transparent 0 10px,color-mix(in srgb,var(--cast-color) 20%,transparent) 11px 12px);\n      box-shadow: 0 -6px 22px color-mix(in srgb,var(--cast-color) 15%,transparent);}\n.ss-cast-design .synth-stage img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      position: relative;\n      z-index: 2;\n      filter: drop-shadow(0 6px 14px rgba(0,0,0,0.8));}\n.ss-cast-design .synth-dialogue-under{margin-top: 2px;\n      text-align: center;\n      width: 100%;\n      padding: 9px 12px;}\n.ss-cast-design .synth-speaker-chip{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 4px;}\n.ss-cast-design .synth-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.7);}\n.ss-cast-design .editorial-dissolve-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 22px;\n      align-items: center;\n      padding: 10px 0;}\n.ss-cast-design .editorial-dissolve-figure{height: 220px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 65%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 65%, transparent 100%);}\n.ss-cast-design .editorial-dissolve-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .editorial-dissolve-content{padding-left: 10px;\n      border-left: 3px solid var(--cast-color);}\n.ss-cast-design .editorial-dissolve-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .editorial-dissolve-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-box{margin: 36px 0;\n      background: #ffffff;\n      border: 3px solid #111111;\n      border-radius: 6px;\n      padding: 18px 24px;\n      display: grid;\n      grid-template-columns: 1fr 130px;\n      gap: 20px;\n      align-items: center;\n      box-shadow: 5px 5px 0px #111111;}\n.ss-cast-design .manga-panel-dialogue-col{display: flex;\n      flex-direction: column;\n      justify-content: center;}\n.ss-cast-design .manga-panel-name-chip{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: #111111;\n      border-bottom: 2px solid var(--cast-color);\n      padding-bottom: 2px;\n      margin-bottom: 8px;\n      text-transform: uppercase;\n      letter-spacing: 1px;}\n.ss-cast-design .manga-panel-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-figure-col{height: 190px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .manga-panel-figure-col img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-card{margin: 40px 0;\n      position: relative;\n      background: var(--bg-card);\n      border: 1px solid var(--border-subtle);\n      border-radius: 12px;\n      padding: 26px 30px;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 24px;\n      align-items: center;\n      box-shadow: 0 14px 32px rgba(0,0,0,0.25);}\n.ss-cast-design .lookbook-figure-wrap{height: 210px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .lookbook-figure-wrap img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-quote-wrap{position: relative;}\n.ss-cast-design .lookbook-quote-wrap::before{content: \"“\";\n      position: absolute;\n      top: -30px;\n      left: -12px;\n      font-family: \"Newsreader\", serif;\n      font-size: 4.5rem;\n      color: var(--cast-color);\n      opacity: 0.25;\n      line-height: 1;\n      pointer-events: none;}\n.ss-cast-design .lookbook-quote-text{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      font-weight: 500;\n      color: var(--text-main);\n      line-height: 1.45;\n      margin-bottom: 8px;}\n.ss-cast-design .lookbook-caption{font-family: \"Outfit\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .open-horizon-card{margin: 8px auto;\n      max-width: 480px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .open-horizon-figure{height: 234px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      position: relative;\n      line-height: 0;}\n.ss-cast-design .open-horizon-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      filter: drop-shadow(0 10px 18px rgba(0,0,0,0.6));}\n.ss-cast-design .open-horizon-rule{width: 65%;\n      height: 1px;\n      background: linear-gradient(90deg,transparent,color-mix(in srgb,var(--cast-color) 26%,transparent),transparent);\n      box-shadow: none;}\n.ss-cast-design .open-horizon-quote-pane{margin-top: 5px;\n      text-align: center;\n      width: 100%;\n      padding: 3px 12px;}\n.ss-cast-design .open-horizon-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .open-horizon-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.8);}\n.ss-cast-design .shonen-burst-card{margin: 8px auto;\n      display: flex;\n      align-items: flex-end;\n      gap: 0;\n      position: relative;\nmax-width: 100%;\npadding: 10px 12px 16px;}\n.ss-cast-design .shonen-burst-figure{height: 260px;\n      width: auto;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: none;\n      -webkit-mask-image: none;\noverflow: visible;\nflex: 0 0 clamp(105px,28%,188px);\nmin-width: 0;\nposition: relative;\nz-index: 1;\njustify-content: center;}\n.ss-cast-design .shonen-burst-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\nmax-width: 100%;}\n.ss-cast-design .shonen-burst-balloon{flex: 1 1 0;\n      position: relative;\n      background: none;\n      color: #ffffff;\n      padding: 21px 23px 23px;\n      border: 0;\n      box-shadow: none;\n      clip-path: none;\nmargin-bottom: 22px;\nmin-width: 0;\nisolation: isolate;\nmargin: 0 0 14px -24px;\nz-index: 2;}\n.ss-cast-design .shonen-burst-tag{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.9rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;\n      transform: rotate(-2deg);\n      display: inline-block;}\n.ss-cast-design .shonen-burst-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.35rem;\n      font-weight: 800;\n      color: #ffffff;\n      line-height: 1.3;\n      text-transform: uppercase;}\n.ss-cast-design .tarot-arch-card{margin: 8px auto;\n      max-width: 430px;\n      position: relative;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--cast-color) 15.0%, transparent) 0%, transparent 70%);\n      padding: 12px 0 14px;}\n.ss-cast-design .tarot-arch-frame{position: relative;\n      width: min(240px,75%);\n      height: 270px;\n      border-radius: 120px 120px 0 0;\n      border: 2px solid var(--cast-color);\n      border-bottom: none;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      box-shadow: 0 0 25px var(--cast-subtle);\noverflow: hidden;\nisolation: isolate;}\n.ss-cast-design .tarot-arch-frame::before{content: \"\";\n      position: absolute;\n      top: 18px;\n      font-family: \"Cinzel\", serif;\n      font-size: 0.65rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      font-weight: 700;\ntext-shadow: none;}\n.ss-cast-design .tarot-arch-frame img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 18px rgba(0,0,0,0.8));\nmax-width: 100%;\nobject-position: center bottom;}\n.ss-cast-design .tarot-quote-dock{margin-top: 10px;\n      text-align: center;\n      width: 100%;\n      padding: 0 10px;\nposition: relative;\nz-index: 2;}\n.ss-cast-design .tarot-name-ribbon{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 3px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .tarot-speech{font-family: \"Cinzel\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;}\n.ss-cast-design .washi-scrap-card{margin: 40px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .washi-scrap-figure{height: 200px;\n      width: 130px;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .washi-scrap-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .washi-scrap-note{flex: 1;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 24px 28px;\n      border-radius: 2px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      position: relative;\n      transform: rotate(1deg);}\n.ss-cast-design .washi-scrap-note::before{content: \"\";\n      position: absolute;\n      top: -12px;\n      left: 30px;\n      width: 70px;\n      height: 22px;\n      background: var(--cast-color);\n      opacity: 0.75;\n      transform: rotate(-3deg);\n      box-shadow: 0 2px 5px rgba(0,0,0,0.2);}\n.ss-cast-design .washi-scrap-speaker{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.85rem;\n      color: #333333;\n      margin-bottom: 4px;}\n.ss-cast-design .washi-scrap-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .manga{width:min(100%,458px);background:#f5f1eb;color:#28252a;border:1.5px solid #2d2b31;box-shadow:4px 4px 0 #0002;overflow:hidden;border-radius:3px}\n.ss-cast-design .manga .head{border-bottom:2px solid #2b292b;display:flex;gap:12px;align-items:center;justify-content:space-between;min-height:29px;padding:5px 11px 4px;font:700 10px/1.2 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.08em}\n.ss-cast-design .manga .head .panel-lines{display:flex;align-items:center;gap:3px}\n.ss-cast-design .manga .head .panel-lines span{height:8px;background:#363039;width:2px;transform:skew(-17deg)}\n.ss-cast-design .manga .manga-core{display:grid;grid-template-columns:125px minmax(0,1fr);align-items:stretch;min-height:146px}\n.ss-cast-design .manga .manga-photo{min-height:145px;overflow:hidden;position:relative;border-right:2px solid #312c32;background:repeating-radial-gradient(circle at 80% 27%,#25232a25 0 1px,transparent 1px 7px),#e5e1db}\n.ss-cast-design .manga .manga-photo .crop-frame{position:absolute;inset:0}\n.ss-cast-design .manga .manga-photo img{width:100%;height:100%;object-fit:cover;object-position:50% 50%}\n.ss-cast-design .manga .manga-copy{display:flex;align-items:center;padding:11px 14px;min-width:0;background:#28252e}\n.ss-cast-design .manga .quoted{font:italic 600 var(--quote-size)/1.42 Georgia,serif;color:var(--speaker);display:block;margin:0;text-wrap:pretty}\n.ss-cast-design .manga .foot{border-top:1.5px solid #312c32;display:flex;min-height:23px;align-items:center;justify-content:space-between;padding:3px 8px 3px 11px;font:9px system-ui,sans-serif;letter-spacing:.09em;color:#777078}\n.ss-cast-design .manga .foot .expression{color:#fff;background:#332f35;border-radius:2px;padding:3px 8px;font:700 9px/1.1 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.06em}\n.ss-cast-design .manga .foot .mark{font:12px Georgia,serif;letter-spacing:.05em}\n.ss-cast-design .manga.variant-chapter .head{background:#e8e1e5;border-bottom-color:#383038}\n.ss-cast-design .manga.variant-chapter .head:before{content:\"CH.\";font:700 8px/1 system-ui,sans-serif;letter-spacing:.05em;color:#524953;margin-right:-5px}\n.ss-cast-design .manga.variant-chapter .foot{background:#ede7e9}\n.ss-cast-design .polaroid{width:min(100%,442px);display:grid;grid-template-columns:142px minmax(0,1fr);gap:18px;padding:8px 2px;background:transparent;border:0;border-radius:0;align-items:center;box-shadow:none}\n.ss-cast-design .polaroid .instant{position:relative;padding:8px 8px 5px;background:#faf5ef;color:#53414f;box-shadow:0 5px 16px #0005;transform:rotate(-3deg);border-radius:2px;min-width:0}\n.ss-cast-design .polaroid .instant:after{content:\"\";position:absolute;width:28px;height:11px;top:-8px;left:calc(50% - 14px);background:#e2c7b597;transform:rotate(6deg);box-shadow:0 0 0 1px #fff2}\n.ss-cast-design .polaroid .photo{height:119px;overflow:hidden;position:relative;background:linear-gradient(140deg,#a9a3ae,#c3bbbf 55%,#a6b0bd)}\n.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover}\n.ss-cast-design .polaroid .photo-name{font:italic 13px/1.1 \"Segoe Print\",\"Bradley Hand\",Georgia,serif;text-align:center;min-height:19px;padding-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.025em}\n.ss-cast-design .polaroid .polaroid-quote{min-width:0;padding:0 5px 0 0;position:relative}\n.ss-cast-design .polaroid .polaroid-quote:before{content:\"\";display:block;width:29px;height:1px;background:var(--look-accent);opacity:.7;margin:0 0 10px}\n.ss-cast-design .polaroid .quoted{color:var(--speaker);font:italic var(--quote-size)/1.48 Georgia,serif;margin:0;text-wrap:pretty}\n.ss-cast-design .polaroid.variant-below{width:min(100%,355px);display:flex;flex-direction:column;gap:9px;padding:9px 2px 3px}\n.ss-cast-design .polaroid.variant-below .instant{width:151px;margin:0 auto}\n.ss-cast-design .polaroid.variant-below .polaroid-quote{width:100%;padding:5px 7px;text-align:center}\n.ss-cast-design .polaroid.variant-below .polaroid-quote:before{margin:0 auto 9px}\n.ss-cast-design .lineup-entry .compare-art .polaroid{max-width:380px}\n.ss-cast-design .lineup-entry .compare-art .manga{max-width:400px}\n.ss-cast-design .moonlit{width:min(100%,455px);text-align:center;padding:4px 0 8px;background:none;border:0;box-shadow:none}\n.ss-cast-design .moonlit-portrait{position:relative;display:flex;justify-content:center;align-items:flex-end;isolation:isolate;margin:0 auto;width:max-content;max-width:100%;min-height:0}\n.ss-cast-design .moonlit-portrait:before{content:\"\";position:absolute;inset:3% -21% 3%;z-index:-2;pointer-events:none;background:radial-gradient(ellipse 45% 42% at 52% 38%,color-mix(in srgb,var(--look-accent),transparent 77%),transparent 95%),radial-gradient(ellipse 50% 45% at 50% 58%,#b9c6ed13,transparent);filter:blur(13px)}\n.ss-cast-design .moonlit-portrait .moonlight{position:absolute;z-index:-1;top:6%;left:50%;transform:translateX(-50%);width:calc(var(--image-size) * .95);height:calc(var(--image-size) * .95);border:1px solid color-mix(in srgb,var(--look-accent),transparent 42%);border-radius:50%;background:radial-gradient(circle at 45% 45%,color-mix(in srgb,var(--look-accent),transparent 91%),transparent 71%);box-shadow:0 0 0 13px color-mix(in srgb,var(--look-accent),transparent 95%),0 0 37px color-mix(in srgb,var(--look-accent),transparent 80%);pointer-events:none}\n.ss-cast-design .moonlit-portrait .moonlight:before{content:\"\";position:absolute;inset:-16px;border-radius:50%;border:1px solid color-mix(in srgb,var(--look-accent),transparent 89%)}\n.ss-cast-design .moonlit-portrait .mooncut{position:relative;width:var(--image-size);overflow:hidden}\n.ss-cast-design .moonlit .moon-caption{width:min(100%,430px);margin:5px auto 0;padding:0 12px}\n.ss-cast-design .moonlit .moon-name{font:10px system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;color:var(--look-accent);margin:0 0 4px}\n.ss-cast-design .moonlit .quoted{font:italic 500 var(--quote-size)/1.56 Georgia,serif;margin:0 auto;max-width:390px;text-wrap:pretty;text-shadow:0 0 18px color-mix(in srgb,var(--look-accent),transparent 90%)}\n.ss-cast-design .moonlit.variant-glow .moonlight{border-color:color-mix(in srgb,var(--look-accent),transparent 63%);background:radial-gradient(circle at 50% 43%,color-mix(in srgb,var(--look-accent),transparent 79%) 0%,transparent 76%);box-shadow:0 0 0 15px color-mix(in srgb,var(--look-accent),transparent 97%),0 0 57px color-mix(in srgb,var(--look-accent),transparent 75%)}\n.ss-cast-design .moonlit.variant-glow .moonlight:before{inset:-24px;border-top-color:color-mix(in srgb,var(--look-accent),transparent 64%);border-bottom-color:transparent;transform:rotate(-19deg)}\n.ss-cast-design .lineup-entry .compare-art .moonlit{max-width:340px}\n/* Canonical Cast Material Edition components. One image and one native dialogue\n   slot per composition. No generic left-edge accent rails. Speaker color affects\n   MATERIAL, not the authored dialogue (which the host paints independently). */\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema){\n --m-ink:#17121b;--m-blend:color-mix(in srgb,var(--cast-voice) 18%,#1d1720);--m-edge:color-mix(in srgb,var(--cast-voice) 54%,#b4abb9);--m-soft:color-mix(in srgb,var(--cast-voice) 10%,#201b24);--m-panel-strong:color-mix(in srgb,var(--cast-voice) 18%,#1a151d);--m-panel-mid:color-mix(in srgb,var(--cast-voice) 12%,#14111a);--m-panel-soft:color-mix(in srgb,var(--cast-voice) 7%,#0d0b10);--m-copy:#f1eaf3;--m-ui:#d8cfde;\n width:100%;max-width:100%;position:relative;isolation:isolate;color:var(--m-copy);overflow-wrap:anywhere;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) img{display:block;width:100%;height:100%;object-fit:contain;object-position:center bottom;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) [data-swarm-cast-dialogue]{line-height:1.48;font-size:13px;font-weight:500;}\n/* VN HERO · proscenium scene with a wide lacquer script strip. */\n.ss-cast-design .r-vn-hero{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#171019);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#120e16);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 3%,#09070d);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c3b5c4);min-height:306px;display:flex;align-items:flex-end;padding:0 14px 16px;background:radial-gradient(ellipse at 34% 34%,color-mix(in srgb,var(--cast-voice) 9%,transparent),transparent 54%);}\n.ss-cast-design .r-vn-stage{position:absolute;inset:16px 24px 54px;border-top:1px solid color-mix(in srgb,var(--m-edge) 42%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--cast-voice) 8%,transparent),transparent 40%),radial-gradient(circle at 32% 54%,color-mix(in srgb,var(--cast-voice) 12%,transparent),transparent 52%);}\n.ss-cast-design .r-vn-light{position:absolute;inset:18px 52px 70px 118px;clip-path:polygon(10% 0,100% 0,86% 100%,0 100%);background:linear-gradient(102deg,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 72%);opacity:.55;}\n.ss-cast-design .r-vn-figure{position:absolute;z-index:2;left:24px;bottom:58px;width:208px;height:248px;pointer-events:none;filter:drop-shadow(0 10px 18px #000a);}\n.ss-cast-design .r-vn-script{position:relative;z-index:3;width:100%;margin-top:204px;min-height:84px;padding:21px 22px 16px 180px;background:transparent;box-shadow:0 12px 26px #0007;}\n.ss-cast-design .r-vn-script::before{content:\"\";position:absolute;inset:0;background:linear-gradient(108deg,var(--m-surface-top),var(--m-surface-mid) 45%,var(--m-surface-bottom));clip-path:polygon(0 14px,18px 0,100% 0,calc(100% - 18px) 100%,0 100%);}\n.ss-cast-design .r-vn-script::after{content:\"\";position:absolute;inset:4px 7px;border-top:1px solid color-mix(in srgb,var(--m-edge) 78%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);pointer-events:none;}\n.ss-cast-design .r-vn-speaker{position:absolute;z-index:4;top:-14px;left:170px;max-width:calc(100% - 186px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:900 10px/1.25 system-ui,sans-serif;letter-spacing:.14em;padding:6px 14px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 82%,white),var(--m-edge));color:#18131a;clip-path:polygon(0 0,100% 0,94% 100%,0 100%);box-shadow:4px 4px 0 #0006;}\n.ss-cast-design .r-vn-speaker small{font-size:9px;opacity:.78;letter-spacing:.08em;}\n.ss-cast-design .r-vn-speech{position:relative;z-index:1;}\n/* CORNER POP-OUT · pinned memo with a folded dog-ear and pasted-note energy. */\n.ss-cast-design .r-popout{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#19151b);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#120f15);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 4%,#0a0910);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#cdc0c8);display:grid;grid-template-columns:34% minmax(0,1fr);align-items:end;min-height:260px;padding:20px 4px 12px;}\n.ss-cast-design .r-popout-figure{position:relative;z-index:3;height:232px;margin-right:-34px;filter:drop-shadow(6px 10px 14px #0009);}\n.ss-cast-design .r-popout-note{position:relative;z-index:2;min-height:142px;margin:0 2px 16px 0;padding:24px 20px 18px 34px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));clip-path:polygon(0 18px,18px 0,calc(100% - 42px) 0,100% 26px,100% calc(100% - 14px),calc(100% - 18px) 100%,0 100%);box-shadow:0 14px 24px #0009;transform:rotate(-1.25deg);}\n.ss-cast-design .r-popout-note::before{content:\"\";position:absolute;inset:0;border:1px solid color-mix(in srgb,var(--m-edge) 38%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-popout-note::after{content:\"\";position:absolute;top:0;right:0;width:40px;height:26px;background:linear-gradient(135deg,color-mix(in srgb,var(--m-edge) 78%,white),color-mix(in srgb,var(--m-edge) 36%,#6b5b69));clip-path:polygon(0 0,100% 100%,100% 0);box-shadow:-3px 3px 0 #0004;}\n.ss-cast-design .r-popout-pin{position:absolute;top:12px;left:14px;width:13px;height:13px;border-radius:50%;background:radial-gradient(circle at 34% 34%,#fff,color-mix(in srgb,var(--m-edge) 84%,#e3d9e4) 36%,color-mix(in srgb,var(--m-edge) 48%,#66596b) 72%);box-shadow:0 1px 0 #0006;}\n.ss-cast-design .r-popout-label{font:900 10px system-ui,sans-serif;letter-spacing:.12em;color:#f7eef8;text-transform:uppercase;margin:0 0 10px 10px;}\n.ss-cast-design .r-popout-label small{color:color-mix(in srgb,var(--m-edge) 30%,#f4eef8);font-size:9px;}\n/* ANGLED CUTOUT · graphic slanted banner, more poster sash than dialogue card. */\n.ss-cast-design .r-angle{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#201822);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#141018);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 36%,#c9bfcd);display:grid;grid-template-columns:35% minmax(0,1fr);align-items:center;gap:0;min-height:254px;padding:0 6px;background:linear-gradient(110deg,transparent 0 26%,color-mix(in srgb,var(--cast-voice) 11%,transparent) 44%,transparent 85%);}\n.ss-cast-design .r-angle-swash{position:absolute;left:132px;right:34px;top:26px;bottom:24px;background:linear-gradient(96deg,color-mix(in srgb,var(--cast-voice) 11%,transparent),transparent 74%);clip-path:polygon(10% 0,100% 0,88% 100%,0 100%);pointer-events:none;}\n.ss-cast-design .r-angle-art{height:244px;position:relative;z-index:2;filter:drop-shadow(5px 7px 10px #0008);}\n.ss-cast-design .r-angle-panel{position:relative;z-index:3;margin-left:-22px;min-height:146px;display:flex;flex-direction:column;justify-content:center;padding:26px 30px 22px 40px;background:linear-gradient(144deg,var(--m-surface-top),var(--m-surface-mid) 52%,var(--m-surface-bottom));clip-path:polygon(0 16px,85% 0,100% 0,92% 100%,12px 100%);box-shadow:0 12px 28px #0007;}\n.ss-cast-design .r-angle-panel::before{content:\"\";position:absolute;left:-18px;top:18px;bottom:18px;width:24px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 20%,transparent),transparent 74%);clip-path:polygon(100% 0,0 50%,100% 100%);}\n.ss-cast-design .r-angle-label{font:900 10px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.16em;margin-bottom:10px;color:color-mix(in srgb,var(--m-edge) 32%,#f4eef8);}\n/* TECH MESSENGER · tiny portrait, asymmetric chat tail and message chrome. */\n.ss-cast-design .r-messenger{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#1c161e);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 11%,#18121c);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 5%,#0f0d14);--m-edge:color-mix(in srgb,var(--cast-voice) 56%,#c9b6c8);display:grid;grid-template-columns:64px minmax(0,1fr);gap:13px;align-items:end;padding:12px 4px 15px;}\n.ss-cast-design .r-messenger-avatar{height:64px;width:64px;border-radius:50%;padding:4px;background:radial-gradient(circle at 50% 20%,var(--m-soft),#100e14);border:2px solid var(--m-edge);overflow:hidden;box-shadow:0 4px 15px #0007;}\n.ss-cast-design .r-messenger-thread{position:relative;padding:12px 15px 9px;border-radius:17px 17px 17px 5px;background:linear-gradient(155deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 47%,transparent);box-shadow:0 8px 18px #0006;}\n.ss-cast-design .r-messenger-thread::before{content:\"\";position:absolute;bottom:0;left:-10px;width:14px;height:16px;clip-path:polygon(100% 0,100% 100%,0 100%);background:var(--m-surface-mid);}\n.ss-cast-design .r-messenger-top{display:flex;gap:6px;justify-content:space-between;align-items:baseline;margin-bottom:6px;font:700 11px system-ui,sans-serif;color:var(--m-copy);}\n.ss-cast-design .r-messenger-top small{color:color-mix(in srgb,var(--m-edge) 65%,#aaa);font:600 8px system-ui,sans-serif;text-transform:uppercase;}\n.ss-cast-design .r-messenger-footer{font:600 8px system-ui,sans-serif;letter-spacing:.12em;text-align:right;margin-top:7px;color:var(--m-ui);}\n.ss-cast-design .r-messenger-footer span{color:var(--m-edge);}\n/* AGENCY LANYARD · cream laminated pass, metal clip, photo and dark inset quote. */\n.ss-cast-design .r-badge{--m-surface-top:color-mix(in srgb,var(--cast-voice) 5%,#f0e9df);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 8%,#ded4c9);--m-quote-top:color-mix(in srgb,var(--cast-voice) 12%,#211920);--m-quote-bottom:#100d12;--m-edge:color-mix(in srgb,var(--cast-voice) 24%,#d0c5b8);width:min(100%,425px);padding:8px 0 12px;margin:auto;color:#30252b;}\n.ss-cast-design .r-badge-tether{height:24px;position:relative;z-index:2;display:flex;justify-content:center;}\n.ss-cast-design .r-badge-tether::before{content:\"\";width:26px;height:22px;border:5px solid #a5a2ab;border-radius:9px 9px 3px 3px;background:linear-gradient(#c8c4cc,#7e7b82);box-shadow:0 2px 0 #0005;}\n.ss-cast-design .r-badge-tether span{position:absolute;bottom:-6px;width:35px;height:10px;background:#66636b;border:2px solid #c1bac6;border-radius:3px;}\n.ss-cast-design .r-badge-plastic{position:relative;z-index:1;padding:15px 16px 9px;background:linear-gradient(125deg,var(--m-surface-top),var(--m-surface-bottom) 90%);border-radius:8px;border:1px solid #f9f4ed;box-shadow:0 12px 20px #0007,inset 0 1px #fff;}\n.ss-cast-design .r-badge-head{display:flex;justify-content:space-between;align-items:center;font:900 10px system-ui,sans-serif;letter-spacing:.17em;color:#4b3843;padding-bottom:8px;border-bottom:2px solid #84707a;}\n.ss-cast-design .r-badge-head b{color:var(--m-edge);font-size:16px;}\n.ss-cast-design .r-badge-main{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:10px 0;}\n.ss-cast-design .r-badge-photo{height:92px;background:#292129;border:3px solid white;box-shadow:0 1px 3px #0004;overflow:hidden;}\n.ss-cast-design .r-badge-photo img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-badge-info{display:grid;align-content:center;gap:4px;text-transform:uppercase;}\n.ss-cast-design .r-badge-info small{font:700 9px system-ui,sans-serif;color:#745e6b;letter-spacing:.1em;}\n.ss-cast-design .r-badge-info strong{font:900 18px system-ui,sans-serif;color:#2b212a;}\n.ss-cast-design .r-badge-info span{font:700 10px system-ui,sans-serif;color:#6d4e62;}\n.ss-cast-design .r-badge-caption{padding:10px 12px;background:linear-gradient(160deg,var(--m-quote-top),var(--m-quote-bottom) 78%);color:#fff;border:1px solid color-mix(in srgb,var(--m-edge) 34%,transparent);border-radius:2px;box-shadow:inset 0 0 0 1px #ffffff08;}\n.ss-cast-design .r-badge-serial{display:flex;justify-content:space-between;gap:8px;padding-top:7px;font:600 8px ui-monospace,monospace;letter-spacing:.08em;color:#63515d;}\n.ss-cast-design .r-badge-serial span{font-weight:900;letter-spacing:0;}\n/* CYBER COMMS · die-cut monitor frame and luminous voice screen. */\n.ss-cast-design .r-comms{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#152021);--m-surface-bottom:#070d0e;--m-edge:color-mix(in srgb,var(--cast-voice) 47%,#a6c4c1);padding:10px 15px 12px;background:radial-gradient(circle at 30% 35%,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 55%),var(--m-surface-bottom);border:1px solid color-mix(in srgb,var(--m-edge) 64%,#35414b);clip-path:polygon(0 13px,13px 0,100% 0,100% calc(100% - 13px),calc(100% - 13px) 100%,0 100%);font-family:ui-monospace,monospace;}\n.ss-cast-design .r-comms::before{content:\"\";position:absolute;inset:4px;border:1px dashed color-mix(in srgb,var(--m-edge) 27%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-comms-header{display:flex;justify-content:space-between;gap:12px;padding:3px 0 8px;border-bottom:1px solid var(--m-edge);font:700 9px ui-monospace,monospace;letter-spacing:.035em;color:color-mix(in srgb,var(--m-edge) 42%,#f2edf6);}\n.ss-cast-design .r-comms-header b{color:var(--m-edge);}\n.ss-cast-design .r-comms-body{display:grid;grid-template-columns:92px minmax(0,1fr);gap:17px;padding:13px 0;align-items:center;}\n.ss-cast-design .r-comms-screen{height:110px;border:1px solid var(--m-edge);background:repeating-linear-gradient(0deg,transparent 0 4px,#fff1 5px 6px),radial-gradient(circle at 50% 40%,var(--m-soft),#080b0e);padding:3px;overflow:hidden;}\n.ss-cast-design .r-comms-screen img{object-fit:cover;object-position:center 14%;filter:contrast(1.08);}\n.ss-cast-design .r-comms-voice{padding:8px 2px;font:500 12px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-comms-footer{display:flex;justify-content:space-between;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);font:700 8px ui-monospace,monospace;color:var(--m-edge);}\n/* 16-BIT RPG · pixel border, double inset frame and inset sprite. */\n.ss-cast-design .r-rpg{--m-surface-top:color-mix(in srgb,var(--cast-voice) 9%,#131020);--m-surface-bottom:#09080f;--m-edge:color-mix(in srgb,var(--cast-voice) 48%,#e0d5e9);padding:6px 8px 11px;}\n.ss-cast-design .r-rpg-battle{display:grid;grid-template-columns:89px minmax(0,1fr);gap:12px;min-height:134px;padding:14px;background:linear-gradient(135deg,var(--m-surface-top),var(--m-surface-bottom));border:4px solid #e5dcf2;box-shadow:inset 0 0 0 4px #151221,inset 0 0 0 6px color-mix(in srgb,var(--m-edge) 78%,#eee),5px 6px 0 #06050c;image-rendering:pixelated;}\n.ss-cast-design .r-rpg-portrait{height:104px;border:2px solid #c9b9d7;background:color-mix(in srgb,var(--cast-voice) 10%,#16121d);overflow:hidden;}\n.ss-cast-design .r-rpg-portrait img{object-fit:cover;object-position:center 12%;}\n.ss-cast-design .r-rpg-dialogue{align-self:center;position:relative;padding-bottom:12px;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-rpg-dialogue strong{display:block;font:700 10px ui-monospace,monospace;letter-spacing:.07em;color:var(--m-copy);margin-bottom:10px;}\n.ss-cast-design .r-rpg-dialogue strong small{font-size:8px;color:var(--m-edge);}\n.ss-cast-design .r-rpg-prompt{position:absolute;right:0;bottom:-5px;color:var(--m-edge);font:700 12px ui-monospace,monospace;}\n/* VN STANDEE · scenic cutout with a rigid display placard and inset caption window. */\n.ss-cast-design .r-standee{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#18121c);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#110e16);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c6b4c8);min-height:262px;display:grid;grid-template-columns:41% minmax(0,1fr);align-items:end;padding:16px 6px;}\n.ss-cast-design .r-standee-scene{position:absolute;inset:20px 10px 16px;background:linear-gradient(160deg,transparent 38%,color-mix(in srgb,var(--cast-voice) 12%,transparent) 96%),radial-gradient(circle at 26% 60%,var(--m-soft),transparent 56%);border-top:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);}\n.ss-cast-design .r-standee-art{position:relative;z-index:2;height:238px;filter:drop-shadow(5px 6px 11px #000a);margin-right:-12px;}\n.ss-cast-design .r-standee-dialogue{position:relative;z-index:1;min-height:138px;padding:18px 16px 18px 16px;margin:0 4px 14px 0;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 12%,#17131c),color-mix(in srgb,var(--m-edge) 4%,#0f0d14));border:1px solid color-mix(in srgb,var(--m-edge) 48%,transparent);box-shadow:0 10px 20px #0007,inset 0 0 0 1px #ffffff10;}\n.ss-cast-design .r-standee-dialogue::after{content:\"\";position:absolute;left:18px;right:18px;bottom:-8px;height:8px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 10%,#1f1a24),#0e0b11);clip-path:polygon(8px 0,100% 0,calc(100% - 8px) 100%,0 100%);}\n.ss-cast-design .r-standee-plaque{position:absolute;top:-14px;left:14px;padding:6px 13px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 78%,white),var(--m-edge));color:#17111b;font:900 11px system-ui,sans-serif;letter-spacing:.07em;box-shadow:3px 3px 0 #0007;}\n.ss-cast-design .r-standee-plaque small{font-size:8px;opacity:.7;}\n.ss-cast-design .r-standee-window{min-height:96px;padding:18px 14px 14px;margin-top:8px;background:linear-gradient(132deg,var(--m-surface-top),var(--m-surface-mid) 56%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 58%,transparent);box-shadow:inset 0 0 0 4px #ffffff07;}\n/* GOTHIC FOLIO · engraved cream vellum and an inset ink quotation. */\n.ss-cast-design .r-folio{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#e0d3bb);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#c4b49d);--m-quote-top:color-mix(in srgb,var(--cast-voice) 10%,#241b22);--m-quote-bottom:#191218;--m-edge:color-mix(in srgb,var(--cast-voice) 18%,#a48970);padding:13px;background:linear-gradient(133deg,var(--m-surface-top),var(--m-surface-bottom));color:#261b22;box-shadow:0 11px 25px #0008;}\n.ss-cast-design .r-folio-border{padding:16px;display:grid;grid-template-columns:31% minmax(0,1fr);gap:16px;align-items:center;border:3px double #5c4b40;outline:1px solid #f9e9d1;outline-offset:3px;min-height:188px;}\n.ss-cast-design .r-folio-art{height:160px;overflow:hidden;clip-path:ellipse(49% 48% at 50% 50%);background:radial-gradient(circle,#7c665e,#2c2429);border:2px solid #6d5648;}\n.ss-cast-design .r-folio-art img{object-fit:cover;object-position:center 14%;filter:sepia(.12);}\n.ss-cast-design .r-folio-script{min-width:0;text-align:center;}\n.ss-cast-design .r-folio-rule{font:20px Georgia,serif;color:#705642;}\n.ss-cast-design .r-folio-script h3{font:700 21px Georgia,serif;letter-spacing:.035em;color:#2b1d27;margin:0;}\n.ss-cast-design .r-folio-script small{display:block;font:700 9px Georgia,serif;letter-spacing:.16em;text-transform:uppercase;color:#6c4d4a;margin:3px 0 10px;}\n.ss-cast-design .r-folio-quote{padding:9px 10px;background:linear-gradient(145deg,var(--m-quote-top),var(--m-quote-bottom) 82%);border:1px solid #85716a;box-shadow:2px 3px 0 #0002;text-align:left;}\n/* MECHA HUD · an armored angular telemetry console, rather than chat card. */\n.ss-cast-design .r-mecha{--m-surface-top:color-mix(in srgb,var(--cast-voice) 8%,#171c20);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#101519);--m-edge:color-mix(in srgb,var(--cast-voice) 44%,#b6c5cb);padding:12px 16px 14px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-bottom) 74%);clip-path:polygon(0 15px,25px 0,100% 0,100% calc(100% - 16px),calc(100% - 26px) 100%,0 100%);border-top:3px solid color-mix(in srgb,var(--m-edge) 85%,#eee);box-shadow:inset 0 0 0 4px #ffffff08;}\n.ss-cast-design .r-mecha-status{display:flex;justify-content:space-between;gap:8px;align-items:center;padding-bottom:8px;border-bottom:2px solid color-mix(in srgb,var(--m-edge) 55%,#444);font:700 9px ui-monospace,monospace;letter-spacing:.08em;color:var(--m-copy);}\n.ss-cast-design .r-mecha-status b{color:var(--m-edge);}\n.ss-cast-design .r-mecha-body{display:grid;grid-template-columns:121px minmax(0,1fr);gap:13px;align-items:center;padding-top:12px;}\n.ss-cast-design .r-mecha-optic{height:146px;display:grid;place-items:center;background:radial-gradient(circle,var(--m-soft),#11161b 70%);clip-path:polygon(20% 0,80% 0,100% 22%,100% 78%,80% 100%,20% 100%,0 78%,0 22%);padding:5px;}\n.ss-cast-design .r-mecha-reticle{height:100%;width:100%;background:repeating-linear-gradient(0deg,transparent 0 9px,#fff1 10px 11px);border:1px solid var(--m-edge);}\n.ss-cast-design .r-mecha-reticle img{object-fit:cover;object-position:center 14%;}\n.ss-cast-design .r-mecha-speech{padding:11px 8px;border-block:1px solid color-mix(in srgb,var(--m-edge) 50%,transparent);font:500 12px ui-monospace,monospace;}\n.ss-cast-design .r-mecha-speech small{display:block;margin-top:12px;color:var(--m-edge);font:700 8px ui-monospace,monospace;}\n/* TERMINAL CONSOLE · shell window with phosphor text and true code pane. */\n.ss-cast-design .r-terminal{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#111811);--m-surface-bottom:#080b09;--m-edge:color-mix(in srgb,var(--cast-voice) 30%,#a1cbaa);background:linear-gradient(160deg,var(--m-surface-top),var(--m-surface-bottom));border:1px solid #5e645e;border-radius:5px;overflow:hidden;box-shadow:0 10px 24px #0009;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-terminal-header{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#25292a;padding:8px 11px;color:#c6d6cb;font:500 10px ui-monospace,monospace;border-bottom:1px solid #525e56;}\n.ss-cast-design .r-terminal-lights{display:flex;gap:5px;}\n.ss-cast-design .r-terminal-lights i{width:8px;height:8px;border-radius:50%;background:#cf665d;}\n.ss-cast-design .r-terminal-lights i:nth-child(2){background:#dbc76f;}\n.ss-cast-design .r-terminal-lights i:nth-child(3){background:#75b88e;}\n.ss-cast-design .r-terminal-content{display:grid;grid-template-columns:91px minmax(0,1fr);gap:15px;align-items:center;padding:14px;}\n.ss-cast-design .r-terminal-pfp{height:110px;padding:3px;border:1px dashed #6c8575;background:#14211a;overflow:hidden;}\n.ss-cast-design .r-terminal-pfp img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-terminal-log{font:11px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-terminal-prompt{display:block;color:color-mix(in srgb,var(--cast-voice) 25%,#c5e9cd);font:600 10px ui-monospace,monospace;margin-bottom:7px;}\n.ss-cast-design .r-terminal-cursor{color:#93e5ab;font-size:12px;}\n/* CINEMATIC BLEED · widescreen matte and atmospheric rim, minimal chrome. */\n.ss-cast-design .r-cinema{--m-surface-top:color-mix(in srgb,var(--cast-voice) 15%,#1a1118);--m-surface-bottom:#050409;--m-edge:color-mix(in srgb,var(--cast-voice) 35%,#d3bfce);min-height:245px;background:radial-gradient(ellipse at 26% 45%,var(--m-surface-top),var(--m-surface-bottom) 74%);overflow:hidden;display:grid;grid-template-columns:45% minmax(0,1fr);align-items:center;border-top:12px solid #020104;border-bottom:12px solid #020104;}\n.ss-cast-design .r-cinema-sheen{position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,#040309bb 65%);pointer-events:none;}\n.ss-cast-design .r-cinema-figure{height:224px;position:relative;z-index:1;mask-image:linear-gradient(to right,#000 65%,transparent);}\n.ss-cast-design .r-cinema-caption{position:relative;z-index:2;padding:22px 24px 18px 2px;text-shadow:0 2px 8px #000;}\n.ss-cast-design .r-cinema-caption span{display:block;font:700 10px system-ui,sans-serif;letter-spacing:.17em;text-transform:uppercase;color:color-mix(in srgb,var(--m-edge) 40%,#f5eff8);margin-bottom:12px;}\n.ss-cast-design .r-cinema-caption [data-swarm-cast-dialogue]{font:500 14px/1.5 Georgia,serif;}\n/* Component-width safeguards: preserve silhouettes, keep readable captions. */\n@container (max-width:370px){\n.ss-cast-design .r-vn-hero{min-height:245px;padding-inline:4px;}.ss-cast-design .r-vn-stage{inset:14px 8px 48px;}.ss-cast-design .r-vn-light{inset:18px 22px 66px 84px;}.ss-cast-design .r-vn-figure{height:198px;width:140px;left:5px;bottom:54px;}.ss-cast-design .r-vn-script{padding:18px 10px 12px 123px;min-height:78px;}.ss-cast-design .r-vn-speaker{left:118px;max-width:calc(100% - 128px);}\n.ss-cast-design .r-popout{grid-template-columns:30% minmax(0,1fr);min-height:220px;}.ss-cast-design .r-popout-figure{height:199px;margin-right:-18px;}.ss-cast-design .r-popout-note{padding:18px 10px 12px 20px;transform:rotate(-.8deg);}\n.ss-cast-design .r-angle{grid-template-columns:28% minmax(0,1fr);min-height:205px;}.ss-cast-design .r-angle-swash{left:82px;right:14px;top:20px;bottom:18px;}.ss-cast-design .r-angle-art{height:205px;}.ss-cast-design .r-angle-panel{margin-left:-12px;padding:18px 14px 17px 24px;min-height:132px;}\n.ss-cast-design .r-badge-plastic{padding-inline:10px;}.ss-cast-design .r-badge-main{grid-template-columns:70px minmax(0,1fr);}.ss-cast-design .r-badge-info strong{font-size:15px;}\n.ss-cast-design .r-standee{grid-template-columns:33% minmax(0,1fr);}.ss-cast-design .r-standee-art{height:205px;}.ss-cast-design .r-standee-dialogue{padding:18px 10px 12px 10px;min-height:124px;}.ss-cast-design .r-standee-window{padding:15px 10px 12px;}\n.ss-cast-design .r-mecha-body{grid-template-columns:80px minmax(0,1fr);gap:7px;}.ss-cast-design .r-mecha-optic{height:115px;}\n.ss-cast-design .r-comms-body,.ss-cast-design .r-terminal-content{grid-template-columns:67px minmax(0,1fr);gap:10px;}.ss-cast-design .r-comms-screen,.ss-cast-design .r-terminal-pfp{height:96px;}\n.ss-cast-design .r-folio{padding:8px;}.ss-cast-design .r-folio-border{grid-template-columns:25% minmax(0,1fr);gap:8px;padding:10px;}.ss-cast-design .r-folio-art{height:132px;}.ss-cast-design .r-folio-script h3{font-size:17px;}\n.ss-cast-design .r-cinema{grid-template-columns:36% minmax(0,1fr);}.ss-cast-design .r-cinema-caption{padding-right:12px;}\n}\n\n.ss-cast-design{display:block;max-width:100%;width:min(100%,var(--cast-stage-width,560px));box-sizing:border-box;margin:12px auto;line-height:normal;--cast-voice:var(--lumiverse-prose-dialogue,#b9b2bf);--cast-color:color-mix(in srgb,var(--cast-voice) 30%,#b6afbb);--cast-border:color-mix(in srgb,var(--cast-color) 42%,transparent);--cast-subtle:color-mix(in srgb,var(--cast-color) 12%,transparent);--cast-glow:color-mix(in srgb,var(--cast-color) 26%,transparent);--bg-page:#15151b;--bg-card:#191820;--text-main:var(--lumiverse-text,#f6f1f7);--text-muted:#c8bfce;--text-paragraph:inherit;--speaker:var(--lumiverse-prose-dialogue,inherit);--quote-size:15px;--image-size:210px;--look-accent:var(--cast-color);overflow-wrap:anywhere;container-type:inline-size;}\n.ss-cast-design *{box-sizing:border-box;min-width:0}\n.ss-cast-design [data-cast-asset]{max-width:100%;}\n/* Only an explicitly enabled crop overrides the source preset's focal point.\n   The high-specificity, !important position wins original donated rules like\n   .cyber-avatar-box img { object-position:25% 10% } without changing defaults. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] [data-cast-asset]{object-position:var(--cast-crop-x,50%) var(--cast-crop-y,20%)!important;scale:var(--cast-crop-scale,1);}\n/* Crop belongs to the image bay, not the standee's full painted page. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] :has(> [data-cast-asset]){overflow:clip;}\n.ss-cast-design [data-swarm-cast-dialogue]{overflow-wrap:anywhere;white-space:normal;min-width:0;font-size:var(--cast-dialogue-size,inherit);}\n.ss-cast-design .cast-look{max-width:100%;margin:0 auto;}\n.ss-cast-design .mooncut img{width:var(--image-size);height:auto;display:block;}\n.ss-cast-design .manga .manga-photo img,.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover;}\n.ss-cast-design [hidden]{display:none!important}\n.ss-cast-design{overflow-x:clip}\n.ss-cast-design .cinematic-cutscene{height:auto;min-height:140px;padding-top:14px;padding-bottom:14px}\n.ss-cast-design .cinematic-content{padding-top:10px;padding-bottom:10px}\n.ss-cast-design .manga .quoted{color:var(--speaker)}\n.ss-cast-design .polaroid .quoted{color:var(--speaker)}\n.ss-cast-design .moonlit .quoted{color:var(--speaker)}\n.ss-cast-design :is(.overlap-vn-stage,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.tag-lanyard-card,.tag-chamfered-card,.tag-slide-mount-card,.persona-card,.cyber-hud-card,.manga-panel-card,.cinematic-cutscene,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.manga-sfx-card,.versus-select-card,.vhs-sub-card,.synth-stage,.editorial-dissolve-card,.gothic-card,.cockpit-hud-card,.manga-panel-box,.terminal-console-card,.lookbook-card,.open-horizon-card,.bleed-letterbox-card,.shonen-burst-card,.tarot-arch-card,.washi-scrap-card){margin:8px auto;}\n@container (max-width:350px){.ss-cast-design .overlap-popout-card,.ss-cast-design .overlap-angled-card,.ss-cast-design .square-editorial-card,.ss-cast-design .square-tech-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-lanyard-body,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card,.ss-cast-design .persona-card,.ss-cast-design .cyber-hud-card,.ss-cast-design .manga-panel-card,.ss-cast-design .editorial-quote-card,.ss-cast-design .vn-standee-card,.ss-cast-design .editorial-dissolve-card,.ss-cast-design .gothic-card,.ss-cast-design .cockpit-hud-body,.ss-cast-design .manga-panel-box,.ss-cast-design .terminal-body,.ss-cast-design .lookbook-card,.ss-cast-design .bleed-letterbox-card,.ss-cast-design .shonen-burst-card,.ss-cast-design .washi-scrap-card{grid-template-columns:1fr;flex-direction:column;gap:10px;text-align:center;}\n.ss-cast-design .manga .manga-core{grid-template-columns:100px minmax(0,1fr)}.ss-cast-design .polaroid{grid-template-columns:112px minmax(0,1fr);gap:12px}\n.ss-cast-design .overlap-popout-body,.ss-cast-design .overlap-angled-banner{padding:12px 16px}.ss-cast-design .editorial-dissolve-figure,.ss-cast-design .gothic-figure-pane,.ss-cast-design .cockpit-avatar-pane{max-height:160px}}\n\n.ss-cast-quick-picker{\n  --cq-bg:var(--lumiverse-surface-raised,var(--lumiverse-surface,var(--lumiverse-fill,#1c1a22)));\n  --cq-field:color-mix(in srgb,var(--cq-text) 6%,var(--cq-bg));\n  --cq-text:var(--lumiverse-text,#f3edf3);\n  --cq-muted:var(--lumiverse-text-muted,#afa6b3);\n  --cq-border:var(--lumiverse-border,#59515d);\n  --cq-accent:var(--lumiverse-accent,var(--lumiverse-primary,#b8a6c5));\n  position:fixed;z-index:2147482000;display:flex;flex-direction:column;gap:0;\n  width:min(306px,calc(100vw - 16px));max-height:min(445px,calc(100dvh - 16px));\n  padding:12px;border:1px solid var(--cq-border);border-radius:12px;\n  background:var(--cq-bg);color:var(--cq-text);box-shadow:0 18px 45px #0009;\n  font:12px/1.5 system-ui,sans-serif;isolation:isolate;\n}\n.ss-cast-quick-picker *{box-sizing:border-box}\n.ss-cast-quick-picker [hidden]{display:none!important}\n.ss-cast-quick-picker header{display:flex;justify-content:space-between;align-items:center;gap:9px;margin:0;padding:0;color:var(--cq-text);background:none;border:0;position:static;min-height:0}\n.ss-cast-quick-picker header strong{font:600 13px/1.3 system-ui,sans-serif}\n.ss-cast-quick-close{border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);cursor:pointer;font-size:19px;line-height:23px;height:27px;width:29px}\n.ss-cast-quick-picker p{margin:4px 0 9px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;margin:10px 0;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--cq-text) 5%,var(--cq-bg));border:1px solid var(--cq-border)}\n.ss-cast-quick-tab{border:0;border-radius:6px;background:transparent;color:var(--cq-muted);padding:6px;font-weight:650;cursor:pointer}\n.ss-cast-quick-tab[aria-selected=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cq-accent) 32%,var(--cq-border))}\n.ss-cast-quick-panel{min-height:0;display:flex;flex-direction:column;overflow:hidden;flex:1 1 auto}\n.ss-cast-quick-filter-row{display:flex;gap:6px;align-items:flex-start}\n.ss-cast-quick-filter-row select{min-width:0;flex:1}\n.ss-cast-quick-search-toggle{width:35px;height:33px;flex:0 0 35px;display:grid;place-items:center;border:1px solid var(--cq-border);background:var(--cq-field);border-radius:7px;color:var(--cq-text);cursor:pointer}\n.ss-cast-quick-search-toggle[aria-expanded=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg))}\n.ss-cast-quick-position{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 8px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-position-choices{display:flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--cq-border);background:var(--cq-field)}\n.ss-cast-quick-position-choices button{padding:5px 8px;border:0;background:transparent;color:var(--cq-muted);border-radius:5px;cursor:pointer;font-size:10px}\n.ss-cast-quick-position-choices button[aria-pressed=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-bottom{display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--cq-border);margin-top:8px;padding-top:7px}\n.ss-cast-quick-open-member{display:flex;align-items:center;justify-content:center;gap:7px;min-height:29px;border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);font-size:11px;cursor:pointer}\n.ss-cast-quick-open-member:hover{border-color:var(--cq-accent)}\n.ss-cast-quick-picker select,.ss-cast-quick-picker input[type=search]{width:100%;border:1px solid var(--cq-border);background:var(--cq-field);color:var(--cq-text);border-radius:7px;padding:7px 9px;margin-bottom:7px;outline-offset:2px}\n.ss-cast-quick-picker select:focus-visible,.ss-cast-quick-picker input:focus-visible,.ss-cast-quick-picker button:focus-visible{outline:2px solid var(--cq-accent);outline-offset:2px}\n.ss-cast-quick-list{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;gap:2px;padding-right:2px}\n.ss-cast-quick-choice{display:flex;gap:9px;align-items:center;min-height:32px;text-align:left;background:none;color:var(--cq-text);border:1px solid transparent;border-radius:7px;padding:5px 7px;cursor:pointer;font:12px/1.3 system-ui,sans-serif}\n.ss-cast-quick-choice:hover,.ss-cast-quick-choice:focus-visible{background:color-mix(in srgb,var(--cq-accent) 9%,var(--cq-bg));border-color:color-mix(in srgb,var(--cq-accent) 28%,var(--cq-border))}\n.ss-cast-quick-choice[aria-current=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-check{display:grid;place-items:center;flex:0 0 17px;width:17px;height:17px;border-radius:5px;color:var(--cq-muted);background:var(--cq-field);border:1px solid var(--cq-border);font-size:12px}\n.ss-cast-quick-choice[aria-current=true] .ss-cast-quick-check{background:color-mix(in srgb,var(--cq-accent) 30%,var(--cq-bg));color:var(--cq-text);border-color:var(--cq-accent)}\n.ss-cast-quick-status{margin:7px 0 0!important;min-height:0;color:var(--cq-muted)!important}\n.ss-cast-quick-crop{gap:7px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}\n.ss-cast-quick-toggle{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;cursor:pointer}\n.ss-cast-quick-toggle input{accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-well{position:relative;width:100%;height:142px;flex:0 0 142px;overflow:hidden;border:1px solid var(--cq-border);border-radius:10px;background:radial-gradient(ellipse at 50% 40%,color-mix(in srgb,var(--cq-accent) 12%,transparent),transparent 72%),repeating-conic-gradient(color-mix(in srgb,var(--cq-text) 4%,transparent) 0 25%,transparent 0 50%) 50% / 16px 16px,var(--cq-field);touch-action:none;cursor:grab;user-select:none;isolation:isolate}\n.ss-cast-quick-crop-well[data-enabled=false]{cursor:default}\n.ss-cast-quick-crop-well:active[data-enabled=true]{cursor:grabbing}\n.ss-cast-quick-crop-well img{display:block;width:100%;height:100%;object-fit:cover;object-position:var(--cast-quick-x,50%) var(--cast-quick-y,20%);transform:scale(var(--cast-quick-zoom,1));transform-origin:center center;pointer-events:none}\n.ss-cast-quick-crop-well small{position:absolute;bottom:5px;left:50%;transform:translateX(-50%);padding:3px 6px;border-radius:4px;background:#0008;color:#fff;font-size:9px;letter-spacing:.09em;white-space:nowrap;pointer-events:none}\n.ss-cast-quick-crop-fields{display:grid;gap:6px}\n.ss-cast-quick-crop-field{display:grid;gap:2px;font-size:10px;color:var(--cq-text)}\n.ss-cast-quick-crop-field>span{display:flex;justify-content:space-between;gap:8px}\n.ss-cast-quick-crop-field output{color:var(--cq-muted);font-variant-numeric:tabular-nums}\n.ss-cast-quick-crop-field input{width:100%;margin:0;accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-field input:disabled{opacity:.42}\n.ss-cast-quick-crop-actions{display:flex;justify-content:flex-end}\n.ss-cast-quick-reset{border:1px solid var(--cq-border);color:var(--cq-text);background:var(--cq-field);padding:5px 9px;border-radius:7px;cursor:pointer;font-size:11px}\n\n.ss-cast-design .atelier-curated .photo{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;}\n.ss-cast-design .atelier-curated .scene-shade{position: absolute;\n  inset: 0;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .stage.world{background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  position: relative;}\n.ss-cast-design .atelier-curated .corner-cinematic{min-height: 360px;\n  position: relative;\n  isolation: isolate;\n  padding: 38px 34px 20px;\n  display: grid;\n  align-items: end;\n  background: radial-gradient(ellipse at 42% 57%, #c49b9a24, transparent 65%);}\n.ss-cast-design .atelier-curated .corner-doodle{position: absolute;\n  left: 8%;\n  top: 3%;\n  transform: rotate(-9deg);\n  color: #ddc1aa8d;\n  font: italic 18px Georgia, serif;}\n.ss-cast-design .atelier-curated .corner-page{position: relative;\n  min-height: 285px;\n  width: 96%;\n  margin: 10px auto 4px;\n  transform: rotate(-3deg);\n  background: linear-gradient(135deg, #f0dab7, #dbbc9b 72%, #b88f7e);\n  box-shadow: 12px 18px 0 #0003, 5px 10px 18px #0007;\n  clip-path: polygon(0 0, calc(100% - 57px) 0, 100% 57px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-page:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(180deg, transparent 0 29px, #9b766a22 30px 31px);\n  opacity: .75;}\n.ss-cast-design .atelier-curated .corner-fold{position: absolute;\n  right: 0;\n  top: 0;\n  width: 57px;\n  height: 57px;\n  background: linear-gradient(142deg, #c49b86, #f2d9b8);\n  clip-path: polygon(0 0, 0 100%, 100% 100%);}\n.ss-cast-design .atelier-curated .corner-tape{position: absolute;\n  z-index: 4;\n  left: 10%;\n  top: -14px;\n  width: 88px;\n  height: 23px;\n  background: #e6e1c499;\n  border-inline: 1px dashed #fff8;\n  transform: rotate(9deg);}\n.ss-cast-design .atelier-curated .corner-heading{position: absolute;\n  z-index: 1;\n  left: 9%;\n  top: 26px;\n  transform: rotate(-1deg);\n  font: italic 25px Georgia, serif;\n  color: #503a41;}\n.ss-cast-design .atelier-curated .corner-heading small{display: block;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #805c59;\n  margin-top: 7px;}\n.ss-cast-design .atelier-curated .corner-sprite{position: absolute;\n  z-index: 3;\n  right: 5%;\n  bottom: 0;\n  width: 45%;\n  height: 307px;\n  transform: rotate(4deg);\n  filter: drop-shadow(-10px 9px 7px #0006);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .corner-mini{position: relative;\n  z-index: 5;\n  width: 75%;\n  margin: 137px 0 15px 5%;\n  padding: 16px 20px 17px;\n  background: linear-gradient(145deg, #ffe4cf, #f1bfc0 70%, #e3aab4);\n  color: #382730;\n  box-shadow: 4px 7px 0 #8e6a6252, 9px 13px 10px #0003;\n  transform: rotate(3deg);\n  clip-path: polygon(0 0, calc(100% - 17px) 0, 100% 17px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-mini:before{content: \"✦\";\n  position: absolute;\n  right: 13px;\n  top: 12px;\n  font-size: 16px;\n  color: #b67d7d;}\n.ss-cast-design .atelier-curated .corner-mini-label{font: 900 10px ui-monospace, monospace;\n  letter-spacing: .04em;\n  text-transform: uppercase;\n  color: #633e50;\n  margin: 0 18px 7px 0;}\n.ss-cast-design .atelier-curated .corner-mini .quote{color: color-mix(in srgb, var(--atelier-voice) 36%, #352638);\n  font-size: 12px;\n  line-height: 1.52;\n  font-weight: 700;}\n.ss-cast-design .atelier-curated .corner-mini-stamp{font: 9px ui-monospace, monospace;\n  color: #6e4e58;\n  letter-spacing: .1em;\n  margin-top: 11px;}\n.ss-cast-design .atelier-curated .corner-page-mark{position: absolute;\n  left: 7%;\n  bottom: 8px;\n  font: italic 15px Georgia, serif;\n  color: #77535a;}\n.ss-cast-design .atelier-curated .angle-cinematic{min-height: 346px;\n  position: relative;\n  isolation: isolate;\n  overflow: hidden;\n  background: #090a0e;}\n.ss-cast-design .atelier-curated .angle-cinematic:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(119deg, transparent 0 29px, #fff1 30px 32px, transparent 33px 53px);}\n.ss-cast-design .atelier-curated .angle-blade{position: absolute;\n  z-index: 1;\n  left: -5%;\n  top: 24px;\n  width: 112%;\n  height: 255px;\n  background: color-mix(in srgb, var(--atelier-voice) 75%, #f1e9e1);\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);\n  transform: rotate(-3deg);}\n.ss-cast-design .atelier-curated .angle-blade:before{content: \"\";\n  position: absolute;\n  inset: 12px;\n  background: #090a0f;\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);}\n.ss-cast-design .atelier-curated .angle-noise{position: absolute;\n  z-index: 1;\n  top: 62px;\n  left: 7%;\n  color: #ffffff22;\n  font: 900 90px/.9 system-ui;\n  letter-spacing: -.09em;\n  transform: rotate(-11deg);}\n.ss-cast-design .atelier-curated .angle-sprite{position: absolute;\n  z-index: 3;\n  right: 3%;\n  bottom: 0;\n  width: 40%;\n  height: 325px;\n  filter: drop-shadow(-9px 6px 0 #000d);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .angle-number{position: absolute;\n  z-index: 4;\n  top: 27px;\n  left: 5%;\n  padding: 5px 10px;\n  background: #eee7e5;\n  color: #18141b;\n  font: 900 12px ui-monospace, monospace;\n  transform: rotate(-6deg);}\n.ss-cast-design .atelier-curated .angle-label{position: absolute;\n  z-index: 4;\n  left: 8%;\n  top: 91px;\n  transform: rotate(-5deg);\n  color: #f6edf2;\n  font: 900 12px ui-monospace, monospace;\n  letter-spacing: .13em;\n  text-transform: uppercase;\n  text-shadow: 0 2px #000;}\n.ss-cast-design .atelier-curated .angle-speech{position: relative;\n  z-index: 5;\n  width: 78%;\n  margin: 178px auto 40px 2%;\n  padding: 23px 17% 24px 24px;\n  transform: rotate(-4deg);\n  background: #f2e5df;\n  clip-path: polygon(0 10%, 89% 0, 100% 30%, 93% 88%, 9% 100%, 0 81%);\n  box-shadow: 7px 8px 0 #000;\n  min-height: 93px;}\n.ss-cast-design .atelier-curated .angle-speech:before{content: \"\";\n  position: absolute;\n  left: 11px;\n  top: 17px;\n  height: 4px;\n  width: 52px;\n  background: color-mix(in srgb, var(--atelier-voice) 78%, #070912);}\n.ss-cast-design .atelier-curated .angle-speech .quote{color: #191521;\n  font-size: 14px;\n  font-weight: 800;\n  line-height: 1.48;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content: \"“\";\n  color: color-mix(in srgb, var(--atelier-voice) 70%, #1e1721);\n  font-size: 22px;}\n.ss-cast-design .atelier-curated .angle-corner-mark{position: absolute;\n  z-index: 6;\n  right: 2%;\n  bottom: 16px;\n  background: var(--atelier-voice);\n  color: #0b0c12;\n  padding: 5px 8px;\n  font: 900 10px ui-monospace, monospace;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .vn{min-height: 345px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .vn .scene-shade{background: linear-gradient(180deg, transparent 40%, #030408e0 80%, #030408 100%);}\n.ss-cast-design .atelier-curated .vn-top{position: absolute;\n  top: 18px;\n  left: 18px;\n  padding: 5px 9px;\n  background: #0d0f1999;\n  border-left: 2px solid var(--atelier-voice);\n  color: #dfd8dc;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .16em;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .vn-actor{left: 6%;\n  bottom: 0;\n  height: 320px;\n  width: 32%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .vn-script{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 4;\n  padding: 18px 24px 22px 34%;\n  background: linear-gradient(180deg, transparent, #080910f2 26%, #05060bee);\n  border-top: 1px solid #ffffff26;}\n.ss-cast-design .atelier-curated .vn-name{display: block;\n  font: 800 12px ui-monospace, monospace;\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-curated .vn-name small{color: #8c8290;\n  font-weight: 500;\n  margin-left: 8px;\n  font-size: 10px;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f7eff3;\n  text-shadow: 0 1px 3px #000;}\n.ss-cast-design .atelier-curated .afterglow-cinema{min-height: 352px;\n  overflow: hidden;\n  border-top: 13px solid #030508;\n  border-bottom: 13px solid #030508;\n  box-shadow: 0 16px 23px #000a;}\n.ss-cast-design .atelier-curated .afterglow-cinema .scene-shade{background: linear-gradient(90deg, #02040a7c, transparent 65%), linear-gradient(0deg, #020205ed, #06090a55 31%, transparent 68%);}\n.ss-cast-design .atelier-curated .afterglow-kicker{position: absolute;\n  top: 18px;\n  left: 19px;\n  color: #f7d2b3;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .15em;\n  text-shadow: 0 1px 3px #000;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 6%;\n  bottom: 0;\n  height: 300px;\n  width: 36%;\n  z-index: 2;\n  position: absolute;\n  filter: drop-shadow(5px 9px 9px #000e);}\n.ss-cast-design .atelier-curated .postcard-original{min-height: 360px;\n  padding: 18px;\n  background: linear-gradient(145deg, #eacfa6, #bba181);\n  box-shadow: 0 12px 24px #0008;\n  transform: rotate(-1deg);\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-original:before{content: \"\";\n  position: absolute;\n  inset: 8px;\n  border: 1px solid #8e7667;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{position: absolute;\n  inset: 18px 18px 107px;\n  border: 7px solid #eee0be;\n  box-shadow: 0 5px 10px #0003;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(0deg, #12101d91, transparent 65%);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-stamp{position: absolute;\n  z-index: 3;\n  right: 29px;\n  top: 29px;\n  background: #f7e9bf;\n  color: #65535b;\n  border: 3px dotted #bcb099;\n  padding: 8px;\n  font: 800 10px Georgia, serif;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 5%;\n  bottom: 22px;\n  height: 290px;\n  width: 38%;\n  z-index: 3;\n  position: absolute;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-date{position: absolute;\n  bottom: 19px;\n  left: 16px;\n  color: #695665;\n  font: italic 18px Georgia, serif;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .rain{min-height: 348px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .rain .scene-shade{background: linear-gradient(180deg, #09121a88, #05080eeb);}\n.ss-cast-design .atelier-curated .rain-frame{position: absolute;\n  inset: 0;\n  border: 1px solid #ffffff1a;\n  background: repeating-linear-gradient(90deg, transparent 0 120px, #ffffff0d 121px 122px);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .rain-number{position: absolute;\n  top: 16px;\n  left: 16px;\n  z-index: 4;\n  padding: 5px 8px;\n  background: #0a111a;\n  color: #7ab8e0;\n  border: 1px solid #234157;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .13em;}\n.ss-cast-design .atelier-curated .rain-actor{right: 8%;\n  bottom: 0;\n  height: 300px;\n  width: 34%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .film{min-height: 350px;\n  background: #080709;\n  overflow: hidden;\n  position: relative;}\n.ss-cast-design .atelier-curated .film-strip{display: flex;\n  gap: 10px;\n  padding: 18px 12px;\n  position: absolute;\n  inset: 0;\n  background: #050406;}\n.ss-cast-design .atelier-curated .film-cell{flex: 1;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  border: 4px solid #141118;\n  border-radius: 2px;\n  filter: contrast(1.1) brightness(.85);\n  position: relative;}\n.ss-cast-design .atelier-curated .film-cell:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(180deg, transparent 40%, #000c);}\n.ss-cast-design .atelier-curated .film-index{position: absolute;\n  top: 24px;\n  left: 20px;\n  z-index: 4;\n  color: #d1b490;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .14em;}\n.ss-cast-design .atelier-curated .film-actor{left: 12%;\n  bottom: 0;\n  height: 310px;\n  width: 32%;\n  z-index: 3;\n  position: absolute;\n  filter: drop-shadow(4px 8px 12px #000);}\n.ss-cast-design .atelier-curated .afterglow-letterbox{min-height: 338px;\n  position: relative;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before,.ss-cast-design .atelier-curated .afterglow-letterbox:after{content: \"\";\n  position: absolute;\n  left: 0;\n  right: 0;\n  height: 38px;\n  background: #090a0f;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before{top: 0;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:after{bottom: 0;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{left: 5%;\n  bottom: 26px;\n  width: 30%;\n  height: 285px;\n  position: absolute;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comicbw{min-height: 338px;\n  position: relative;\n  overflow: hidden;\n  filter: grayscale(1);}\n.ss-cast-design .atelier-curated .comic-world{position: absolute;\n  inset: 0;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: grayscale(1) contrast(1.15) brightness(.92);}\n.ss-cast-design .atelier-curated .comic-world:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: radial-gradient(#fff3 0.8px, transparent 1px);\n  background-size: 5px 5px;\n  mix-blend-mode: multiply;\n  opacity: .45;}\n.ss-cast-design .atelier-curated .comic-frame{position: absolute;\n  inset: 16px;\n  border: 6px solid #0d0e13;\n  box-shadow: 0 0 0 2px #f5f5f7 inset;\n  z-index: 2;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .comic-kicker{position: absolute;\n  left: 28px;\n  top: 22px;\n  z-index: 5;\n  background: #fff;\n  color: #111;\n  padding: 6px 10px;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;\n  box-shadow: 4px 4px 0 #111;}\n.ss-cast-design .atelier-curated .comic-actor{position: absolute;\n  left: 4%;\n  bottom: 0;\n  width: 28%;\n  height: 304px;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comic-burst{position: absolute;\n  right: 4%;\n  bottom: 24px;\n  z-index: 5;\n  width: 50%;\n  padding: 16px 18px;\n  background: #fff;\n  color: #111;\n  clip-path: polygon(8% 0, 100% 0, 100% 86%, 86% 100%, 0 100%, 0 12%);\n  box-shadow: 8px 8px 0 #111;}\n.ss-cast-design .atelier-curated .comic-burst .meta-name{display: block;\n  margin-bottom: 8px;\n  color: #111;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;}\n.ss-cast-design .atelier-curated .comic-burst .quote{color: #111;\n  font-weight: 700;\n  font-size: 13px;\n  line-height: 1.45;}\n.ss-cast-design .atelier-curated .postcard-rebellion{min-height: 350px;\n  padding: 18px;\n  background: #1e1816;\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-photo-rebellion{position: absolute;\n  inset: 18px;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: saturate(.9) contrast(.96);}\n.ss-cast-design .atelier-curated .postcard-rebellion:before{content: \"\";\n  position: absolute;\n  inset: 18px;\n  border: 16px solid #f1e6d8;\n  box-shadow: 0 0 0 1px #cabfad, 0 16px 24px #0008;\n  pointer-events: none;\n  z-index: 2;}\n.ss-cast-design .atelier-curated .postcard-stamp-rebellion{position: absolute;\n  top: 34px;\n  right: 34px;\n  z-index: 5;\n  background: #ede4d7;\n  color: #5a4e4c;\n  border: 1px solid #b8a898;\n  padding: 8px 10px;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  transform: rotate(5deg);}\n.ss-cast-design .atelier-curated .postcard-actor-tall{position: absolute;\n  left: 8%;\n  bottom: 20px;\n  width: 32%;\n  height: 326px;\n  z-index: 4;}\n@container  (max-width: 480px) {.ss-cast-design .atelier-curated .corner-cinematic{padding: 34px 5px 16px; min-height: 340px;}.ss-cast-design .atelier-curated .corner-page{width: 96%;}.ss-cast-design .atelier-curated .corner-heading{font-size: 22px;}.ss-cast-design .atelier-curated .corner-mini{width: 78%; padding: 13px 19px 16px 13px; margin-left: 2%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 11px;}.ss-cast-design .atelier-curated .corner-sprite{right: 0; width: 48%; height: 268px;}.ss-cast-design .atelier-curated .angle-sprite{width: 46%; height: 292px; right: 0;}.ss-cast-design .atelier-curated .angle-speech{width: 88%; padding: 20px 20% 21px 15px; margin-top: 180px;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 12px;}.ss-cast-design .atelier-curated .angle-label{top: 82px; font-size: 10px;}.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 0; width: 46%; height: 285px;}.ss-cast-design .atelier-curated .postcard-original{min-height: 355px; padding: 12px;}.ss-cast-design .atelier-curated .postcard-original .postcard-photo{inset: 15px 13px 100px;}.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 0; width: 43%; height: 276px;}.ss-cast-design .atelier-curated .rain-actor{width: 45%;}.ss-cast-design .atelier-curated .film-actor{width: 40%; left: 4%;}.ss-cast-design .atelier-curated .comic-burst{width: 62%; right: 2%;}.ss-cast-design .atelier-curated .comic-actor{width: 34%;}.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{width: 36%; height: 290px;}}\n@container  (max-width: 350px) {.ss-cast-design .atelier-curated .corner-mini{width: 83%;}.ss-cast-design .atelier-curated .corner-sprite{width: 46%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 10px;}.ss-cast-design .atelier-curated .angle-speech{width: 93%; padding-right: 22%;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 11px;}.ss-cast-design .atelier-curated .vn-script{padding-left: 105px;}.ss-cast-design .atelier-curated .comic-burst .quote{font-size: 11px;}}\n.ss-cast-design .atelier-overlap .stage-canvas{position: relative;\n  height: 380px;\n  overflow: hidden;\n  background: #0e0d14;\n  display: flex;\n  align-items: flex-end;\n  justify-content: center;}\n.ss-cast-design .atelier-overlap .stage-actor{position: absolute;\n  bottom: 0;\n  height: 345px;\n  width: 44%;\n  z-index: 2;\n  pointer-events: none;\n  transition: transform .2s ease;}\n.ss-cast-design .atelier-overlap .stage-actor img{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;\n  filter: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.75));}\n.ss-cast-design .atelier-overlap .strip-materia{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 20px;\n  z-index: 5;\n  background: rgba(22, 20, 32, 0.65);\n  backdrop-filter: blur(20px) saturate(180%);\n  -webkit-backdrop-filter: blur(20px) saturate(180%);\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-top: 1px solid rgba(255, 255, 255, 0.32);\n  border-radius: 14px;\n  padding: 16px 20px;\n  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.15);}\n.ss-cast-design .atelier-overlap .materia-pill{display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  padding: 3px 9px 3px 7px;\n  border-radius: 20px;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .materia-dot{width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  box-shadow: 0 0 6px var(--atelier-voice);}\n.ss-cast-design .atelier-overlap .materia-name{font: 800 10px var(--font-mono);\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .materia-expr{font: 500 10px var(--font-mono);\n  color: var(--text-faint);}\n.ss-cast-design .atelier-overlap .strip-materia .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #ffffff;\n  font-weight: 500;\n  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);}\n.ss-cast-design .atelier-overlap .strip-console{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(180deg, rgba(14, 13, 20, 0.94) 0%, #08070d 100%);\n  border-top: 2px solid var(--atelier-voice);\n  padding: 16px 26px 22px;\n  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.7);}\n.ss-cast-design .atelier-overlap .console-tab{position: absolute;\n  left: 26px;\n  top: -26px;\n  background: var(--atelier-voice);\n  color: #080c14;\n  padding: 4px 18px 4px 14px;\n  font: 900 11px var(--font-mono);\n  letter-spacing: .15em;\n  text-transform: uppercase;\n  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);\n  display: flex;\n  align-items: baseline;\n  gap: 8px;}\n.ss-cast-design .atelier-overlap .console-tab small{font-size: 9px;\n  font-weight: 600;\n  color: rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .strip-console .quote-render{font-size: 14px;\n  line-height: 1.52;\n  color: #f3f0f7;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-washi{position: absolute;\n  left: 24px;\n  right: 24px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(145deg, #f6ede2, #e8dbc9);\n  color: #2b2326;\n  border-radius: 4px;\n  padding: 18px 22px 16px;\n  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.55), 0 2px 4px rgba(0, 0, 0, 0.3);\n  transform: rotate(-0.75deg);}\n.ss-cast-design .atelier-overlap .washi-tape-strip{position: absolute;\n  left: 18px;\n  top: -12px;\n  width: 76px;\n  height: 22px;\n  background: rgba(220, 205, 175, 0.75);\n  border-left: 2px dashed rgba(255, 255, 255, 0.6);\n  border-right: 2px dashed rgba(255, 255, 255, 0.6);\n  transform: rotate(3deg);\n  box-shadow: 0 1px 4px rgba(0,0,0,0.15);}\n.ss-cast-design .atelier-overlap .washi-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .washi-speaker{font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #68484f;}\n.ss-cast-design .atelier-overlap .washi-stamp{font: 700 9px var(--font-mono);\n  letter-spacing: .12em;\n  color: #9c7b82;}\n.ss-cast-design .atelier-overlap .strip-washi .quote-render{font-family: var(--font-serif);\n  font-size: 14px;\n  line-height: 1.48;\n  font-style: italic;\n  font-weight: 600;\n  color: #2b2326;}\n.ss-cast-design .atelier-overlap .strip-manga{position: absolute;\n  left: 18px;\n  right: 18px;\n  bottom: 18px;\n  z-index: 5;\n  background: #ffffff;\n  color: #000000;\n  border: 3px solid #000000;\n  box-shadow: 6px 6px 0 #000000;\n  padding: 16px 22px;\n  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-overlap .manga-notch{position: absolute;\n  left: 24px;\n  top: -14px;\n  width: 0;\n  height: 0;\n  border-left: 10px solid transparent;\n  border-right: 10px solid transparent;\n  border-bottom: 14px solid #000000;}\n.ss-cast-design .atelier-overlap .manga-header{display: flex;\n  align-items: baseline;\n  gap: 8px;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .manga-name{font: 900 13px var(--font-sans);\n  letter-spacing: -.01em;\n  text-transform: uppercase;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .manga-expr{font: 700 9px var(--font-mono);\n  letter-spacing: .1em;\n  color: #555555;}\n.ss-cast-design .atelier-overlap .strip-manga .quote-render{font-size: 13px;\n  line-height: 1.45;\n  font-weight: 800;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .strip-cyber{position: absolute;\n  left: 16px;\n  right: 16px;\n  bottom: 16px;\n  z-index: 5;\n  background: rgba(10, 14, 22, 0.88);\n  border: 1px solid var(--atelier-voice);\n  border-left: 4px solid var(--atelier-voice);\n  padding: 14px 18px;\n  box-shadow: 0 0 18px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 8px;\n  padding-bottom: 4px;\n  border-bottom: 1px dashed rgba(56, 189, 248, 0.28);}\n.ss-cast-design .atelier-overlap .cyber-telemetry-status{display: flex;\n  align-items: center;\n  gap: 5px;}\n.ss-cast-design .atelier-overlap .cyber-pulse{width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  animation: cast-atelier-pulse 1.4s infinite ease-in-out;}\n@keyframes cast-atelier-pulse{\n  0%, 100% { opacity: 1; transform: scale(1); }\n  50% { opacity: 0.3; transform: scale(0.7); }\n}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: #e0f2fe;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-swiss{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: #000000;\n  border-top: 1px solid #ffffff;\n  padding: 16px 28px 20px;}\n.ss-cast-design .atelier-overlap .swiss-masthead{display: flex;\n  justify-content: space-between;\n  align-items: baseline;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .swiss-name{font: 900 13px var(--font-sans);\n  letter-spacing: .18em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .swiss-issue{font: 700 8px var(--font-mono);\n  letter-spacing: .18em;\n  color: #888888;}\n.ss-cast-design .atelier-overlap .strip-swiss .quote-render{font-family: var(--font-serif);\n  font-size: 15px;\n  line-height: 1.45;\n  font-style: italic;\n  color: #f5f5f5;}\n.ss-cast-design .atelier-overlap .strip-capsule{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(180deg, #252136 0%, #1a1728 100%);\n  border: 1px solid #484168;\n  border-radius: 40px;\n  padding: 14px 22px 14px 18px;\n  display: flex;\n  align-items: center;\n  gap: 16px;\n  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.4);}\n.ss-cast-design .atelier-overlap .capsule-badge{width: 44px;\n  height: 44px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  color: #0b111a;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font: 900 16px var(--font-mono);\n  flex-shrink: 0;\n  box-shadow: 0 4px 10px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .capsule-content{flex: 1;\n  min-width: 0;}\n.ss-cast-design .atelier-overlap .capsule-name{display: block;\n  font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: var(--atelier-voice);\n  margin-bottom: 2px;}\n.ss-cast-design .atelier-overlap .strip-capsule .quote-render{font-size: 13px;\n  line-height: 1.45;\n  color: #ffffff;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-docket{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 18px;\n  z-index: 5;\n  background: #f1ebd8;\n  color: #1e181c;\n  padding: 16px 22px 14px;\n  box-shadow: 0 10px 24px rgba(0,0,0,0.6);\n  border-radius: 2px;\n  clip-path: polygon(\n    0% 4px, 3% 0px, 8% 5px, 14% 1px, 20% 4px, 26% 0px, 32% 5px, 38% 1px, \n    44% 4px, 50% 0px, 56% 5px, 62% 1px, 68% 4px, 74% 0px, 80% 5px, 86% 1px, \n    92% 4px, 97% 0px, 100% 4px, 100% 100%, 0% 100%\n  );}\n.ss-cast-design .atelier-overlap .docket-stamp{position: absolute;\n  right: 18px;\n  top: 10px;\n  border: 2px solid #8e3b4a;\n  color: #8e3b4a;\n  font: 900 8px var(--font-mono);\n  letter-spacing: .12em;\n  padding: 2px 6px;\n  border-radius: 2px;\n  transform: rotate(4deg);}\n.ss-cast-design .atelier-overlap .docket-label{font: 800 9px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #5c4749;\n  margin-bottom: 4px;}\n.ss-cast-design .atelier-overlap .strip-docket .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.48;\n  font-weight: 600;\n  color: #21191d;}\n.ss-cast-design .atelier-overlap .strip-origami{position: absolute;\n  left: 14px;\n  right: 14px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(135deg, #2b223c 0%, #1e182e 100%);\n  border: 1px solid #4a3c68;\n  padding: 16px 24px;\n  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .origami-crest{position: absolute;\n  left: 24px;\n  top: -14px;\n  background: color-mix(in srgb, var(--atelier-voice) 80%, #ffffff);\n  color: #0b0f19;\n  font: 900 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  padding: 4px 12px;\n  clip-path: polygon(10% 0, 100% 0, 90% 100%, 0 100%);\n  box-shadow: 0 4px 8px rgba(0,0,0,0.4);}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f1edfb;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-cinema{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(0deg, rgba(8, 7, 12, 0.98) 0%, rgba(8, 7, 12, 0.85) 65%, transparent 100%);\n  padding: 38px 30px 24px;}\n.ss-cast-design .atelier-overlap .cinema-beam{position: absolute;\n  left: 30px;\n  right: 30px;\n  top: 24px;\n  height: 1px;\n  background: linear-gradient(90deg, transparent, var(--atelier-voice), transparent);\n  opacity: .8;}\n.ss-cast-design .atelier-overlap .cinema-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .16em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{font-size: 14.5px;\n  line-height: 1.55;\n  color: #ffffff;\n  font-weight: 600;\n  text-align: center;\n  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);}\n@container  (max-width: 460px) {.ss-cast-design .atelier-overlap .stage-actor{width: 58%;\n    height: 310px;}.ss-cast-design .atelier-overlap .strip-materia{left: 12px; right: 12px; bottom: 12px; padding: 12px 14px;}.ss-cast-design .atelier-overlap .strip-console{padding: 14px 18px 18px;}.ss-cast-design .atelier-overlap .strip-washi{left: 14px; right: 14px; bottom: 14px; padding: 14px 16px;}.ss-cast-design .atelier-overlap .strip-manga{left: 10px; right: 10px; bottom: 10px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cyber{left: 10px; right: 10px; bottom: 10px; padding: 10px 14px;}.ss-cast-design .atelier-overlap .strip-swiss{padding: 12px 18px 16px;}.ss-cast-design .atelier-overlap .strip-capsule{left: 10px; right: 10px; bottom: 14px; padding: 10px 14px; gap: 10px;}.ss-cast-design .atelier-overlap .capsule-badge{width: 36px; height: 36px; font-size: 13px;}.ss-cast-design .atelier-overlap .strip-docket{left: 10px; right: 10px; bottom: 12px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-origami{left: 8px; right: 8px; bottom: 14px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cinema{padding: 30px 16px 18px;}.ss-cast-design .atelier-overlap .strip-cinema .cinema-beam{left: 16px; right: 16px;}.ss-cast-design .atelier-overlap .quote-render{font-size: 12px !important;}}\n/* Runtime adaptation of the submitted designs: natural-height speech, scene assets,\n   and isolated selectors. The original doctype remains the visual reference. */\n.ss-cast-design :is(.atelier-curated,.atelier-overlap){--atelier-voice:color-mix(in srgb,var(--cast-voice) 70%,#b6afbb);--font-sans:system-ui,sans-serif;--font-mono:ui-monospace,monospace;--font-serif:Georgia,serif;--text-faint:#aaa4b3;--world:var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);display:block;position:relative;isolation:isolate;color:#f5eff5;line-height:1.5;}\n.ss-cast-design .atelier-overlap .stage-canvas{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:auto;min-height:0;overflow:visible;background:none;padding:0 0 10px;}\n.ss-cast-design .atelier-overlap .stage-actor{position:relative;bottom:auto;width:min(74%,270px);height:clamp(200px,60cqw,300px);flex:none;}\n.ss-cast-design .atelier-overlap .stage-actor img{filter:drop-shadow(0 8px 12px #0006);}\n.ss-cast-design .atelier-overlap [class^=\"strip-\"]{position:relative;inset:auto;width:calc(100% - 24px);max-width:100%;margin:-43px auto 0;flex:none;min-width:0;overflow-wrap:anywhere;}\n.ss-cast-design .atelier-overlap :is(.strip-console,.strip-swiss,.strip-cinema){width:100%;}\n.ss-cast-design .atelier-overlap .strip-manga{clip-path:none;border-radius:0 9px 0 0;}\n.ss-cast-design .atelier-overlap .strip-materia{background:color-mix(in srgb,var(--atelier-voice) 10%,#161420b8);}\n.ss-cast-design .atelier-overlap .strip-docket{padding-top:24px;}\n.ss-cast-design .atelier-overlap .docket-label{padding-right:72px;}\n.ss-cast-design .atelier-overlap .quote-render{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{text-align:center;}\n.ss-cast-design .atelier-curated :where(.corner-mini) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated :where(.angle-speech) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .comic-burst .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .stage{display:flex;flex-direction:column;justify-content:flex-end;position:relative;isolation:isolate;}\n.ss-cast-design .atelier-curated .stage.world{background-color:#161419;}\n.ss-cast-design .atelier-curated :is(.vn-script,.comic-burst){position:relative;inset:auto;flex:none;}\n.ss-cast-design .atelier-curated .vn-script{margin:220px 0 0;width:100%;padding-left:28%;}\n.ss-cast-design .atelier-curated .comic-burst{align-self:flex-end;margin:205px 4% 24px 0;width:50%;clip-path:polygon(8% 0,100% 0,100% calc(100% - 16px),calc(100% - 16px) 100%,0 100%,0 16px);}\n.ss-cast-design .atelier-curated .angle-speech{clip-path:polygon(0 10px,89% 0,100% 30px,93% calc(100% - 10px),9% 100%,0 calc(100% - 16px));padding-top:30px;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content:none;}\n.ss-cast-design .atelier-curated .corner-mini{background:linear-gradient(145deg,#ffe4cf,color-mix(in srgb,var(--atelier-voice) 24%,#f1d1c0));}\n.ss-cast-design .atelier-curated .comicbw{filter:none;}\n.ss-cast-design .atelier-curated .comic-actor img{filter:grayscale(1) contrast(1.12);}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .comic-burst{width:62%;margin-right:2%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:24%;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .corner-cinematic{padding-inline:4px;}\n .ss-cast-design .atelier-curated .angle-speech{padding-right:16%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;}\n .ss-cast-design .atelier-curated .comic-burst{width:74%;}\n}\n@media(prefers-reduced-motion:reduce){.ss-cast-design .atelier-overlap .cyber-pulse{animation:none;}}\n/* Authored dialogue paint is immutable. Only switch the local material when\n   that paint would disappear on its default light/dark backing. Uncolored\n   dialogue keeps the exact original stationery and monochrome treatment. */\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap :is(.washi-speaker,.washi-stamp,.docket-label){color:#dcc4b5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .docket-stamp{color:#f3aaae;border-color:#f3aaae;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga{background:#080808;color:#fff;border-color:#f7f7f7;box-shadow:6px 6px 0 #777;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga :is(.manga-name,.manga-expr){color:#fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .manga-notch{border-bottom-color:#f7f7f7;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini{background:linear-gradient(145deg,color-mix(in srgb,var(--atelier-voice) 14%,#25151c),#1c1119);color:#f6e4d5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini :is(.corner-mini-label,.corner-mini-stamp){color:#f1ccbb;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .angle-speech{background:color-mix(in srgb,var(--atelier-voice) 12%,#110f13);box-shadow:7px 8px 0 #dfd4cf;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst{background:#090909;color:white;box-shadow:8px 8px 0 #fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst .meta-name{color:#fff;}\n/* Dark explicit ink gets a pale local caption field; scenery remains intact. */\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-console,.strip-swiss,.strip-cinema){background:linear-gradient(135deg,#fffcf9,#eae6e8);color:#18141b;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.materia-name,.materia-expr,.cyber-top-telemetry,.swiss-name,.swiss-issue,.capsule-name,.cinema-meta){color:#312d36;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-cinema) .quote-render{text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script{background:linear-gradient(180deg,#f7f1e9d9,#f7f1e9);color:#211b21;text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated :is(.vn-name,.vn-name small){color:#403443;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script .quote{text-shadow:none;}\n\n/* Stage blocking: actor dimensions stay independent of dialogue length,\n   but their lower edge follows the growing scenic frame. */\n.ss-cast-design .atelier-curated .vn-actor{width:46%;height:320px;top:auto;bottom:0;left:2%;}\n.ss-cast-design .atelier-curated .vn-script{margin-top:232px;padding-left:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:2%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:24px;padding-right:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-top{left:auto;right:18px;border-left:0;border-right:2px solid var(--atelier-voice);}\n.ss-cast-design .atelier-curated .stage>.actor{top:auto;}\n.ss-cast-design .atelier-curated .rain-actor{bottom:0;}\n.ss-cast-design .atelier-curated .film-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .comic-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{bottom:38px;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{bottom:0;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{bottom:18px;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{bottom:25px;}\n.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{bottom:34px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-stamp{left:29px;right:auto;transform:rotate(-8deg);}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{left:auto;right:12%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-index{left:auto;right:20px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .afterglow-actor-letterbox{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-actor{left:auto;right:4%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{align-self:flex-start;margin-left:4%;margin-right:0;clip-path:polygon(0 0,92% 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px));}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-kicker{left:auto;right:28px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-rebellion .postcard-actor-tall{left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-stamp-rebellion{left:34px;right:auto;transform:rotate(-5deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:6%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-kicker{left:auto;right:19px;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .scene-shade{background:linear-gradient(270deg,#02040a7c,transparent 65%),linear-gradient(0deg,#020205ed,#06090a55 45%,transparent);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-actor{left:8%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-number{left:auto;right:16px;}\n/* The stage's minimum height is the scenic floor, not an extra spacer\n   above every line of dialogue. Captions consume available height first;\n   only truly long speech grows the stage. The actor follows its lower edge. */\n.ss-cast-design .atelier-curated .stage :is(.vn-script,.comic-burst){margin-top:64px;}\n/* On narrow VN cards the caption spans the actor bay. Keep space for the\n   illustration and let the script expand rather than covering the face. */\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .stage .vn-script{margin-top:232px;}\n}\n/* The two graphic panels have right-hand actors in Auto. Keep readable text\n   and artwork intact when moving to the opposite side. */\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.corner-sprite,.angle-sprite){right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-sprite{transform:rotate(-4deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-heading{left:auto;right:9%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-mini{margin-left:auto;margin-right:5%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-page-mark{left:auto;right:7%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{margin-left:auto;margin-right:2%;padding-left:17%;padding-right:24px;transform:rotate(4deg);clip-path:polygon(0 30px,11% 0,100% 10px,100% calc(100% - 16px),91% 100%,7% calc(100% - 10px));}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.angle-label,.angle-number,.angle-noise){left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-corner-mark{right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-blade{transform:scaleX(-1) rotate(-3deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-overlap .stage-actor{align-self:flex-start;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-overlap .stage-actor{align-self:flex-end;}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .vn-actor{width:51%;height:310px;left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{right:4%;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{margin-left:2%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{right:0;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design .atelier-curated .vn-actor{width:62%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{padding-left:16%;padding-right:15px;}\n}\n\n/* Each caption owns its typography, material and blocking. The root selector\n   is deliberately the stable preset ID, never a global .quote or .meta-name.\n   Only the underlying scene/actor mechanics remain shared. */\n/* VN: character tab and an understated mood tag on the script rail. */\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;margin-bottom:8px;font:750 15px/1.25 system-ui,sans-serif;letter-spacing:0;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name>span{border-radius:5px 5px 0 0;background:color-mix(in srgb,var(--atelier-voice) 16%,#10121a);border-bottom:2px solid var(--atelier-voice);padding:3px 10px;color:#f4f1f6;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name small{margin:0;font:500 10px/1.4 system-ui,sans-serif;letter-spacing:0;color:#c3c2ce;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name>span{background:#e7dfe4;color:#30252c;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name small{color:#594e55;}\n/* Afterglow: cinema subtitles, centered serif type on a soft optical matte. */\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{position:relative;z-index:4;flex:none;margin:64px 32% 25px 5%;padding:12px 10px 14px;background:linear-gradient(90deg,transparent,#080a10b8 17%,#080a10b8 83%,transparent);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .meta-name{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:5px;margin-bottom:6px;color:#fff5e9;font:700 11px/1.3 Georgia,serif;letter-spacing:.065em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression{font:italic 400 10px/1.3 Georgia,serif;letter-spacing:0;text-transform:none;opacity:.9;}.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression::before{content:\"·\";padding-right:5px;font-style:normal;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .quote{font:500 var(--cast-dialogue-size,17px)/1.42 Georgia,serif;color:#fff4e8;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-shade{background:linear-gradient(0deg,#02040abf,transparent 65%);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:32%;margin-right:5%;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .afterglow-caption{background:linear-gradient(90deg,#f4ede2c9,#fff9ef,#f4ede2c9);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .meta-name{color:#2d2424;}\n/* Rainbound: a suspended architectural sign, with fasteners and glazing. */\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain .scene-shade{background:linear-gradient(125deg,#0a222c65,#07131e24 55%,#07131e5c);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-frame{inset:9px;border:6px solid #132c37bd;box-shadow:inset 0 0 0 1px #d0e3e655; background:repeating-linear-gradient(90deg,transparent 0 31%,#55737f95 31.4%,#b4c6cbaa 32%,#29444f99 33%,transparent 33.5% 34%),repeating-linear-gradient(104deg,transparent 0 38px,#e3f6ff0b 39px 41px,transparent 42px 56px);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{position:relative;z-index:4;flex:none;margin:64px 36% 40px 7%;padding:23px 15px 20px;min-height:136px;background:linear-gradient(160deg,#102933f2,#11202bee);border:1px solid #a2c4c98c;border-top:5px solid #d4e2db;box-shadow:0 8px 18px #0009;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before,.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{content:\"\";position:absolute;top:7px;width:5px;height:5px;border-radius:50%;background:#b5d2d3;box-shadow:0 0 0 1px #0004;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before{left:7px;}.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{right:7px;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .meta-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;margin-bottom:9px;color:#d8eff0;font:750 12px/1.3 system-ui,sans-serif;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .scene-expression{font:600 9px/1.3 ui-monospace,monospace;letter-spacing:.035em;padding:2px 5px;border:1px solid #a2c4c95c;border-radius:2px;color:#b6d0d3;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#e3f3f5;text-align:left;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:36%;margin-right:7%;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .rain-sign{background:linear-gradient(155deg,#e8f3f2,#c6dcdf);border-color:#8baeb2;border-top-color:#4b737d;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .scene-expression{color:#23424b;}\n/* Memory: three exposures with perforated celluloid rails and a film-leader caption. */\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip{padding:35px 10px 31px;gap:6px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{content:\"\";position:absolute;left:10px;right:10px;height:8px;background:repeating-linear-gradient(90deg,#d6c6ae 0 13px,transparent 13px 29px);z-index:2;pointer-events:none;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before{top:12px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{bottom:10px;opacity:.68;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-index{top:24px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{position:relative;inset:auto;z-index:4;flex:none;align-self:flex-end;margin:64px 5% 24px 0;width:59%;padding:12px 14px 14px;background:linear-gradient(110deg,#16111beF,#100d12f5);border-top:1px solid #d2b798;border-bottom:1px solid #d2b798;box-shadow:0 8px 15px #0008;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:3px 8px;margin-bottom:7px;color:#f0d5b4;font:700 10px/1.35 ui-monospace,monospace;letter-spacing:.12em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-expression{font:500 9px/1.3 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:#d5bda8;border:1px dashed currentColor;padding:2px 5px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-speaker{font:700 13px/1.2 Georgia,serif;letter-spacing:.04em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#f1e9e0;text-align:left;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-side=\"right\"] .film-caption{align-self:flex-start;margin-left:5%;margin-right:0;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .film-caption{background:linear-gradient(110deg,#f4e9d8,#e0d2bb);border-color:#876a4e;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .scene-expression{color:#64452d;}\n/* Postcard: actual writing paper, italic inscription, printed stamp. No slogan. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{position:relative;z-index:4;flex:none;margin:64px 3% 9px 32%;padding:15px 17px 16px;background:linear-gradient(110deg,#fff8e7f5,#e5d8bfe8);border-radius:1px 13px 3px 1px;box-shadow:3px 5px 0 #806f5b60,0 6px 14px #0004;transform:rotate(1deg);min-height:100px;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .meta-name{display:flex;align-items:baseline;gap:5px 9px;flex-wrap:wrap;margin-bottom:6px;color:#594035;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression{font:italic 400 11px/1.3 Georgia,serif;opacity:.9;}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::before{content:\"(\";}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::after{content:\")\";}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .quote{font:italic 600 var(--cast-dialogue-size,16px)/1.45 Georgia,serif;color:#30231f;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:32%;border-radius:13px 1px 1px 3px;transform:rotate(-1deg);}\n/* Bright authored ink uses smoked stationery, not a generic black dialogue panel. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .postcard-note{background:repeating-linear-gradient(0deg,#e7ca9a0c 0 1px,transparent 1px 23px),linear-gradient(115deg,#382b24f5,#211a17f5);box-shadow:3px 5px 0 #b69a7866,0 5px 13px #0006;border:1px solid #d5b8947a;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .meta-name{color:#f0dcc3;}\n/* Letterbox variant: conventional centered subtitle + small speaker slug,\n   intentionally distinct from Afterglow's serif optical caption. */\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 44px 33%;padding:8px 12px 13px;background:linear-gradient(0deg,#08090de8,#090b1255);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .meta-name{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 7px;font:650 10px/1.35 system-ui,sans-serif;color:#ebe8e5;letter-spacing:.035em;margin:0 auto 7px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-speaker{background:#141720e8;padding:3px 7px;border-radius:2px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression{font:500 9px/1.3 system-ui,sans-serif;opacity:.85;}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::before{content:\"[\";}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::after{content:\"]\";}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .quote{font:600 var(--cast-dialogue-size,15px)/1.48 system-ui,sans-serif;color:#fff;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:33%;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .afterglow-caption-letterbox{background:linear-gradient(0deg,#fcf7ee,#e9e1d5de);}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .meta-name{color:#332b29;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .scene-speaker{background:#ddd4c6;}\n/* Postal Note: translucent folded letter, separate from the printed postcard. */\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 12px 30%;padding:17px 17px 18px;background:linear-gradient(135deg,#fff9ebf0,#e6dbc9d9);border-top:2px solid #e5d9c8;border-radius:0 16px 3px 0;transform:rotate(-1deg);box-shadow:0 8px 12px #0005;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 9px;margin-bottom:7px;padding-bottom:5px;border-bottom:1px dashed #a58d775e;color:#594342;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .scene-expression{font:650 9px/1.3 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase;transform:rotate(-3deg);border:1px solid currentColor;border-radius:2px;padding:3px 6px;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .quote{font:italic 500 var(--cast-dialogue-size,16px)/1.42 Georgia,serif;color:#342c2d;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:30%;border-radius:16px 0 0 3px;transform:rotate(1deg);}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .postcard-note-rebellion{background:linear-gradient(145deg,#48332beF,#211917ee);border-top-color:#b99c7e;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .meta-name{color:#e9d9c7;}\n/* Graphic establishing shot: retain ink burst, replace repeated metadata strip. */\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .comic-burst .meta-name{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;font:900 14px/1.2 system-ui,sans-serif;letter-spacing:.015em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .scene-expression{font:700 9px/1.3 ui-monospace,monospace;border:1px solid currentColor;padding:2px 4px;}\n/* Narrow cards: widen the individual caption instead of imposing a shared box. */\n@container(max-width:480px){\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{min-height:110px;margin-right:29%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:29%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:63%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:24%;}\n}\n@container(max-width:350px){\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{margin-right:22%;padding-inline:5px;}\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:22%;margin-right:5%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{margin-right:17%;padding-inline:11px;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:17%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:74%;padding-inline:10px;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{margin-left:20%;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:20%;}\n}\n\n/* Matte bars must not occupy the atmosphere compositor's ::before layer. */\n.ss-cast-design .atelier-curated .afterglow-letterbox::before,.ss-cast-design .atelier-curated .afterglow-letterbox::after{content:none;}\n.ss-cast-design .atelier-curated .afterglow-letterbox .letterbox-mattes{position:absolute;inset:0;z-index:4;pointer-events:none;box-shadow:inset 0 38px #090a0f,inset 0 -38px #090a0f;}\n\n/* Open-caption readability (1.0.53): paint only, no new plates or geometry.\n   A tight contact shadow protects glyph edges over skin; a softer second\n   layer separates the text from busy scenery. Explicit dark ink already\n   receives a pale caption surface and must not inherit these shadows. */\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-script,.afterglow-caption,.afterglow-caption-letterbox,.rain-sign,.film-caption) [data-swarm-cast-dialogue],\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.strip-materia,.strip-cinema) [data-swarm-cast-dialogue]{text-shadow:0 1px 1px #000e,0 0 3px #000c,0 2px 5px #0008;}\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-name,.vn-script .vn-name small,.afterglow-caption .meta-name,.afterglow-caption-letterbox .meta-name,.rain-sign .meta-name,.film-caption .meta-name),\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.materia-name,.materia-expr,.cinema-meta){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n/* These scene labels sit on scenery regardless of the caption ink mode. */\n.ss-cast-design .atelier-curated :is(.vn-top,.afterglow-kicker,.film-index){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n\n/* Overlap art direction: keep the cast silhouette and the material independent\n   of authored dialogue paint. All quote boxes grow in flow. */\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{margin-left:0;margin-right:-24px;}\n.ss-cast-design .shonen-burst-balloon::before,.ss-cast-design .shonen-burst-balloon::after{content:\"\";position:absolute;inset:0;z-index:-2;pointer-events:none;clip-path:polygon(0 14px,13px 0,calc(100% - 26px) 3px,calc(100% - 13px) 0,calc(100% - 10px) 11px,100% 19px,calc(100% - 7px) 34%,100% 43%,calc(100% - 6px) 57%,100% calc(100% - 18px),calc(100% - 21px) 100%,12px calc(100% - 3px),0 calc(100% - 16px),6px 67%,0 57%,7px 41%);background:#f7f3e9;}\n.ss-cast-design .shonen-burst-balloon::after{inset:3px;z-index:-1;background:#08080a;}\n.ss-cast-design .shonen-burst-tag{color:#f7f3e9;font-family:system-ui,sans-serif;font-weight:900;font-style:italic;letter-spacing:.07em;transform:none;border-bottom:2px solid var(--cast-color);padding-bottom:4px;margin-bottom:7px;}\n.ss-cast-design .shonen-burst-text{font-size:var(--cast-dialogue-size,14px);line-height:1.44;font-weight:800;text-align:left;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::before{background:#17171a;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::after{background:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-tag{color:#17171a;}\n/* Graphic speed-line accents sit outside the reading field and mirror with the actor. */\n.ss-cast-design .shonen-burst-card::before{content:\"\";position:absolute;z-index:0;top:12%;bottom:12%;left:0;width:29%;opacity:.65;background:repeating-linear-gradient(145deg,transparent 0 19px,var(--cast-color) 19px 21px,transparent 21px 25px);clip-path:polygon(0 4%,97% 21%,82% 80%,0 100%,0 77%,63% 52%,0 26%);pointer-events:none;}\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:auto;right:0;transform:scaleX(-1);}\n/* At narrow widths, preserve a genuine overlap instead of a 90px text column. */\n@container (max-width:430px){\n .ss-cast-design .shonen-burst-card{flex-direction:column;align-items:center;padding-inline:8px;}\n .ss-cast-design .shonen-burst-card::before,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:10%;right:auto;top:8px;bottom:auto;height:180px;width:80%;}\n .ss-cast-design[data-cast-preset=\"shonen-burst\"] .shonen-burst-figure{flex:none;width:min(70%,200px);height:218px;}\n .ss-cast-design .shonen-burst-balloon,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{flex:none;width:100%;margin:-28px 0 0;padding:19px 20px 21px;}\n}\n/* Manga SFX retains its pop-out punctuation and graphic offset shadow. */\n.ss-cast-design .manga-dialogue-bold{font-size:var(--cast-dialogue-size,14px);line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-floating-card{background:#08080a;border-color:#f5f1ea;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-speaker-name{color:#f5f1ea;}\n.ss-cast-design .manga-floating-card::before{background:#f4efe8;color:#17171a;border-color:#17171a;}\n/* OVA: bare outlined subtitles, with only the speaker metadata on a plaque. */\n.ss-cast-design .vhs-tracking-header{z-index:4;max-width:calc(100% - 20px);overflow-wrap:anywhere;text-shadow:0 1px 2px #000,1px 0 #000,-1px 0 #000,0 -1px #000;font-size:11px;}\n.ss-cast-design .vhs-speaker-tag{display:inline-block;background:#efede8;color:#111;padding:3px 8px;margin:0 0 6px;border-radius:2px;letter-spacing:.08em;}\n.ss-cast-design .vhs-yellow-sub{--ova-outline:#08080a;font-size:var(--cast-dialogue-size,14px);text-shadow:1px 1px var(--ova-outline),-1px -1px var(--ova-outline),1px -1px var(--ova-outline),-1px 1px var(--ova-outline),0 2px 5px #0009;line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-yellow-sub{--ova-outline:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-speaker-tag{background:#151519;color:#fff;}\n/* Paper stationery, with two genuine stock treatments (not voice washes). */\n.ss-cast-design .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#8e76530a 0 1px,transparent 1px 5px),linear-gradient(135deg,#fff8ec,#e8d9c1);border:1px solid #c5b497;padding:16px 19px 18px;}\n.ss-cast-design .atelier-overlap .washi-tape-strip{background:repeating-linear-gradient(125deg,#b5a17c9c 0 5px,#e5d7b59c 5px 10px);width:82px;}\n.ss-cast-design .atelier-overlap .washi-meta{gap:8px;flex-wrap:wrap;border-bottom:1px solid #9e89736b;padding-bottom:5px;}\n.ss-cast-design .atelier-overlap .washi-stamp{color:#6f554c;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#d4c5a60d 0 1px,transparent 1px 5px),linear-gradient(135deg,#10100e,#191510);border-color:#98876b;color:#f6e6cd;}\n.ss-cast-design .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#8e76530d 0 1px,transparent 1px 5px),#f8efda;padding:23px 20px 16px 30px;}\n.ss-cast-design .atelier-overlap .strip-docket::before{content:\"\";position:absolute;top:9px;bottom:9px;left:10px;width:9px;background:radial-gradient(circle at 4px 5px,#6a594d 0 2px,transparent 2.5px) 0 0/9px 15px repeat-y;border-right:1px dashed #99816a;pointer-events:none;}\n.ss-cast-design .atelier-overlap .docket-label{border-bottom:1px dashed #99816a;padding-bottom:7px;margin-bottom:8px;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#c4b2930e 0 1px,transparent 1px 5px),#12110f;color:#f8efda;}\n/* Cyber: a segmented communications instrument, not a tinted rectangle. */\n.ss-cast-design .atelier-overlap .strip-cyber{--telemetry:#8fd8c7;--telemetry-edge:#42665e;--telemetry-shell:#10191d;--telemetry-field:#060a0c;background:var(--telemetry-shell);border:1px solid var(--telemetry-edge);border-inline:6px solid var(--telemetry-edge);padding:10px 14px 8px;box-shadow:inset 0 0 0 3px var(--telemetry-field),0 7px 18px #0008;clip-path:polygon(0 9px,9px 0,calc(100% - 9px) 0,100% 9px,100% calc(100% - 9px),calc(100% - 9px) 100%,9px 100%,0 calc(100% - 9px));}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{background:var(--telemetry-field);color:var(--telemetry);border-bottom:1px solid var(--telemetry-edge);padding:6px 7px;gap:6px;flex-wrap:wrap;letter-spacing:.09em;}\n.ss-cast-design .atelier-overlap .cyber-pulse{background:var(--telemetry);}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{background:var(--telemetry-field);border-inline:2px solid var(--telemetry-edge);padding:8px 10px;font-family:ui-monospace,monospace;font-weight:500;line-height:1.55;color:#e2f8ef;}\n.ss-cast-design .atelier-overlap .cyber-rail{display:flex;justify-content:flex-end;align-items:center;gap:10px;color:var(--telemetry);font:10px/1.2 ui-monospace,monospace;margin-top:6px;}\n.ss-cast-design .atelier-overlap .cyber-rail::before{content:\"\";height:4px;flex:1;background:repeating-linear-gradient(90deg,var(--telemetry-edge) 0 9px,transparent 9px 13px);}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber{--telemetry:#174f48;--telemetry-edge:#74968f;--telemetry-shell:#dbe8e5;--telemetry-field:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber .cyber-top-telemetry{color:var(--telemetry);}\n/* Capsule: real portrait medallion, fixed circular shape even with long prose. */\n.ss-cast-design .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#111319,#090a0d 65%);border:1px solid #777e89;border-radius:34px;padding:12px 19px 13px 13px;gap:13px;align-items:center;box-shadow:inset 0 1px 0 #ffffff24,0 8px 20px #0008;}\n.ss-cast-design .atelier-overlap .capsule-badge{width:52px;height:52px;flex:0 0 52px;background:var(--cast-badge-image,none) center 6%/200% auto no-repeat,radial-gradient(circle at 50% 30%,#677481,#272c35);border:2px solid #d1d7df;box-shadow:0 0 0 3px #080a0e,0 5px 12px #0008;}\n.ss-cast-design .atelier-overlap .capsule-name{color:#d5dce5;letter-spacing:.09em;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#fff,#dce1e7);border-color:#9da5b0;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .capsule-name{color:#333a44;}\n/* Origami: folded ribbon ends and a layered crease, with a flat safe text field. */\n.ss-cast-design .atelier-overlap .strip-origami{--fold-face:#111218;--fold-edge:#777f8e;--fold-back:#3e4859;isolation:isolate;background:var(--fold-face);border:0;border-block:1px solid var(--fold-edge);width:calc(100% - 44px);padding:12px 19px 17px;box-shadow:0 8px 15px #0006;}\n.ss-cast-design .atelier-overlap .strip-origami::before,.ss-cast-design .atelier-overlap .strip-origami::after{content:\"\";position:absolute;z-index:-1;top:8px;bottom:-9px;width:22px;background:linear-gradient(140deg,var(--fold-back) 0 48%,var(--fold-edge) 49% 51%,var(--fold-back) 52%,var(--fold-edge) 53% 55%,var(--fold-back) 56%);clip-path:polygon(0 0,100% 10px,100% calc(100% - 10px),0 100%,5px 50%);pointer-events:none;}\n.ss-cast-design .atelier-overlap .strip-origami::before{left:-17px;}\n.ss-cast-design .atelier-overlap .strip-origami::after{right:-17px;transform:scaleX(-1);}\n.ss-cast-design .atelier-overlap .origami-crest{position:relative;left:auto;top:auto;display:table;max-width:100%;margin:-22px 0 8px;padding:5px 15px;background:linear-gradient(120deg,#ded8c8 0 80%,#a69a82 81%);color:#211e1a;clip-path:polygon(0 0,100% 0,calc(100% - 10px) 100%,0 100%);letter-spacing:.08em;box-shadow:none;}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{border-top:1px solid var(--fold-edge);padding-top:8px;font-weight:500;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-origami{--fold-face:#fff;--fold-edge:#9d9587;--fold-back:#c1b4a0;}\n@container(max-width:350px){\n .ss-cast-design .atelier-overlap .strip-capsule{padding:10px 13px;gap:10px;}\n .ss-cast-design .atelier-overlap .capsule-badge{width:40px;height:40px;flex-basis:40px;}\n .ss-cast-design .atelier-overlap .strip-origami{width:calc(100% - 38px);padding-inline:12px;}\n .ss-cast-design .atelier-overlap .strip-cyber{padding-inline:8px;}\n .ss-cast-design[data-cast-preset=\"manga-sfx\"] .manga-floating-card{padding-inline:13px;}\n}\n\n/* Cast atmosphere compositor: background paint only, separate actor light. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated {\n  --world:var(--cast-atmosphere-wash),var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);\n}\n/* The world stage also contains dialogue and actors: grade only its background paint.\n   Other scene presets already have dedicated scenery elements. Preserve their intrinsic filters. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world{background-image:none;isolation:isolate}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world::before{content:\"\";position:absolute;inset:0;height:auto;z-index:-1;pointer-events:none;background-image:var(--world);background-size:cover;background-position:center;filter:var(--cast-atmosphere-scene,none);border-radius:inherit}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo{filter:var(--cast-atmosphere-scene,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .film-cell{filter:var(--cast-atmosphere-scene,none) contrast(1.1) brightness(.85)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-world{filter:var(--cast-atmosphere-scene,none) grayscale(1) contrast(1.15) brightness(.92)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo-rebellion{filter:var(--cast-atmosphere-scene,none) saturate(.9) contrast(.96)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none) grayscale(1) contrast(1.12)}\n/* No continuous effects, no layout animations, no full-card/dialogue filters. */\n@media (prefers-reduced-motion:no-preference){\n .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{transition:filter 180ms ease-out}\n @starting-style { .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{filter:none} .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .comic-actor img[data-cast-asset]{filter:grayscale(1) contrast(1.12)} }\n .ss-cast-design[data-cast-atmosphere-animation=\"true\"] .atelier-curated .actor img[data-cast-asset]{animation:ss-cast-atmosphere-reveal 220ms ease-out both}\n}\n@keyframes ss-cast-atmosphere-reveal{from{opacity:.82}to{opacity:1}}\n";
 const CAST_PRESENTATION_SIDE_CSS = ".ss-cast-design[data-cast-side=\"left\"],\n.ss-cast-design[data-cast-side=\"right\"] {display:block;max-width:100%;width:min(100%,var(--cast-stage-width,560px))}\n.ss-cast-design[data-cast-side=\"left\"] {margin-left:0!important;margin-right:auto!important}\n.ss-cast-design[data-cast-side=\"right\"] {margin-left:auto!important;margin-right:0!important}\n.ss-cast-design[data-cast-side=\"left\"] .ss-cast-preset-inner>*,\n.ss-cast-design[data-cast-side=\"left\"] .ss-cast-preset-inner>.cast-look {margin-left:0!important;margin-right:auto!important}\n.ss-cast-design[data-cast-side=\"right\"] .ss-cast-preset-inner>*,\n.ss-cast-design[data-cast-side=\"right\"] .ss-cast-preset-inner>.cast-look {margin-left:auto!important;margin-right:0!important}\n/* Image-left horizontal layouts: switch the image to the right by reversing\n   the layout flow. Children retain normal left-to-right text direction. */\n.ss-cast-design[data-cast-side=\"right\"] :is(.manga-core,.polaroid,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.persona-card,.cyber-body,.manga-panel-card,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.editorial-dissolve-card,.gothic-card,.cockpit-hud-body,.terminal-body,.lookbook-card,.bleed-letterbox-card,.shonen-burst-card,.washi-scrap-card,.tag-chamfered-card) {direction:rtl}\n.ss-cast-design[data-cast-side=\"right\"] :is(.manga-core,.polaroid,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.persona-card,.cyber-body,.manga-panel-card,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.editorial-dissolve-card,.gothic-card,.cockpit-hud-body,.terminal-body,.lookbook-card,.bleed-letterbox-card,.shonen-burst-card,.washi-scrap-card,.tag-chamfered-card)>* {direction:ltr}\n/* These presets are drawn with artwork on the right by default. */\n.ss-cast-design[data-cast-side=\"left\"] :is(.manga-panel-box,.terminal-console-card) {direction:rtl}\n.ss-cast-design[data-cast-side=\"left\"] :is(.manga-panel-box,.terminal-console-card)>* {direction:ltr}\n/* A cutout must remain in front of the speech plate when the overlap flips. */\n.ss-cast-design[data-cast-side=\"right\"] .overlap-popout-figure,\n.ss-cast-design[data-cast-side=\"right\"] .overlap-angled-figure {margin-right:0;margin-left:-26px}\n.ss-cast-design[data-cast-side=\"right\"] .overlap-popout-body,\n.ss-cast-design[data-cast-side=\"right\"] .overlap-angled-banner {padding-left:24px;padding-right:46px}\n/* Nameplates remain legible and quotes are never mirrored. */\n.ss-cast-design[data-cast-side=\"left\"] [data-swarm-cast-dialogue],\n.ss-cast-design[data-cast-side=\"right\"] [data-swarm-cast-dialogue] {direction:ltr;unicode-bidi:normal}\n/* A few cinematic compositions position their art absolutely or stack it over\n   a plate. Move the ART BAY, never flip the image or its speech text. */\n.ss-cast-design[data-cast-side=\"left\"] .overlap-vn-figure {left:0;right:auto}\n.ss-cast-design[data-cast-side=\"right\"] .overlap-vn-figure {right:0;left:auto}\n.ss-cast-design[data-cast-side=\"right\"] :is(.tag-lanyard-body,.tag-slide-mount-card){direction:rtl}\n.ss-cast-design[data-cast-side=\"right\"] :is(.tag-lanyard-body,.tag-slide-mount-card)>*{direction:ltr}\n.ss-cast-design[data-cast-side=\"right\"] .cinematic-bg-art{left:auto;right:0;mask-image:linear-gradient(to left,#000 40%,transparent 100%);-webkit-mask-image:linear-gradient(to left,#000 40%,transparent 100%)}\n.ss-cast-design[data-cast-side=\"right\"] .cinematic-content{margin-left:0;margin-right:auto;padding-left:32px;padding-right:0;text-align:left}\n/* Manga SFX is an illustrated unit, not three independently positioned widgets.\n   Stage Left/Right moves the outer preset; never recompose its artwork, card\n   and SFX mark. This preserves gallery geometry at real message widths. */\n.ss-cast-design[data-cast-side=\"left\"] :is(.versus-figure-stage,.vhs-figure-pane,.open-horizon-figure){justify-content:flex-start}\n.ss-cast-design[data-cast-side=\"right\"] :is(.versus-figure-stage,.vhs-figure-pane,.open-horizon-figure){justify-content:flex-end}\n.ss-cast-design[data-cast-side=\"left\"] .tarot-arch-frame{align-self:flex-start}\n.ss-cast-design[data-cast-side=\"right\"] .tarot-arch-frame{align-self:flex-end}\n\n/* Material Edition: stage side flips the finished *scene arrangement*, without\n   mirroring portraits, lettering, or changing the authored caption color. */\n.ss-cast-design[data-cast-side=\"right\"] :is(.r-popout,.r-angle,.r-messenger,.r-badge-main,.r-comms-body,.r-rpg-battle,.r-standee,.r-folio-border,.r-mecha-body,.r-terminal-content,.r-cinema){direction:rtl;}\n.ss-cast-design[data-cast-side=\"right\"] :is(.r-popout,.r-angle,.r-messenger,.r-badge-main,.r-comms-body,.r-rpg-battle,.r-standee,.r-folio-border,.r-mecha-body,.r-terminal-content,.r-cinema)>*{direction:ltr;}\n.ss-cast-design[data-cast-side=\"right\"] .r-popout-figure{margin-right:0;margin-left:-40px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-popout-note{padding-left:18px;padding-right:38px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-angle-panel{margin-left:0;margin-right:-17px;padding-left:24px;padding-right:40px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-messenger-thread{border-radius:17px 17px 5px 17px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-messenger-thread::before{left:auto;right:-10px;transform:scaleX(-1);}\n.ss-cast-design[data-cast-side=\"right\"] .r-standee-art{margin-right:0;margin-left:-15px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-cinema-figure{mask-image:linear-gradient(to left,#000 65%,transparent);}\n.ss-cast-design[data-cast-side=\"right\"] .r-vn-figure{left:auto;right:26px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-vn-script{padding-left:18px;padding-right:190px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-vn-speaker{left:auto;right:188px;max-width:calc(100% - 200px);}\n@container (max-width:370px){\n .ss-cast-design[data-cast-side=\"right\"] .r-vn-figure{right:5px;}\n .ss-cast-design[data-cast-side=\"right\"] .r-vn-script{padding-left:11px;padding-right:125px;}\n .ss-cast-design[data-cast-side=\"right\"] .r-vn-speaker{right:124px;max-width:calc(100% - 133px);}\n .ss-cast-design[data-cast-side=\"right\"] .r-popout-figure{margin-left:-20px;}\n .ss-cast-design[data-cast-side=\"right\"] .r-popout-note{padding-left:10px;padding-right:24px;}\n}\n";
 function castPresentationTemplate(style, options, escape) {
     const preset = CAST_PRESENTATION_INDEX.get(style);
@@ -957,6 +1001,61 @@ function castPresentationTemplate(style, options, escape) {
     const badgeStyle = style === 'overlap-capsule' && badgeSrc ? `--cast-badge-image:url(${JSON.stringify(badgeSrc)});` : '';
     const badgeAttr = defaultSrc ? ` data-cast-default-image="${safe(defaultSrc)}"` : '';
     return `<span data-swarm-cast="${safe(options.key)}" data-cast-preset="${safe(style)}" data-cast-ink="${ink}" data-cast-side="${options.side || "auto"}" data-cast-crop-enabled="${crop.enabled}" class="ss-cast-design"${moodAttrs}${badgeAttr} style="${safe(badgeStyle)}${world}${atmosphere?.css || ""}--cast-stage-width:${castPresentationStageWidth(style)}px;--cast-voice:${col};--cast-color:color-mix(in srgb,var(--cast-voice) 30%,#b6afbb);--speaker:${col};--cast-crop-x:${crop.x}%;--cast-crop-y:${crop.y}%;--cast-crop-scale:${crop.enabled ? crop.zoom : 1};"><span class="ss-cast-preset-inner">${tinted}</span></span>`;
+}
+const CAST_LOCATION_VARIANTS = [
+    "daylight",
+    "dawn",
+    "golden-hour",
+    "moonlight",
+    "overcast",
+    "rain",
+    "snow",
+    "fog"
+];
+function castLocationVariant(value) {
+    return CAST_LOCATION_VARIANTS.find((key)=>key === value);
+}
+function cleanCastLocationVariants(value) {
+    const raw = recipeRecord(value), result = {};
+    for (const key of CAST_LOCATION_VARIANTS){
+        const id = castKey(raw[key]);
+        if (id) result[key] = id;
+    }
+    return result;
+}
+function castLocationImageIds(bg) {
+    return [
+        ...new Set([
+            bg.id,
+            ...Object.values(bg.variants || {})
+        ])
+    ];
+}
+function castLocationImage(bg, lighting, weather) {
+    if (!bg) return undefined;
+    const wet = castLocationVariant(weather), light = castLocationVariant(lighting);
+    if (wet && [
+        "rain",
+        "snow",
+        "fog"
+    ].includes(wet) && bg.variants?.[wet]) return {
+        id: bg.variants[wet],
+        nativeLighting: false,
+        condition: wet
+    };
+    if (light && ![
+        "rain",
+        "snow",
+        "fog"
+    ].includes(light) && bg.variants?.[light]) return {
+        id: bg.variants[light],
+        nativeLighting: true,
+        condition: light
+    };
+    return {
+        id: bg.id,
+        nativeLighting: false
+    };
 }
 function cleanCastGenesisSettings(value) {
     const raw = recipeRecord(value);
@@ -1020,6 +1119,18 @@ const CAST_ATMOSPHERES = [
     {
         key: "none",
         name: "Original",
+        a: "#ffffff",
+        b: "#ffffff",
+        brightness: 1,
+        sceneBrightness: 1,
+        contrast: 1,
+        saturation: 1,
+        sepia: 0,
+        hue: 0
+    },
+    {
+        key: "daylight",
+        name: "Daylight",
         a: "#ffffff",
         b: "#ffffff",
         brightness: 1,
@@ -1155,7 +1266,7 @@ function castAtmosphereKey(value) {
     const key = typeof value === "string" ? value.toLowerCase() : "";
     return CAST_ATMOSPHERES.find((item)=>item.key === key)?.key || "";
 }
-function castAtmosphereVisual(key, settings) {
+function castAtmosphereVisual(key, settings, nativeLighting = false) {
     const prefs = cleanCastAtmosphereSettings(settings), palette = CAST_ATMOSPHERES.find((item)=>item.key === castAtmosphereKey(key));
     if (!prefs.enabled || !palette || palette.key === "none" || prefs.intensity === 0) return null;
     const a = palette.key === "custom" ? prefs.colorA : palette.a, b = palette.key === "custom" ? prefs.colorB : palette.b;
@@ -1164,7 +1275,7 @@ function castAtmosphereVisual(key, settings) {
     const css = `--cast-atmosphere-wash:linear-gradient(145deg,${mix(a, 38)} 0%,${mix(a, 10)} 48%,${mix(b, 46)} 100%),linear-gradient(0deg,${mix(b, 16)},${mix(a, 8)});--cast-atmosphere-scene:brightness(${round(1 + (palette.sceneBrightness - 1) * t)}) contrast(${round(1 + (palette.contrast - 1) * t)}) saturate(${round(1 + (palette.saturation - 1) * t)});--cast-atmosphere-actor:brightness(${round(1 + (palette.brightness - 1) * actor)}) saturate(${round(1 + (palette.saturation - 1) * actor)}) sepia(${round(palette.sepia * actor)}) hue-rotate(${round(palette.hue * actor)}deg) contrast(${round(1 + (palette.contrast - 1) * actor * .65)});`;
     return {
         key: palette.key,
-        css,
+        css: css + (nativeLighting || palette.key === "daylight" ? "--cast-atmosphere-wash:linear-gradient(transparent,transparent);--cast-atmosphere-scene:brightness(1);" : ""),
         transitions: prefs.transitions,
         animations: prefs.animations
     };
@@ -1250,11 +1361,16 @@ function cleanCastBackgrounds(value) {
     for (const item of items){
         const key = castKey(item?.key).toLowerCase(), id = castKey(item?.id);
         if (!key || key === "none" || !id || result.some((bg)=>bg.key === key)) continue;
+        const variants = cleanCastLocationVariants(item.variants);
+        for (const condition of CAST_LOCATION_VARIANTS)if (variants[condition] === id) delete variants[condition];
         result.push({
             key,
             id,
             name: String(item.name || key).slice(0, 80),
-            aliases: []
+            aliases: [],
+            ...Object.keys(variants).length ? {
+                variants
+            } : {}
         });
     }
     const reserved = new Set(result.map((bg)=>bg.key));
@@ -1965,6 +2081,7 @@ function castBackgroundRequests(content) {
     return result;
 }
 function stripCastBackgroundRequests(content, hideIncomplete = false) {
+    if (!/<swarm-background=/i.test(content)) return content;
     return content.split(/(```[\s\S]*?```|`[^`\n]*`|<!--[\s\S]*?-->|<payload>[\s\S]*?<\/payload>|<swarm-cast=[\s\S]*?<\/swarm-cast>)/gi).map((part, index)=>{
         if (index % 2) return part;
         let cursor = 0, result = "";
@@ -1980,7 +2097,7 @@ function stripCastBackgroundRequests(content, hideIncomplete = false) {
 }
 function castRenderIslands(content) {
     content = stripCastBackgroundRequests(content, true);
-    if (!content || !/<(?:swarm-cast|\/swarm-cast)/i.test(content)) return content;
+    if (!content || !/(?:<|&lt;)(?:swarm-cast|\/swarm-cast)/i.test(content)) return content;
     const escape = (text)=>text.replace(/[&<>"']/g, (c)=>({
                 "&": "&amp;",
                 "<": "&lt;",
@@ -2047,7 +2164,7 @@ function castLiteralPart(content) {
     }
     return result + content.slice(cursor);
 }
-function renderCastTags(content, library, escape) {
+function renderCastTags(content, library, escape, weather = "") {
     const assets = new Map();
     const ambiguous = new Set();
     for (const member of castMembers(library))for (const [label, image] of Object.entries(member.images)){
@@ -2087,7 +2204,11 @@ function renderCastTags(content, library, escape) {
         const caption = escape(`${member.name} · ${label}`), src = `/api/v1/images/${encodeURIComponent(image.id)}`;
         const side = member.presentationSide;
         const group = library.groups.find((item)=>item.id === member.groupId);
-        const background = backgroundKey === "none" ? undefined : group?.backgrounds.find((bg)=>bg.key === backgroundKey || bg.aliases.includes(backgroundKey)) || group?.backgrounds.find((bg)=>bg.key === group.defaultBackground);
+        const location = backgroundKey === "none" ? undefined : group?.backgrounds.find((bg)=>bg.key === backgroundKey || bg.aliases.includes(backgroundKey)) || group?.backgrounds.find((bg)=>bg.key === group.defaultBackground);
+        const visual = castAtmosphereVisual(atmosphereKey, group?.atmosphere), resolved = castLocationImage(location, visual?.key, weather), background = location && resolved ? {
+            ...location,
+            id: resolved.id
+        } : location;
         const outfit = member.wardrobes ? wardrobeKey ? castWardrobes(member).find((row)=>row.key === wardrobeKey) : castWardrobeForAsset(member, asset.label)?.wardrobe || castWardrobes(member)[0] : undefined;
         const defaultImage = outfit ? member.images[outfit.slots[outfit.defaultExpression]] : member.images[member.defaultExpression] || member.images.neutral;
         const defaultSrc = defaultImage ? `/api/v1/images/${encodeURIComponent(defaultImage.id)}` : src;
@@ -2099,7 +2220,7 @@ function renderCastTags(content, library, escape) {
             name: member.name,
             label,
             side,
-            atmosphere: castAtmosphereVisual(atmosphereKey, group?.atmosphere),
+            atmosphere: castAtmosphereVisual(atmosphereKey, group?.atmosphere, resolved?.nativeLighting),
             dialogue: captured.dialogue ? escape(castDialogue(captured.dialogue)) : "",
             color: captured.color,
             crop: member.crop
@@ -2570,6 +2691,7 @@ function stageSceneCue(state, cue) {
     else if (cue.kind === 'weather') state.weather = cue.effect;
 }
 function stageSceneHistory(state, source) {
+    if (!/<swarm-cast=|\[\[(?:scene|lighting|atmosphere|stage-fx):|<(?:atmosphere|stage-fx)\s/i.test(source)) return;
     for (const unit of theaterLiveUnits(source + '\n\n')){
         const cue = stageCueSpans(unit)[0]?.cue;
         if (cue) {
@@ -2611,21 +2733,14 @@ let fallbackRequestIdCounter = 0;
 let hostRequestUuid;
 function bindRequestUuid(ctx) {
     const uuid = ctx.uuid;
-    const generate = uuid ? ()=>uuid.v4() : undefined;
+    const generate = typeof uuid?.v4 === "function" ? ()=>uuid.v4() : undefined;
     hostRequestUuid = generate;
     return ()=>{
         if (hostRequestUuid === generate) hostRequestUuid = undefined;
     };
 }
-function createRequestId(cryptoApi = globalThis.crypto) {
+function createRequestId() {
     if (hostRequestUuid) return hostRequestUuid();
-    if (typeof cryptoApi?.getRandomValues === "function") {
-        const bytes = cryptoApi.getRandomValues(new Uint8Array(16));
-        bytes[6] = bytes[6] & 0x0f | 0x40;
-        bytes[8] = bytes[8] & 0x3f | 0x80;
-        const hex = Array.from(bytes, (byte)=>byte.toString(16).padStart(2, "0")).join("");
-        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-    }
     fallbackRequestIdCounter += 1;
     return `swarm-studio-${Date.now().toString(36)}-${fallbackRequestIdCounter.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -3711,6 +3826,10 @@ const STYLES = `
 .ss-saved-style-editor { display:flex; flex-direction:column; gap:13px; min-height:0; overflow:auto; }
 .ss-style-selection { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; align-items:end; }
 .ss-style-selection p { grid-column:1/-1; margin:0; }
+.ss-style-active-status { padding:7px 9px; border:1px solid var(--ss-outline); border-radius:8px; font-size:11px; overflow-wrap:anywhere; }
+.ss-style-active-status[data-active="true"],.ss-button[data-applied="true"] { border-color:var(--ss-accent-line); background:var(--ss-accent-soft); color:var(--ss-text); }
+.ss-active-style-pill { max-width:100%; overflow-wrap:anywhere; }
+.ss-style-provenance-value { white-space:pre-wrap; overflow-wrap:anywhere; margin:4px 0 12px; }
 .ss-style-columns,.ss-style-composition { display:grid; gap:10px; }
 .ss-style-composition h3 { font-size:11px; color:var(--ss-text); margin:0; }
 .ss-saved-style-editor label { text-transform:none; letter-spacing:normal; font-size:11px; }
@@ -4484,7 +4603,42 @@ const STYLES = `
 .ss-expression-config-copy { display:grid; min-width:150px; gap:5px; }
 .ss-expression-config-copy strong { font-size:12px; }
 .ss-expression-config-copy p { margin:0; font-size:11px; }
+.ss-expression-recipe-summary { flex:1 1 240px; min-width:0; overflow-wrap:anywhere; }
+.ss-expression-recipe-note { overflow-wrap:anywhere; white-space:normal; font-size:11px; }
 .ss-expression-config > .ss-expression-model-setup { max-width:none; }
+/* Stable recipe selector and compact processing inspector. */
+.ss-expression-config.ss-expression-enhance-config { display:grid; grid-template-columns:minmax(0,280px) minmax(0,1fr); align-items:start; gap:16px; padding:12px 14px; }
+.ss-expression-config.ss-expression-enhance-manual-only { grid-template-columns:minmax(0,1fr); }
+.ss-expression-recipe-controls,.ss-expression-enhance-body { min-width:0; display:grid; gap:6px; }
+.ss-expression-recipe-picker { display:grid; grid-template-columns:minmax(0,1fr) 36px; gap:6px; align-items:end; }
+.ss-expression-enhance-config .ss-field { min-width:0; max-width:none; }
+.ss-expression-recipe-picker .ss-select { min-height:36px; }
+.ss-expression-recipe-picker .ss-expression-recipe-refresh { width:36px; height:36px; min-height:36px; padding:0; display:grid; place-items:center; }
+.ss-expression-recipe-refresh svg { width:15px; height:15px; }
+.ss-expression-recipe-controls > p { margin:0; }
+.ss-expression-enhance-body { border-left:1px solid var(--ss-border-subtle); padding-left:16px; }
+.ss-expression-enhance-manual-only .ss-expression-enhance-body { padding-left:0; border-left:0; }
+.ss-expression-enhance-manual { grid-template-columns:minmax(0,1fr) minmax(0,148px); align-items:start; gap:8px 14px; }
+.ss-expression-enhance-manual:not(:has(> .ss-field)) { grid-template-columns:minmax(0,1fr); }
+.ss-expression-enhance-config .ss-expression-upscale-check { display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-rows:auto auto; align-items:center; gap:4px 8px; padding:0 0 0 9px; border-width:0 0 0 2px; border-radius:0; background:transparent; box-shadow:none; }
+.ss-expression-enhance-config .ss-expression-upscale-check > strong { grid-column:1; grid-row:1; }
+.ss-expression-enhance-config .ss-expression-upscale-check > p { grid-column:1/-1; grid-row:2; }
+.ss-expression-enhance-config .ss-expression-upscale-check > .ss-expression-model-details { grid-column:2; grid-row:1; justify-self:start; }
+.ss-expression-enhance-config .ss-expression-upscale-check .ss-button { min-height:27px; padding:4px 8px; }
+.ss-expression-enhance-config .ss-expression-recipe-summary { gap:4px; }
+.ss-expression-enhance-config .ss-expression-recipe-chain { color:var(--ss-text); font-size:11px; line-height:1.5; }
+.ss-expression-enhance-note { grid-column:1/-1; margin:0; font-size:11px; }
+@container expression-workshop (max-width:850px) {
+  .ss-expression-config.ss-expression-enhance-config { grid-template-columns:minmax(0,1fr); gap:10px; padding:10px 12px; }
+  .ss-expression-recipe-picker { max-width:360px; }
+  .ss-expression-enhance-body { border-left:0; padding-left:0; border-top:1px solid var(--ss-border-subtle); padding-top:10px; }
+  .ss-expression-enhance-manual-only .ss-expression-enhance-body { border-top:0; padding-top:0; }
+}
+@container expression-workshop (max-width:520px) {
+  .ss-expression-enhance-manual { grid-template-columns:minmax(0,1fr); }
+  .ss-expression-enhance-manual > .ss-field { max-width:180px; }
+}
+
 .ss-expression-naming { display:grid; grid-template-columns:minmax(0,240px) minmax(110px,1fr); align-items:end; gap:14px; flex:1 1 470px; min-width:0; }
 .ss-expression-naming .ss-field { min-width:0; }
 .ss-expression-naming-example { display:grid; justify-items:start; align-content:end; gap:7px; min-width:0; }
@@ -4766,6 +4920,14 @@ const STYLES = `
 .ss-library-pagination { display:flex; align-items:center; gap:6px; white-space:nowrap; }
 .ss-library-pagination .ss-history-page-label { font-size:10px; color:var(--ss-muted); }
 .ss-library-folder-query { width:100%; }
+.ss-library-usage-filter { display:flex; flex-wrap:wrap; align-items:center; gap:7px; min-width:0; font-size:11px; color:var(--ss-muted); }
+.ss-library-usage-filter[hidden] { display:none; }
+.ss-shell .ss-library-usage-filter .ss-input { width:auto; min-width:112px; max-width:100%; min-height:30px; padding:4px 7px; }
+.ss-library-usage-tag { position:absolute; bottom:7px; left:7px; max-width:calc(100% - 14px); z-index:3; padding:3px 6px; border:1px solid #ffffff24; border-radius:5px; background:#0a0b0de8; color:#d0cfd5; font-size:10px; line-height:1.25; pointer-events:none; }
+.ss-library-usage-tag[data-usage='cast'] { color:#bdb1ff; }
+.ss-library-usage-tag[data-usage='original'] { color:#e8c48d; }
+.ss-library-usage-tag[data-usage='unchecked'] { color:#a9a9b0; }
+
 .ss-library-selectbar {
   min-width:0; display:flex; align-items:center; flex-wrap:wrap; gap:7px;
   padding:8px clamp(12px,2.5vw,32px); border-bottom:1px solid var(--ss-border-subtle);
@@ -5248,6 +5410,9 @@ html[data-ios-pwa] .ss-output-library { position: absolute; }
     inset: auto !important;
     transform: none !important;
     margin: 0 !important;
+  }
+  .ss-launcher-actions .ss-launcher-theater-button {
+    grid-column: 1 / -1;
   }
   .ss-launcher-actions .ss-launcher-visuals-button {
     grid-column: 1 / -1;
@@ -5837,6 +6002,13 @@ html[data-ios-pwa] .ss-output-library { position: absolute; }
   /* Host accent flows through naturally; explicit Studio swatches take priority. */
 /* Inline generated-image ownership: retain contain-independent chat surface crops. */
 img[data-swarm-studio-slot] { display: block !important; width: 100% !important; height: 100% !important; min-width: 100% !important; min-height: 100% !important; max-width: none !important; max-height: none !important; object-fit: cover !important; object-position: center !important; }
+/* Display-only inline CG anchors share the final figure's width and ratio. */
+[data-spindle-tag-display][data-ss-preview-owned="true"] { position:relative; display:block; overflow:hidden; border-radius:var(--lumiverse-radius,8px); background:var(--lumiverse-fill-subtle,#191820); }
+[data-spindle-tag-display][data-ss-preview-owned="true"][data-ss-preview-hidden="true"] { display:none !important; }
+html[data-swarm-studio-inline-scale="75"] [data-spindle-tag-display][data-ss-preview-owned="true"] { width:75% !important; margin-inline:auto !important; }
+html[data-swarm-studio-inline-scale="50"] [data-spindle-tag-display][data-ss-preview-owned="true"] { width:50% !important; margin-inline:auto !important; }
+[data-component="MessageContent"] figure[data-swarm-studio-display-ratio="true"] { overflow:hidden; min-height:0; }
+[data-component="MessageContent"] figure[data-swarm-studio-display-ratio="true"] > img[data-swarm-studio-slot] { position:absolute !important; inset:0 !important; max-height:none !important; margin:0 !important; border-radius:var(--lumiverse-radius,8px); }
 /* Existing inline image rendering (outside Studio modal). */
   figure[data-swarm-studio-image="true"] { position: relative; display: block; cursor: default; isolation: isolate; }
   html[data-swarm-studio-inline-scale="75"] figure[data-swarm-studio-image="true"] {
@@ -5879,6 +6051,7 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
     transform: translateY(-3px);
     transition: opacity .14s ease, transform .14s ease, border-color .14s ease;
   }
+  .ss-url-image-action[hidden] { display:none !important; }
   .ss-url-image-action { transform:translateX(-100%); transition:opacity .14s ease,border-color .14s ease; }
   .ss-url-image-action svg { width:15px; height:15px; }
   .ss-url-image-action:is(:hover,[aria-expanded='true']) { border-color:var(--ss-inline-accent); }
@@ -6359,6 +6532,7 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
 .ss-background-activity progress[value]::-webkit-progress-value { background:var(--ss-accent); border-radius:3px; }
 .ss-background-activity progress[value]::-moz-progress-bar { background:var(--ss-accent); border-radius:3px; }
 .ss-background-activity[data-state="error"] { border-color:#c17d8a; }
+.ss-background-retry { flex:none; font-size:11px; padding:5px 9px; min-height:28px; }
 .ss-mini-background-badge { position:absolute; right:3px; bottom:3px; min-width:16px; height:16px; padding:0 3px; border-radius:10px; display:grid; place-items:center; font:700 10px/1 system-ui; color:#16131e; background:var(--lumiverse-accent,#bfa6ef); border:1px solid #19161e; }
 .ss-mini-background-badge[hidden] { display:none!important; }
 .ss-mini-background-badge[data-state="ready"] { background:#87d8ad; }
@@ -6645,7 +6819,7 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
 .ss-edit-surface canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
 .ss-edit-surface canvas[data-edit="overlay"] { background:transparent; touch-action:none; cursor:crosshair; outline-offset:2px; }
 .ss-edit-surface canvas[data-tool="hand"] { cursor:grab; }
-.ss-edit-surface canvas:is([data-tool="brush"],[data-tool="erase"],[data-tool="liquify"]) { cursor:none; }
+.ss-edit-surface canvas:is([data-tool="brush"],[data-tool="erase"],[data-tool="liquify"],[data-tool="smudge"]) { cursor:none; }
 .ss-edit-brush-cursor { position:absolute; aspect-ratio:1; transform:translate(-50%,-50%); border:1px solid white; box-shadow:0 0 0 1px black; border-radius:50%; pointer-events:none; box-sizing:border-box; z-index:3; }
 .ss-edit-brush-cursor[hidden] { display:none!important; }
 .ss-edit-controls [data-op="selection-undo"] svg,.ss-edit-controls [data-op="selection-redo"] svg {width:13px;height:13px;flex:none;}
@@ -6669,10 +6843,15 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
 .ss-edit-tool-head { display:flex; gap:8px; align-items:center; }
 .ss-edit-tool-head .ss-edit-mark { width:32px; height:32px; }
 .ss-edit-tool-head h3 { margin:0; font-size:14px; }
+.ss-edit-controls .ss-edit-tool-head [data-op="layer-jump"] { margin-left:auto; width:34px; min-width:34px; flex:0 0 34px; }
 .ss-edit-controls small { color:var(--ss-muted); font-size:10px; }
 .ss-edit-tool-head small { color:var(--ss-accent); font-size:9px; letter-spacing:.12em; font-weight:700; }
 .ss-edit-controls p { color:var(--ss-muted); margin:0; font-size:11px; line-height:1.55; }
 .ss-edit-controls label { display:grid; gap:6px; font-size:11px; }
+.ss-edit-color-row { display:grid; grid-template-columns:36px minmax(0,1fr) 34px; gap:6px; align-items:center; }
+.ss-edit-color-row input[type="color"] { width:36px; height:34px; padding:2px; border:1px solid var(--ss-outline); border-radius:6px; background:transparent; }
+.ss-edit-color-row input[type="text"] { min-width:0; width:100%; box-sizing:border-box; height:34px; padding:5px 7px; border:1px solid var(--ss-outline); border-radius:6px; background:var(--ss-header-bg); color:inherit; font:inherit; }
+.ss-edit-color-row .ss-icon-button { width:34px; height:34px; }
 .ss-edit-controls label.ss-edit-check { display:flex; align-items:center; gap:6px; }
 .ss-edit-controls select { width:100%; }
 .ss-edit-range>span { display:flex; justify-content:space-between; }
@@ -6696,6 +6875,70 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
 .ss-edit-controls :is(.ss-edit-action-icon,.ss-edit-quiet-action,.ss-edit-clear-action):focus-visible { outline:2px solid var(--ss-accent); outline-offset:1px; }
 @media (pointer:coarse) { .ss-edit-controls .ss-edit-action-icon { min-height:44px; } .ss-edit-edge-row { grid-template-columns:minmax(0,1fr) 44px 44px; } }
 .ss-edit-controls .ss-button { white-space:normal; padding:7px 8px; font-size:11px; }
+.ss-edit-layers { display:grid; gap:8px; min-width:0; }
+ .ss-edit-controls .ss-edit-layer-heading { background:transparent; border-color:transparent; padding:3px 0; font-weight:600; }
+.ss-edit-layer-list { display:grid; gap:3px; padding:3px; border:1px solid var(--ss-outline); border-radius:7px; max-height:236px; overflow:auto; }
+.ss-edit-layer-row { display:grid; grid-template-columns:28px minmax(0,1fr) 28px; align-items:center; gap:2px; border:1px solid transparent; border-radius:5px; }
+.ss-edit-layer-row[data-active="true"] { border-color:var(--ss-accent-line); background:var(--ss-accent-soft); color:var(--ss-accent); }
+.ss-edit-controls .ss-edit-layer-select { display:flex; align-items:center; gap:6px; justify-content:flex-start; background:transparent; border:0; padding:3px 0; min-width:0; text-align:left; color:inherit; }
+.ss-edit-layer-select span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ss-edit-layer-select small { flex:none; font-size:10px; }
+.ss-edit-layer-thumb { flex:none; width:28px; height:28px; border-radius:3px; background:repeating-conic-gradient(#555 0% 25%,#303039 0% 50%) 0 0/10px 10px; }
+.ss-edit-controls .ss-edit-layer-icon { width:28px; min-width:0; height:32px; background:transparent; border-color:transparent; padding:0; }
+.ss-edit-layer-icon svg,.ss-edit-layer-toolbar svg { width:15px; height:15px; }
+.ss-edit-layer-toolbar { display:grid; grid-template-columns:repeat(4,auto) minmax(0,1fr) auto; align-items:center; gap:2px; }
+.ss-edit-layer-toolbar > span { grid-column:-3/-2; }
+.ss-edit-layer-toolbar [data-op="layer-menu"] { grid-column:-2/-1; }
+.ss-edit-controls .ss-edit-layer-toolbar .ss-icon-button { background:transparent; border-color:transparent; width:30px; min-width:0; padding:0; }
+.ss-edit-controls .ss-edit-layer-opacity { display:grid; grid-template-columns:auto minmax(0,1fr) 28px; gap:6px; align-items:center; font-size:11px; }
+.ss-edit-layer-opacity input[type="range"] { height:28px; margin:0; background:transparent; }
+.ss-edit-layer-opacity output { text-align:right; color:var(--ss-accent); }
+.ss-edit-layer-actions { display:grid; gap:3px; padding:5px; border:1px solid var(--ss-outline); border-radius:7px; }
+.ss-edit-layer-actions[hidden] { display:none; }
+.ss-edit-controls .ss-edit-layer-actions > .ss-button { justify-content:flex-start; background:transparent; border-color:transparent; text-align:left; }
+.ss-edit-controls .ss-edit-layer-actions [data-op="layer-delete"] { color:#e79eaa; }
+@media (pointer:coarse) { .ss-edit-layer-row { grid-template-columns:44px minmax(0,1fr) 44px; } .ss-edit-controls .ss-edit-layer-icon,.ss-edit-controls .ss-edit-layer-toolbar .ss-icon-button { width:44px; min-height:44px; } .ss-edit-layer-select { min-height:44px; } }
+.ss-edit-surface { isolation:isolate; overflow:hidden; }
+.ss-edit-surface canvas[data-layer-id] { pointer-events:none; }
+.ss-edit-surface canvas[data-tool="move"] { cursor:move; }
+.ss-edit-layers input,.ss-edit-controls input[type="number"] { min-width:0; width:100%; box-sizing:border-box; }
+.ss-edit-anchor { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
+.ss-edit-anchor .ss-button[aria-pressed="true"] { background:var(--ss-accent-soft); border-color:var(--ss-accent-line); color:var(--ss-accent); }
+
+/* Inspector drawers: independent rail, no stacked property/layer bodies. */
+.ss-edit-body { grid-template-columns:54px minmax(0,1fr) 268px 54px; }
+.ss-edit-workspace[data-edit-drawer="none"] .ss-edit-body { grid-template-columns:54px minmax(0,1fr) 0 54px; }
+.ss-edit-inspector-rail { display:flex; flex-direction:column; align-items:center; gap:6px; padding:9px 5px; background:var(--ss-header-bg); border-left:1px solid var(--ss-outline); min-width:0; }
+.ss-edit-inspector-rail .ss-icon-button { width:39px; height:39px; padding:0; }
+.ss-edit-inspector-rail [aria-expanded="true"] { color:var(--ss-accent); background:var(--ss-accent-soft); border-color:var(--ss-accent-line); }
+.ss-edit-controls { grid-column:3; }
+.ss-edit-controls[hidden],.ss-edit-inspector-page[hidden],.ss-edit-pen-preview[hidden] { display:none!important; }
+.ss-edit-inspector-page { display:flex; flex-direction:column; gap:11px; min-width:0; }
+.ss-edit-inspector-rail { grid-column:4; }
+.ss-edit-inspector-page[data-inspector-panel="layers"] { min-height:0; height:100%; }
+.ss-edit-layers { display:flex; flex-direction:column; flex:1; min-height:0; }
+.ss-edit-layers > :not(.ss-edit-layer-list) { flex:none; }
+.ss-edit-layers .ss-edit-layer-list { flex:0 1 auto; min-height:52px; max-height:none; }
+.ss-edit-layers:has(.ss-edit-layer-actions:not([hidden])) .ss-edit-layer-list { flex-shrink:0; max-height:160px; }
+.ss-edit-anchor-row { display:grid; grid-template-columns:100px minmax(0,1fr); gap:8px; align-items:center; }
+.ss-edit-anchor { grid-template-columns:repeat(3,1fr); gap:1px; border:1px solid var(--ss-outline); padding:2px; border-radius:6px; background:var(--ss-header-bg); }
+.ss-edit-controls .ss-edit-anchor .ss-icon-button { min-width:0; width:100%; min-height:26px; height:26px; padding:0; border:1px solid transparent; background:transparent; border-radius:3px; }
+.ss-edit-anchor button span { width:5px; height:5px; background:var(--ss-muted); border-radius:50%; }
+.ss-edit-controls .ss-edit-anchor button[aria-pressed="true"] { background:var(--ss-accent-soft); border-color:var(--ss-accent-line); }
+.ss-edit-anchor button[aria-pressed="true"] span { width:8px; height:8px; background:var(--ss-accent); }
+.ss-edit-controls svg.ss-edit-anchor-preview { width:100%; height:76px; min-width:0; }
+/* Compact visual brush-tip presets. Keep the normal inspector scroll behavior. */
+.ss-edit-tips { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
+.ss-edit-controls .ss-edit-tips .ss-button { display:grid; justify-items:center; min-width:0; height:auto; min-height:46px; padding:3px; gap:1px; }
+.ss-edit-controls .ss-edit-tips .ss-button svg { width:100%; height:25px; max-width:48px; flex:none; }
+.ss-edit-tips .ss-button small { font-size:10px; line-height:1.2; }
+.ss-edit-tips .ss-button[aria-pressed="true"],.ss-edit-controls [data-op="pen-insert"][aria-pressed="true"] { background:var(--ss-accent-soft); border-color:var(--ss-accent-line); color:var(--ss-accent); }
+.ss-edit-tip-settings { min-width:0; }
+.ss-edit-tip-settings > summary { cursor:pointer; font-size:11px; color:var(--ss-muted); padding:5px 0; }
+.ss-edit-tip-settings[open] > .ss-edit-range { margin:5px 0; }
+.ss-edit-controls [data-gradient-end-color][hidden] { display:none!important; }
+.ss-edit-surface svg.ss-edit-pen-preview { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; overflow:hidden; }
+@media (pointer:coarse) { .ss-edit-anchor-row { grid-template-columns: minmax(0,136px) minmax(0,1fr); } .ss-edit-controls .ss-edit-anchor .ss-icon-button { min-height:40px; height:40px; } }
 .ss-edit-foot-text strong { font-size:11px; font-weight:600; white-space:normal; overflow-wrap:anywhere; }
 .ss-edit-foot-text strong[data-error="true"] { color:#e79eaa; }
 .ss-edit-footer-actions .ss-button { min-width:68px; }
@@ -6703,14 +6946,22 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
  .ss-edit-body { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(110px,1fr) auto minmax(90px,30%); }
  .ss-edit-center { grid-row:1; }.ss-edit-rail { grid-row:2; display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); border-right:0; border-block:1px solid var(--ss-outline); padding:5px 7px; gap:4px; }
  .ss-edit-rail .ss-icon-button { width:100%; height:36px; }.ss-edit-separator { display:none; }
- .ss-edit-controls { grid-row:3; border-left:0; padding:10px 12px; gap:9px; }
+ .ss-edit-controls { grid-row:3; grid-column:1; border-left:0; padding:10px 12px; gap:9px; }
+ .ss-edit-body { grid-template-columns:minmax(0,1fr) 44px; }
+ .ss-edit-workspace[data-edit-drawer="none"] .ss-edit-body { grid-template-columns:minmax(0,1fr) 44px; grid-template-rows:minmax(110px,1fr) auto auto; }
+ .ss-edit-center,.ss-edit-rail { grid-column:1/-1; }
+ .ss-edit-inspector-rail { grid-row:3; grid-column:2; padding:5px 3px; }
+ .ss-edit-inspector-rail .ss-icon-button { width:36px; }
+ .ss-edit-workspace[data-edit-drawer="layers"] .ss-edit-body { grid-template-rows:minmax(110px,1fr) auto minmax(140px,50%); }
+ .ss-edit-workspace[data-edit-drawer="layers"] .ss-edit-layers { gap:5px; }
+ .ss-edit-workspace[data-edit-drawer="layers"] .ss-edit-layers > small { display:none; }
  .ss-edit-header,.ss-edit-footer { padding:8px; gap:6px; }.ss-edit-header>.ss-edit-mark{display:none;}
  .ss-edit-header-actions .ss-button { padding:0 7px; }.ss-edit-header-actions .ss-button span {display:none;}
  .ss-edit-header-actions .ss-icon-button {width:30px;min-height:32px;}.ss-edit-header-actions{gap:4px;}
  .ss-edit-footer { flex-wrap:wrap; }.ss-edit-foot-text { flex-basis:100%; }.ss-edit-footer-actions { width:100%; }.ss-edit-footer-actions .ss-button { flex:1; min-width:0; }
  .ss-edit-canvasbar {padding:4px 7px;gap:5px;}.ss-edit-swatch-label {display:none;}
 }
-@container edit-atelier (max-width:440px){.ss-edit-rail{grid-template-columns:repeat(6,minmax(0,1fr));}}
+@container edit-atelier (max-width:440px){.ss-edit-rail{grid-template-columns:repeat(8,minmax(0,1fr));}}
 @container edit-atelier (max-width:350px){.ss-edit-heading strong{font-size:12px;}.ss-edit-heading small{font-size:9px;}.ss-edit-footer-actions .ss-button{font-size:10px;}.ss-edit-header-actions .ss-icon-button{width:27px;}.ss-edit-canvasbar{gap:3px;}}
 
 
@@ -6859,13 +7110,14 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
 .ss-finalize-footer{border-top:1px solid var(--ss-outline);border-bottom:0}.ss-finalize-heading,.ss-finalize-status{display:grid;gap:3px;flex:1;min-width:0}.ss-finalize-heading strong{font-size:15px}.ss-finalize-workspace small{color:var(--ss-muted);font-size:11px;line-height:1.4}.ss-finalize-status strong{font-size:12px;overflow-wrap:anywhere}.ss-finalize-status strong[data-error=true]{color:var(--ss-danger,#e69ca9)}
 .ss-finalize-workspace :is(.ss-button,.ss-icon-button){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px}.ss-finalize-workspace :is(.ss-button,.ss-icon-button) svg{width:16px;height:16px;flex:none}.ss-finalize-workspace .ss-icon-button[aria-pressed=true]{color:var(--ss-accent);border-color:var(--ss-accent-line);background:var(--ss-accent-soft)}
 .ss-finalize-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,340px);overflow:hidden}.ss-finalize-visual{min-height:0;min-width:0;display:flex;flex-direction:column;overflow:auto;padding:14px;gap:12px}.ss-finalize-arthead{display:flex;justify-content:space-between;gap:8px;align-items:center}.ss-finalize-arthead>div{display:grid;min-width:0;gap:4px}.ss-finalize-arthead strong{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ss-finalize-arthead small{letter-spacing:.12em;font-size:10px}
+.ss-finalize-live{position:absolute;inset:0;display:grid;place-items:center;overflow:hidden}.ss-finalize-live img{width:100%;height:100%;min-height:0;object-fit:contain}.ss-finalize-live-label{position:absolute;bottom:8px;left:8px;right:8px;display:grid;gap:2px;padding:6px 9px;background:var(--ss-panel-bg);border:1px solid var(--ss-outline);border-radius:8px;pointer-events:none;min-width:0}.ss-finalize-live-label strong{font-size:11px}.ss-finalize-live-label small{font-size:10px;color:var(--ss-muted)}
 .ss-finalize-canvas{flex:1 1 240px;min-height:140px;display:grid;place-items:center;position:relative;overflow:hidden;border:1px solid var(--ss-outline);border-radius:12px;background-color:var(--ss-canvas-bg);background-image:radial-gradient(var(--ss-outline) .7px,transparent .7px);background-size:12px 12px}.ss-finalize-compare{position:absolute;inset:0;--ss-split:50%;overflow:hidden;left:50%;top:50%;right:auto;bottom:auto;width:100%;height:100%;transform:translate(-50%,-50%)}.ss-finalize-compare img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}.ss-finalize-after{clip-path:inset(0 calc(100% - var(--ss-split)) 0 0);background:var(--ss-canvas-bg)}.ss-finalize-divider{position:absolute;left:var(--ss-split);top:0;bottom:0;width:1px;background:var(--ss-accent);pointer-events:none}.ss-finalize-divider:after{content:'↔';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:26px;height:26px;display:grid;place-items:center;border-radius:50%;background:var(--ss-panel-bg);border:1px solid var(--ss-accent);color:var(--ss-accent)}
 .ss-finalize-empty{text-align:center;display:grid;justify-items:center;gap:8px;padding:16px;color:var(--ss-muted)}.ss-finalize-empty>span{color:var(--ss-accent)}.ss-finalize-empty svg{width:34px;height:34px}.ss-finalize-empty h3{font-size:16px;color:var(--ss-text);margin:0}.ss-finalize-empty p{font-size:12px;margin:0 0 8px}.ss-finalize-split{display:flex;gap:10px;align-items:center}.ss-finalize-split input{flex:1;min-width:0}
 .ss-finalize-panel{min-width:0;min-height:0;overflow:auto;background:var(--ss-panel-bg);border-left:1px solid var(--ss-outline);padding:12px;display:flex;flex-direction:column;gap:12px}.ss-finalize-section{display:grid;gap:9px;padding:10px;border:1px solid var(--ss-outline);border-radius:10px;background:var(--ss-header-bg);flex:none}.ss-finalize-section-title,.ss-finalize-preset-row{display:flex;align-items:center;gap:6px;justify-content:space-between}.ss-finalize-section-title strong{font-size:13px}.ss-finalize-preset-row select{flex:1;min-width:0}.ss-finalize-chain{display:grid;gap:5px}.ss-finalize-stage{display:flex;align-items:center;gap:6px;min-width:0;padding:5px;border:1px solid var(--ss-outline);border-radius:8px;background:var(--ss-panel-bg)}.ss-finalize-stage[data-selected=true]{border-color:var(--ss-accent-line);background:var(--ss-accent-soft)}.ss-finalize-stage input{flex:none;accent-color:var(--ss-accent)}.ss-finalize-stage-label{border:0;background:none;display:flex;align-items:center;gap:6px;padding:5px;min-width:0;flex:1;text-align:left;color:var(--ss-text);cursor:pointer}.ss-finalize-stage-label svg{width:16px;height:16px;color:var(--ss-accent);flex:none}.ss-finalize-stage-label span{display:grid;gap:2px;min-width:0}.ss-finalize-stage-label strong{font-size:12px;overflow-wrap:anywhere}.ss-finalize-stage-label small{font-size:10px;overflow-wrap:anywhere}.ss-finalize-stage-actions{display:flex;gap:1px;flex:none}.ss-finalize-stage-actions .ss-icon-button{width:23px;min-width:23px;min-height:27px;padding:0;background:transparent;border-color:transparent}.ss-finalize-stage-actions .ss-icon-button:not(:disabled):hover{background:var(--ss-accent-soft);border-color:var(--ss-accent-line)}
 .ss-finalize-fields{border:0;padding:0;margin:0;display:grid;gap:9px;min-width:0}.ss-finalize-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.ss-finalize-field{display:grid;gap:4px;font-size:11px;color:var(--ss-muted);min-width:0}.ss-finalize-field :is(input,select,textarea){width:100%;min-width:0;box-sizing:border-box}.ss-finalize-check{display:flex;align-items:center;gap:7px;font-size:11px}.ss-finalize-section p{font-size:12px;color:var(--ss-muted);margin:0;line-height:1.4}.ss-finalize-config summary,.ss-finalize-ref-tune summary{cursor:pointer;display:flex;justify-content:space-between;align-items:center;list-style:none;font-size:12px;font-weight:600}.ss-finalize-config summary::-webkit-details-marker,.ss-finalize-ref-tune summary::-webkit-details-marker{display:none}.ss-finalize-config summary svg{height:14px;width:14px}.ss-finalize-config[open] summary{margin-bottom:8px}.ss-finalize-ref-tune{border-top:1px solid var(--ss-outline);padding-top:9px;grid-column:1/-1}.ss-finalize-ref-tune[open] summary{margin-bottom:8px}.ss-finalize-capability{line-height:1.4;padding:0 4px}
 .ss-finalize-strip{display:flex;gap:7px;overflow:auto;align-items:stretch;flex:none;padding:2px}.ss-finalize-thumb{border:1px solid var(--ss-outline);background:var(--ss-panel-bg);color:var(--ss-text);border-radius:8px;display:grid;gap:5px;padding:5px;width:94px;flex:none;text-align:center;cursor:pointer}.ss-finalize-thumb img{width:100%;height:64px;object-fit:contain;background:var(--ss-canvas-bg);border-radius:4px}.ss-finalize-thumb span{font-size:11px;color:var(--ss-accent)}.ss-finalize-thumb:hover{border-color:var(--ss-accent)}.ss-finalize-candidates{display:grid;gap:6px;flex:none}.ss-finalize-candidates>strong{font-size:12px}.ss-finalize-candidates>.ss-button{justify-self:start}
 .ss-edit-rail button[data-tool=smart]{color:var(--ss-accent)}.ss-edit-surface canvas[data-tool=smart]{cursor:crosshair}
-@container edit-atelier (min-width:441px) and (max-width:720px){.ss-edit-rail{grid-template-columns:repeat(7,minmax(0,1fr))}}
+@container edit-atelier (min-width:441px) and (max-width:720px){.ss-edit-rail{grid-template-columns:repeat(8,minmax(0,1fr))}}
 @container finalize (max-width:720px){.ss-finalize-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(145px,44%) minmax(0,1fr)}.ss-finalize-visual{padding:8px;gap:6px}.ss-finalize-canvas{min-height:100px}.ss-finalize-panel{border-left:0;border-top:1px solid var(--ss-outline);padding:8px;gap:8px}.ss-finalize-header,.ss-finalize-footer{padding:8px;gap:5px}.ss-finalize-header>.ss-edit-mark{display:none}.ss-finalize-header .ss-button span{display:none}.ss-finalize-footer{flex-wrap:wrap}.ss-finalize-status{flex-basis:100%}.ss-finalize-footer>.ss-button{flex:1}.ss-finalize-stage-actions .ss-icon-button{width:28px;min-height:32px}.ss-finalize-thumb{width:76px}.ss-finalize-thumb img{height:48px}}
 @media(min-width:721px) and (max-width:960px){.ss-shell .ss-view-nav .ss-button{flex:1 1 0;min-width:0;padding:0 5px}}
 @media(max-width:720px){.ss-shell .ss-view-nav{grid-template-columns:repeat(7,minmax(0,1fr))}.ss-shell .ss-view-nav .ss-button{font-size:clamp(8px,2.3vw,11px)}}
@@ -6905,6 +7157,96 @@ img[data-swarm-studio-slot] { display: block !important; width: 100% !important;
 .ss-cast-workspace .dialog[data-cast-modal^="registry"] .dialog-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 @container cast-album (max-width:600px){.ss-cast-workspace .cast-registry-toolbar{grid-template-columns:minmax(0,1fr);gap:8px}.ss-cast-workspace .cast-registry-grid{grid-template-columns:minmax(0,1fr);grid-auto-rows:auto}.ss-cast-workspace .cast-registry-card{padding:10px}.ss-cast-workspace .cast-registry-person .portrait{width:50px;height:66px}.ss-cast-workspace .page-head>.row{justify-content:flex-end}.ss-cast-workspace .dialog[data-cast-modal^="registry"] .dialog-header{padding:14px 16px}.ss-cast-workspace .dialog[data-cast-modal^="registry"] .dialog-header h2{font-size:23px}.ss-cast-workspace .dialog[data-cast-modal^="registry"] .dialog-footer{padding:10px 16px}}
 
+
+/* Compact Cast surface: the roster is a native modal on narrow workspaces. */
+.ss-cast-workspace .cast-roster-toggle{display:none;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"][open]{display:flex;flex-direction:column;width:min(360px,calc(var(--app-scaled-viewport-width,100vw) - 30px));max-width:none;max-height:calc(var(--app-interactive-viewport-height,100dvh) - 16px);height:calc(var(--app-interactive-viewport-height,100dvh) - 16px);inset:var(--app-interactive-safe-top,0px) auto 0 0;margin:auto 0;border-radius:0 15px 15px 0;overflow:hidden;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"] .dialog-body{min-height:0;overflow:auto;overscroll-behavior:contain;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"] .roster{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;padding:0;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"] :is(.roster-head,.roster-items,.roster-note){grid-column:1/-1;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"] .roster-items{display:flex;flex-direction:column;overflow:visible;padding:0;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"] .member-button{min-height:48px;padding:6px 8px;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"] .member-button strong{max-width:none;white-space:normal;overflow-wrap:anywhere;font-size:12px;}
+.ss-cast-workspace .dialog[data-cast-modal="roster"] .add-member{margin:0;min-height:38px;white-space:normal;}
+@container cast-album (max-width:720px){
+ .ss-cast-workspace .cast-page{padding:14px 12px 28px;}
+ .ss-cast-workspace .breadcrumb{margin-bottom:10px;}
+ .ss-cast-workspace .workspace-head{gap:8px;margin-bottom:9px;}
+ .ss-cast-workspace .workspace-head h1{font-size:26px;}
+ .ss-cast-workspace .workspace-head .cast-symbol{width:34px;height:38px;}
+ .ss-cast-workspace .head-actions{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:5px;width:100%;}
+ .ss-cast-workspace .head-actions .button{flex:0 1 auto;min-height:34px;padding:5px 9px;gap:5px;font-size:11px;width:auto;}
+ .ss-cast-workspace .head-actions .button .icon{width:14px;height:14px;}
+ .ss-cast-workspace .cast-roster-toggle{display:flex;position:sticky;top:0;z-index:5;background:var(--surface);width:100%;justify-content:flex-start;text-align:left;min-height:40px;padding:6px 10px;margin:0 0 12px;gap:8px;}
+ .ss-cast-workspace .cast-roster-toggle small{display:block;font-size:10px;color:var(--muted);font-weight:400;overflow-wrap:anywhere;}
+ .ss-cast-workspace .workspace{display:block;}
+ .ss-cast-workspace .workspace>.roster{display:none;}
+ .ss-cast-workspace .member-profile{gap:9px;margin-bottom:10px;}
+ .ss-cast-workspace .member-profile h2{font-size:22px;margin-bottom:4px;}
+ .ss-cast-workspace .member-profile .portrait.large{width:42px;height:49px;}
+ .ss-cast-workspace .member-tabs{margin-bottom:12px;gap:20px;}
+ .ss-cast-workspace .member-tabs button{padding-bottom:8px;}
+ .ss-cast-workspace .cast-wardrobe{padding:8px;margin-bottom:12px;gap:7px;}
+ .ss-cast-workspace .cast-wardrobe>header{gap:5px;}
+ .ss-cast-workspace .cast-wardrobe>header .button{min-height:32px;padding:5px 7px;gap:4px;font-size:10px;}
+ .ss-cast-workspace .cast-wardrobe-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,145px),1fr));gap:5px;}
+ .ss-cast-workspace .cast-wardrobe-thumb{width:32px;height:40px;}
+ .ss-cast-workspace .cast-wardrobe-card{padding:5px;gap:6px;}
+ .ss-cast-workspace .cast-wardrobe-card small{margin-top:2px;}
+ .ss-cast-workspace .section-heading{margin-bottom:8px;gap:6px;}
+ .ss-cast-workspace .cast-member-genesis[data-job-status="ready"]{gap:5px;padding:6px 8px;margin-bottom:8px;}
+ .ss-cast-workspace .cast-member-genesis[data-job-status="ready"] .cast-genesis-job-mark{width:28px;height:28px;border-radius:7px;}
+ .ss-cast-workspace .cast-member-genesis[data-job-status="ready"] .cast-member-genesis-head strong{margin-top:0;font-size:11px;}
+ .ss-cast-workspace .cast-member-genesis[data-job-status="ready"] progress{height:3px;}
+ .ss-cast-workspace .expression-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;}
+ .ss-cast-workspace .expression-portrait{display:flex;flex-direction:column;height:auto;overflow:visible;}
+ .ss-cast-workspace .expression-portrait img{height:auto;aspect-ratio:5/4;object-fit:contain;object-position:center;min-height:0;}
+ .ss-cast-workspace .cast-expression-actions{position:static;opacity:1;transform:none;justify-content:flex-end;gap:3px;padding:4px 0 0;}
+ .ss-cast-workspace .cast-expression-icon{width:34px;height:34px;box-shadow:none;}
+ .ss-cast-workspace .expression-tile .caption{font-size:11px;padding:4px 2px 2px;}
+}
+@container cast-album (min-width:480px) and (max-width:720px){.ss-cast-workspace .expression-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
+@media(max-width:720px),(pointer:coarse){
+ .ss-atelier-body{grid-template-rows:minmax(0,clamp(130px,34dvh,340px)) auto minmax(0,1fr);}
+ .ss-member-atelier .ss-atelier-viewport{padding:6px;overscroll-behavior:contain;}
+ .ss-member-atelier .ss-atelier-controls{overscroll-behavior:contain;}
+ .ss-member-atelier .ss-atelier-rail button{width:40px;min-height:40px;}
+ .ss-member-atelier .ss-atelier-look-preview{height:86px;}
+ .ss-member-atelier .ss-atelier-fields{gap:8px;}
+}
+
+
+.ss-cast-workspace .cast-location-source{display:flex;align-items:center;gap:12px;padding:8px;border:1px solid var(--ss-accent-line);border-radius:10px;margin-bottom:12px;min-width:0}
+.ss-cast-workspace .cast-location-source img{width:min(36%,180px);aspect-ratio:16/9;object-fit:cover;border-radius:6px}
+.ss-cast-workspace .cast-location-variants{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px}
+.ss-cast-workspace .cast-location-variant{border:1px solid var(--ss-accent-line);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding:8px;min-width:0}
+.ss-cast-workspace .cast-location-variant img,.ss-cast-workspace .cast-location-empty{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:5px}
+.ss-cast-workspace .cast-location-empty{display:grid;place-content:center;justify-items:center;gap:4px;background:var(--ss-panel-bg);opacity:.65}
+.ss-cast-workspace .cast-location-actions{display:flex;gap:4px;flex-wrap:wrap}
+.ss-cast-workspace .cast-location-actions button{min-height:36px}
+
+.ss-cast-workspace .dialog[data-cast-modal="optimize-cast"][open]{display:flex;flex-direction:column;overflow:hidden;width:min(490px,calc(var(--app-scaled-viewport-width,100vw) - 20px))}
+.ss-cast-workspace .dialog[data-cast-modal="optimize-cast"] :is(.dialog-header,.dialog-footer){flex:none;padding:14px 16px}
+.ss-cast-workspace .dialog[data-cast-modal="optimize-cast"] .dialog-body{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;overflow:hidden;padding:14px 16px}
+.ss-cast-workspace .dialog[data-cast-modal="optimize-cast"] .dialog-header h2{font-size:22px}
+.ss-cast-workspace .cast-optimize-overview{display:grid;flex:none;gap:8px;margin-bottom:12px;min-width:0}
+.ss-cast-workspace .cast-optimize-overview .row{justify-content:space-between;align-items:start;gap:12px;font-size:12px}
+.ss-cast-workspace .cast-optimize-overview [data-bulk-status]{min-width:0;overflow-wrap:anywhere}
+.ss-cast-workspace .cast-optimize-overview [data-bulk-percent]{color:var(--ss-accent);font-variant-numeric:tabular-nums;flex:none}
+.ss-cast-workspace .cast-optimize-overview progress{width:100%;height:7px;accent-color:var(--ss-accent);border:0;border-radius:6px;overflow:hidden;background:var(--ss-panel-hi)}
+.ss-cast-workspace .cast-optimize-overview progress::-webkit-progress-bar{background:var(--ss-panel-hi)}
+.ss-cast-workspace .cast-optimize-overview progress::-webkit-progress-value{background:var(--ss-accent);border-radius:6px}
+.ss-cast-workspace .cast-optimize-overview small,.ss-cast-workspace .cast-optimize-member small{color:var(--ss-muted);font-size:11px;line-height:1.4}
+.ss-cast-workspace .cast-optimize-members{display:grid;align-content:start;gap:7px;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}
+.ss-cast-workspace .cast-optimize-member{border:1px solid var(--ss-border-subtle);border-radius:9px;padding:8px;min-width:0}
+.ss-cast-workspace .cast-optimize-member-head{display:flex;align-items:center;gap:9px;min-width:0}
+.ss-cast-workspace .cast-optimize-member-head .portrait{width:38px;height:48px;flex:0 0 38px;overflow:hidden}
+.ss-cast-workspace .cast-optimize-member-head .grow{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.ss-cast-workspace .cast-optimize-member-head strong{font-size:12px}
+.ss-cast-workspace .cast-optimize-count{font-size:11px;font-variant-numeric:tabular-nums;flex:none}
+.ss-cast-workspace .cast-optimize-member details{margin-top:7px;font-size:11px;color:var(--ss-muted);overflow-wrap:anywhere}
+.ss-cast-workspace .cast-optimize-member details p{margin:6px 0 0;padding-left:8px;border-left:1px solid var(--ss-border-subtle)}
+.ss-cast-workspace .dialog[data-cast-modal="optimize-cast"] [hidden]{display:none!important}
 `;
 const STUDIO_V3_STYLES = "";
 function element(tag, className, text) {
@@ -7408,6 +7750,9 @@ function defaultStudioAppearance() {
 }
 function defaultStudioBehavior() {
     return {
+        skipSwarmSave: false,
+        autoOptimize: false,
+        webpQuality: 95,
         completionToast: false,
         widgetEnabled: true,
         mobileQuickCreate: false,
@@ -7421,6 +7766,8 @@ function defaultStudioBehavior() {
         stripUserOnlyLoraStack: false,
         autoPrintCharacterPositive: false,
         autoFinalizeInline: false,
+        inlineFinalizeRecipe: "",
+        liveInlinePreviews: true,
         deleteExpressionDrafts: false,
         inlineImageScale: 100,
         requiredImageMin: 0,
@@ -7449,6 +7796,9 @@ function storedStudioBehavior() {
         const parsed = JSON.parse(window.localStorage.getItem(BEHAVIOR_STORAGE_KEY) || "{}");
         const imageRange = normalizeRequiredImageRange(parsed?.requiredImageMin, parsed?.requiredImageMax);
         return {
+            skipSwarmSave: parsed?.skipSwarmSave === true,
+            autoOptimize: parsed?.autoOptimize === true,
+            webpQuality: Number.isInteger(parsed?.webpQuality) && parsed.webpQuality >= 70 && parsed.webpQuality <= 100 ? parsed.webpQuality : 95,
             completionToast: parsed?.completionToast === true,
             widgetEnabled: parsed?.widgetEnabled !== false,
             mobileQuickCreate: parsed?.mobileQuickCreate === true,
@@ -7462,6 +7812,8 @@ function storedStudioBehavior() {
             stripUserOnlyLoraStack: parsed?.stripUserOnlyLoraStack === true,
             autoPrintCharacterPositive: parsed?.autoPrintCharacterPositive === true,
             autoFinalizeInline: parsed?.autoFinalizeInline === true,
+            inlineFinalizeRecipe: inlineFinalizeRecipeName(parsed?.inlineFinalizeRecipe),
+            liveInlinePreviews: parsed?.liveInlinePreviews !== false,
             deleteExpressionDrafts: parsed?.deleteExpressionDrafts === true,
             inlineImageScale: parsed?.inlineImageScale === 75 || parsed?.inlineImageScale === 50 ? parsed.inlineImageScale : 100,
             requiredImageMin: imageRange.min,
@@ -7669,6 +8021,30 @@ class CastBackgroundActivityTracker {
     jobs = new Map();
     seen = new Set();
     last = null;
+    dismissed = new Map();
+    identity(job) {
+        return JSON.stringify([
+            job.kind || "background",
+            job.groupId,
+            job.key
+        ]);
+    }
+    receipt(job) {
+        return JSON.stringify([
+            job.imageId,
+            job.runId || "",
+            job.updatedAt || 0
+        ]);
+    }
+    dismissReady() {
+        const { job } = this.current();
+        if (!job || job !== this.last || job.status !== "ready") return false;
+        const id = this.identity(job);
+        this.dismissed.set(id, this.receipt(job));
+        this.last = null;
+        while(this.dismissed.size > 512)this.dismissed.delete(this.dismissed.keys().next().value);
+        return true;
+    }
     accept(payload) {
         const genesis = [
             "cast_genesis_job",
@@ -7724,6 +8100,13 @@ class CastBackgroundActivityTracker {
                 error: String(value.error || ""),
                 preview: value.status === "generating" ? typeof value.preview === "string" && /^data:image\/(?:png|jpeg|webp);base64,/i.test(value.preview) ? value.preview : previous?.preview || "" : "",
                 imageId: typeof value.imageId === "string" ? value.imageId : "",
+                runId: String(value.id || value.runId || ""),
+                updatedAt: Number(value.updatedAt) || 0,
+                retryable: value.status === "error" && (genesis ? [
+                    "error",
+                    "stopped",
+                    "interrupted"
+                ].includes(String(value.genesisState)) : value.retryable === true),
                 ...value.kind === "genesis" ? {
                     kind: "genesis",
                     name: String(value.name || value.key),
@@ -7734,9 +8117,12 @@ class CastBackgroundActivityTracker {
                     genesisState: String(value.genesisState || "")
                 } : {}
             };
-            if (job.status === "queued" || job.status === "generating") this.jobs.set(id, job);
-            else {
+            if (job.status === "queued" || job.status === "generating") {
+                this.dismissed.delete(id);
+                this.jobs.set(id, job);
+            } else {
                 this.jobs.delete(id);
+                if (job.status === "ready" && this.dismissed.get(id) === this.receipt(job)) continue;
                 this.last = job.status === "discarded" ? null : job;
             }
         }
@@ -7795,7 +8181,8 @@ class TaggedLivePreviewCache {
         const next = {
             preview: typeof data?.preview === "string" && data.preview ? data.preview : old?.preview || "",
             step: total > 0 ? Math.min(step, total) : step,
-            totalSteps: total
+            totalSteps: total,
+            phase: typeof data?.phase === "string" ? data.phase : ""
         };
         this.entries.delete(id);
         this.entries.set(id, next);
@@ -8204,6 +8591,7 @@ function openStudioInpaint(root, image, sourcePrompt, submit, stop, replace, acc
     let rendering = false;
     let replacing = false;
     let variantId = "";
+    let submittedSelection;
     let masked = false;
     let maskVisible = true;
     let tool = "brush";
@@ -8537,6 +8925,16 @@ function openStudioInpaint(root, image, sourcePrompt, submit, stop, replace, acc
                 feather: Number(feather.input.value),
                 settings: settings.value === "source" ? "source" : "studio"
             })) {
+                if (initialSelection) {
+                    const rgba = output.getImageData(0, 0, mask.width, mask.height).data;
+                    submittedSelection = {
+                        width: mask.width,
+                        height: mask.height,
+                        mask: Uint8Array.from({
+                            length: mask.width * mask.height
+                        }, (_, i)=>rgba[i * 4])
+                    };
+                }
                 compare.hidden = true;
                 variantId = "";
                 useInChat.hidden = true;
@@ -8555,7 +8953,7 @@ function openStudioInpaint(root, image, sourcePrompt, submit, stop, replace, acc
         refresh();
         status.textContent = acceptLabel ? "Loading variant in Edit…" : "Replacing the chat image…";
         try {
-            await replace(variantId);
+            await replace(variantId, submittedSelection);
             if (dialog.open) dialog.close();
         } catch (error) {
             if (!dialog.open) return;
@@ -8667,14 +9065,133 @@ function openStudioInpaint(root, image, sourcePrompt, submit, stop, replace, acc
 const EDIT_MAX_PIXELS = 16_777_216;
 const EDIT_MAX_SIDE = 8192;
 const EDIT_DATA_LIMIT = 7_500_000;
-function editWand(pixels, w, h, x, y, tolerance, contiguous) {
+async function encodeEditBlob(canvas, format, quality = 95) {
+    const mime = `image/${format}`, label = format === "webp" ? "WebP" : "PNG";
+    const blob = await new Promise((resolve, reject)=>canvas.toBlob((b)=>b ? resolve(b) : reject(new Error(`Could not encode ${label}`)), mime, quality / 100));
+    if (blob.type !== mime) throw new Error(`${label} encoding is unavailable in this browser.`);
+    return blob;
+}
+async function encodeEditData(blob) {
+    if (24 + Math.ceil(blob.size / 3) * 4 > EDIT_DATA_LIMIT) throw new Error(`${blob.type === "image/webp" ? "WebP" : "PNG"} exceeds the current Studio upload limit. Download the full-resolution image instead.`);
+    return await new Promise((resolve, reject)=>{
+        const reader = new FileReader();
+        reader.onload = ()=>resolve(String(reader.result));
+        reader.onerror = reader.onabort = ()=>reject(new Error("Could not read encoded image"));
+        reader.readAsDataURL(blob);
+    });
+}
+async function encodeLocalPNG(canvas) {
+    return encodeEditData(await encodeEditBlob(canvas, "png"));
+}
+async function encodeEditDelivery(canvas, quality) {
+    const png = await encodeEditBlob(canvas, "png");
+    try {
+        const webp = await encodeEditBlob(canvas, "webp", quality);
+        return {
+            blob: webp.size < png.size ? webp : png,
+            originalBytes: png.size
+        };
+    } catch  {
+        return {
+            blob: png,
+            originalBytes: png.size
+        };
+    }
+}
+const EDIT_MAX_LAYERS = 8;
+const EDIT_LAYER_BYTES = 128 * 1024 * 1024;
+function editCanvasFits(w, h, count) {
+    return Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= EDIT_MAX_SIDE && h <= EDIT_MAX_SIDE && w * h <= EDIT_MAX_PIXELS && count >= 1 && count <= EDIT_MAX_LAYERS && w * h * 4 * count <= EDIT_LAYER_BYTES;
+}
+function editCanvasOffset(w, h, nw, nh, anchor) {
+    return {
+        x: Math.floor((nw - w) * (anchor % 3) / 2),
+        y: Math.floor((nh - h) * Math.floor(anchor / 3) / 2)
+    };
+}
+function editTransformMask(mask, w, h, nw, nh, op, dx = 0, dy = 0) {
+    const next = new Uint8Array(nw * nh);
+    if (!mask.some((v)=>v > 0)) return next;
+    for(let y = 0; y < h; y++)for(let x = 0; x < w; x++){
+        const nx = op === "rotate" ? h - 1 - y : op === "flip" ? w - 1 - x : x + dx, ny = op === "rotate" ? x : op === "flip" ? y : y + dy;
+        if (nx >= 0 && ny >= 0 && nx < nw && ny < nh) next[ny * nw + nx] = mask[y * w + x];
+    }
+    return next;
+}
+const editPenIn = (n)=>({
+        x: n.x + (n.ix ?? -n.dx),
+        y: n.y + (n.iy ?? -n.dy)
+    });
+const editPenOut = (n)=>({
+        x: n.x + n.dx,
+        y: n.y + n.dy
+    });
+function editPenPath(nodes, closed) {
+    if (!nodes.length) return "";
+    const segment = (a, b)=>{
+        const out = editPenOut(a), inc = editPenIn(b);
+        return `C ${out.x} ${out.y} ${inc.x} ${inc.y} ${b.x} ${b.y}`;
+    };
+    let d = `M ${nodes[0].x} ${nodes[0].y}`;
+    for(let i = 1; i < nodes.length; i++)d += ` ${segment(nodes[i - 1], nodes[i])}`;
+    if (closed && nodes.length > 1) d += ` ${segment(nodes[nodes.length - 1], nodes[0])} Z`;
+    return d;
+}
+function editPenLerp(a, b, t) {
+    return {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t
+    };
+}
+function editPenSplit(a, b, t) {
+    const p = editPenLerp(a, editPenOut(a), t), q = editPenLerp(editPenOut(a), editPenIn(b), t), r = editPenLerp(editPenIn(b), b, t), u = editPenLerp(p, q, t), v = editPenLerp(q, r, t), m = editPenLerp(u, v, t);
+    const inc = editPenIn(a);
+    return [
+        {
+            ...a,
+            dx: p.x - a.x,
+            dy: p.y - a.y,
+            ix: inc.x - a.x,
+            iy: inc.y - a.y
+        },
+        {
+            ...m,
+            dx: v.x - m.x,
+            dy: v.y - m.y,
+            ix: u.x - m.x,
+            iy: u.y - m.y
+        },
+        {
+            ...b,
+            ix: r.x - b.x,
+            iy: r.y - b.y
+        }
+    ];
+}
+function editPenNearest(nodes, closed, p) {
+    let best = null;
+    const count = closed ? nodes.length : nodes.length - 1;
+    for(let i = 0; i < count; i++){
+        const a = nodes[i], b = nodes[(i + 1) % nodes.length], c = editPenOut(a), d = editPenIn(b);
+        for(let n = 1; n < 64; n++){
+            const t = n / 64, u = 1 - t, x = u * u * u * a.x + 3 * u * u * t * c.x + 3 * u * t * t * d.x + t * t * t * b.x, y = u * u * u * a.y + 3 * u * u * t * c.y + 3 * u * t * t * d.y + t * t * t * b.y, dist = Math.hypot(x - p.x, y - p.y);
+            if (!best || dist < best.distance) best = {
+                index: i,
+                t,
+                distance: dist
+            };
+        }
+    }
+    return best;
+}
+function editWand(pixels, w, h, x, y, tolerance, contiguous, allowTransparent = false, restrict) {
     const n = w * h, mask = new Uint8Array(n), start = y * w + x;
-    if (x < 0 || x >= w || y < 0 || y >= h || !pixels[start * 4 + 3]) return mask;
+    if (x < 0 || x >= w || y < 0 || y >= h || !allowTransparent && !pixels[start * 4 + 3] || restrict && !restrict[start]) return mask;
     const r = pixels[start * 4], g = pixels[start * 4 + 1], b = pixels[start * 4 + 2], a = pixels[start * 4 + 3];
     const threshold = Math.pow(Math.max(0, Math.min(100, tolerance)) * 2.55, 2) * 3;
     const match = (i)=>{
         const k = i * 4;
-        return pixels[k + 3] > 0 && Math.pow(pixels[k] - r, 2) + Math.pow(pixels[k + 1] - g, 2) + Math.pow(pixels[k + 2] - b, 2) <= threshold && Math.abs(pixels[k + 3] - a) <= Math.max(32, tolerance * 2.55);
+        return (!restrict || restrict[i] > 0) && (allowTransparent && a === 0 ? pixels[k + 3] === 0 : pixels[k + 3] > 0 && Math.pow(pixels[k] - r, 2) + Math.pow(pixels[k + 1] - g, 2) + Math.pow(pixels[k + 2] - b, 2) <= threshold && Math.abs(pixels[k + 3] - a) <= Math.max(allowTransparent ? 0 : 32, tolerance * 2.55));
     };
     if (!contiguous) {
         for(let i = 0; i < n; i++)if (match(i)) mask[i] = 255;
@@ -8697,6 +9214,150 @@ function editWand(pixels, w, h, x, y, tolerance, contiguous) {
         if (i < n - w) visit(i + w);
     }
     return mask;
+}
+function editPaintPixel(out, k, src, i, color, amount, erase, lockAlpha) {
+    const a = src[i + 3] / 255, t = Math.max(0, Math.min(1, amount));
+    let result = a;
+    if (erase) result = a * (1 - t);
+    else if (!lockAlpha) result = t + a * (1 - t);
+    out[k + 3] = Math.round(result * 255);
+    for(let c = 0; c < 3; c++)out[k + c] = !out[k + 3] ? 0 : erase ? src[i + c] : lockAlpha ? src[i + c] * (1 - t) + color[c] * t : (src[i + c] * a * (1 - t) + color[c] * t) / result;
+}
+function editClonePixel(out, base, dest, source, src, amount, lockAlpha) {
+    if (src < 0 || src + 3 >= source.length || !source[src + 3]) {
+        out.set(base.subarray(dest, dest + 4));
+        return;
+    }
+    editPaintPixel(out, 0, base, dest, [
+        source[src],
+        source[src + 1],
+        source[src + 2]
+    ], amount * source[src + 3] / 255, false, lockAlpha);
+}
+function editExtensionMask(previous, w, h, nw, nh, op, dx = 0, dy = 0) {
+    if (op !== "resize" && !previous) return null;
+    const next = previous ? editTransformMask(previous, w, h, nw, nh, op, dx, dy) : new Uint8Array(nw * nh);
+    if (op === "resize") {
+        for(let y = 0; y < nh; y++)for(let x = 0; x < nw; x++)if (x < dx || y < dy || x >= dx + w || y >= dy + h) next[y * nw + x] = 255;
+    }
+    return next.some(Boolean) ? next : null;
+}
+function editOutpaintMask(mask, w, h, overlap) {
+    const r = Math.max(0, Math.min(64, Math.round(overlap)));
+    if (!r) return mask.slice();
+    const temp = new Uint8Array(mask.length), out = new Uint8Array(mask.length), queue = new Int32Array(Math.max(w, h));
+    const pass = (src, dst, lines, length, stride, lineStride)=>{
+        for(let line = 0; line < lines; line++){
+            const start = line * lineStride;
+            let head = 0, tail = 0, added = 0;
+            for(let i = 0; i < length; i++){
+                const end = Math.min(length - 1, i + r);
+                while(added <= end){
+                    const v = src[start + added * stride];
+                    while(tail > head && src[start + queue[tail - 1] * stride] <= v)tail--;
+                    queue[tail++] = added++;
+                }
+                while(tail > head && queue[head] < i - r)head++;
+                dst[start + i * stride] = tail > head ? src[start + queue[head] * stride] : 0;
+            }
+        }
+    };
+    pass(mask, temp, h, w, 1, w);
+    pass(temp, out, w, h, w, 1);
+    return out;
+}
+function editBrushCoverage(x, y, ax, ay, bx, by, r, hardness) {
+    const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l)) : 0;
+    const distance = Math.hypot(x - ax - t * dx, y - ay - t * dy), inner = Math.max(0, r * hardness - .5), outer = r + .5;
+    return Math.max(0, Math.min(1, (outer - distance) / (outer - inner)));
+}
+const EDIT_BRUSH_TIPS = [
+    {
+        id: "round",
+        label: "Round",
+        preview: '<circle cx="24" cy="16" r="12"/>'
+    },
+    {
+        id: "soft",
+        label: "Soft",
+        preview: '<circle cx="24" cy="16" r="13" opacity=".16"/><circle cx="24" cy="16" r="10" opacity=".3"/><circle cx="24" cy="16" r="7" opacity=".6"/>'
+    },
+    {
+        id: "ellipse",
+        label: "Ellipse",
+        preview: '<ellipse cx="24" cy="16" rx="16" ry="7" transform="rotate(-25 24 16)"/>'
+    },
+    {
+        id: "chisel",
+        label: "Chisel",
+        preview: '<rect x="8" y="11" width="32" height="10" rx="1" transform="rotate(-25 24 16)"/>'
+    },
+    {
+        id: "tapered",
+        label: "Tapered",
+        preview: '<path d="M4 23Q24 2 44 9Q31 24 4 23Z"/>'
+    },
+    {
+        id: "grain",
+        label: "Grain",
+        preview: Array.from({
+            length: 30
+        }, (_, i)=>`<circle cx="${24 + Math.cos(i * 2.4) * Math.sqrt(i) * 2.4}" cy="${16 + Math.sin(i * 2.4) * Math.sqrt(i) * 2.1}" r="${1 + i % 3 * .5}" opacity="${.3 + i % 4 * .2}"/>`).join("")
+    }
+];
+function editTipCoverage(x, y, cx, cy, r, aspect, cos, sin, hardness, tip) {
+    if (r <= 0) return 0;
+    const dx = x - cx, dy = y - cy, rx = r, ry = Math.max(.25, r * aspect), u = (dx * cos + dy * sin) / rx, v = (-dx * sin + dy * cos) / ry, dist = tip === "chisel" ? Math.max(Math.abs(u), Math.abs(v)) : Math.hypot(u, v), edge = .5 / Math.max(.5, Math.min(rx, ry)), inner = Math.max(0, hardness - edge), outer = 1 + edge;
+    let coverage = Math.max(0, Math.min(1, (outer - dist) / (outer - inner)));
+    if (tip === "grain") {
+        const hash = Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663);
+        coverage *= .15 + .85 * ((Math.imul(hash ^ hash >>> 13, 1274126177) >>> 0) % 256) / 255;
+    }
+    return coverage;
+}
+function editGradientFraction(x, y, a, b, radial) {
+    const dx = b.x - a.x, dy = b.y - a.y, l = dx * dx + dy * dy;
+    if (!l) return 0;
+    return Math.max(0, Math.min(1, radial ? Math.hypot(x - a.x, y - a.y) / Math.sqrt(l) : ((x - a.x) * dx + (y - a.y) * dy) / l));
+}
+function editSmudgeRegion(pixels, w, h, cx, cy, dx, dy, r, hardness, strength, lockAlpha, mask, fullWidth, left, top) {
+    if (!dx && !dy || strength <= 0) return false;
+    const src = pixels.slice();
+    let changed = false;
+    for(let y = Math.max(0, Math.floor(cy - r - 1)); y < Math.min(h, Math.ceil(cy + r + 1)); y++)for(let x = Math.max(0, Math.floor(cx - r - 1)); x < Math.min(w, Math.ceil(cx + r + 1)); x++){
+        const k = (y * w + x) * 4, coverage = editBrushCoverage(x, y, cx, cy, cx, cy, r, hardness), weight = coverage * strength * (mask ? mask[(y + top) * fullWidth + x + left] / 255 : 1), oldA = src[k + 3] / 255;
+        if (!weight || lockAlpha && !oldA) continue;
+        const sx = x - dx, sy = y - dy, x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0;
+        let a = 0, rr = 0, g = 0, b = 0;
+        for(let j = 0; j < 2; j++)for(let i = 0; i < 2; i++){
+            const xx = x0 + i, yy = y0 + j;
+            if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+            const q = (yy * w + xx) * 4, av = src[q + 3] / 255 * (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+            a += av;
+            rr += src[q] * av;
+            g += src[q + 1] * av;
+            b += src[q + 2] * av;
+        }
+        if (a <= 0) continue;
+        const t = weight * (lockAlpha ? a : 1), outA = lockAlpha ? oldA : oldA * (1 - t) + a * t, alpha = Math.round(outA * 255);
+        const colors = [
+            rr,
+            g,
+            b
+        ];
+        for(let c = 0; c < 3; c++){
+            const value = alpha ? Math.round(lockAlpha ? src[k + c] * (1 - t) + colors[c] / a * t : (src[k + c] * oldA * (1 - t) + colors[c] * t) / outA) : 0;
+            if (value !== pixels[k + c]) {
+                pixels[k + c] = value;
+                changed = true;
+            }
+        }
+        if (alpha !== pixels[k + 3]) {
+            pixels[k + 3] = alpha;
+            changed = true;
+        }
+    }
+    return changed;
 }
 function editCombineSelection(current, next, mode) {
     if (mode === "replace") return next;
@@ -8818,13 +9479,31 @@ function editPushPixels(pixels, w, h, cx, cy, dx, dy, r, strength) {
     }
 }
 const EDIT_ICONS = {
+    "layer-eye": '<path d="M2 12s3-6 10-6 10 6 10 6-3 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+    "layer-eye-off": '<path d="m3 3 18 18M10 6c7-1 12 6 12 6a17 17 0 0 1-3 3M6 7a18 18 0 0 0-4 5s3 6 10 6c1 0 2 0 3-1"/>',
+    "layer-locked": '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    "layer-unlocked": '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0"/>',
+    "layer-plus": '<path d="M12 5v14M5 12h14"/>',
+    "layer-up": '<path d="m6 10 6-6 6 6M12 4v16"/>',
+    "layer-down": '<path d="m6 14 6 6 6-6M12 20V4"/>',
+    "layer-more": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    pen: '<path d="m12 3 9 9-5 5-9 2-2-2 2-9 5-5ZM5 19l6-6"/><circle cx="12" cy="12" r="1.5"/>',
+    properties: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="currentColor"/><circle cx="16" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/>',
+    layers: '<path d="m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5"/>',
+    move: '<path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/>',
     hand: '<path d="M8 13V5a2 2 0 0 1 4 0v6-8a2 2 0 0 1 4 0v8-5a2 2 0 0 1 4 0v9c0 5-4 7-8 7-3 0-5-2-7-5l-2-4a2 2 0 0 1 3-2l2 2Z"/>',
     smart: '<path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5M12 7l2 3 3 2-3 2-2 3-2-3-3-2 3-2Z"/>',
     wand: '<path d="m3 21 14-14 4 4L7 25M15 9l4 4M5 3v6M2 6h6M17 2v4M15 4h4M21 17v4M19 19h4"/>',
     lasso: '<path d="M7 17C0 14 2 4 11 3s12 7 8 12c-3 4-11 5-13 2-2-3 3-4 4-1s-2 7-5 5"/>',
     rectangle: '<rect x="4" y="4" width="16" height="16" stroke-dasharray="3 2"/>',
+    picker: '<path d="m15 3 6 6-3 3-2-2-9 9H4v-3l9-9-2-2 3-3 1 1ZM13 7l3 3"/>',
+    bucket: '<path d="m3 12 9-9 9 9-8 8a2 2 0 0 1-3 0l-7-7a1 1 0 0 1 0-1ZM3 12h18m0 3c-2 3-3 4-3 5a3 3 0 0 0 6 0c0-1-1-2-3-5Z"/>',
     erase: '<path d="m3 13 10-10 8 8-10 10H7l-4-4a3 3 0 0 1 0-4ZM8 8l9 9M11 21h11"/>',
     brush: '<path d="m14 6 4 4M9 15l-2-2L17 3l4 4-10 10m-2-2c-4-1-3 5-6 6 5 0 7-2 6-6Z"/>',
+    gradient: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 5v14M11 5v14M15 5v14M19 5v14" stroke-width="2" stroke-opacity=".4"/><path d="M4 5h3v14H4Z" fill="currentColor"/>',
+    smudge: '<path d="M10 19c-3 1-6-1-6-4 0-2 2-3 4-2l4 1V5a2 2 0 0 1 4 0v7l3 2c3 3 0 7-4 7h-5Z"/><path d="M3 7h5M2 10h5"/>',
+    clone: '<path d="M7 15h10l2 3H5l2-3ZM9 15v-3c0-2-2-3-2-6a5 5 0 0 1 10 0c0 3-2 4-2 6v3M5 21h14"/>',
+    outpaint: '<rect x="6" y="6" width="12" height="12" rx="1"/><path d="M6 2H2v4M18 2h4v4M2 18v4h4M22 18v4h-4M9 12h6m-3-3v6"/>',
     liquify: '<path d="M3 5c6-5 12 5 18 0M3 12c6-5 12 5 18 0M3 19c6-5 12 5 18 0"/>',
     crop: '<path d="M6 2v16h16M2 6h16v16"/>',
     despill: '<path d="M12 3C8 9 5 12 5 16a7 7 0 0 0 14 0c0-4-3-7-7-13Z M9 17l6-6"/>',
@@ -8850,6 +9529,10 @@ const EDIT_TOOLS = [
         "Pan"
     ],
     [
+        "move",
+        "Move layer"
+    ],
+    [
         "wand",
         "Magic wand"
     ],
@@ -8870,8 +9553,32 @@ const EDIT_TOOLS = [
         "Brush"
     ],
     [
+        "pen",
+        "Bézier pen"
+    ],
+    [
+        "picker",
+        "Eyedropper"
+    ],
+    [
+        "bucket",
+        "Paint bucket"
+    ],
+    [
+        "gradient",
+        "Gradient"
+    ],
+    [
         "erase",
         "Eraser"
+    ],
+    [
+        "smudge",
+        "Smudge"
+    ],
+    [
+        "clone",
+        "Clone stamp"
     ],
     [
         "liquify",
@@ -8890,6 +9597,10 @@ const EDIT_TOOLS = [
         "Inpaint"
     ],
     [
+        "outpaint",
+        "Outpaint"
+    ],
+    [
         "upscale",
         "AI Upscale"
     ],
@@ -8906,7 +9617,6 @@ class StudioEditWorkspace {
     smartStatus = "Discover compatible SAM2 nodes.";
     root;
     services;
-    canvas;
     overlay;
     viewport;
     surface;
@@ -8920,12 +9630,85 @@ class StudioEditWorkspace {
     cursor;
     cursorTimer;
     paintColor = "#ffffff";
+    opacity = 100;
+    hardness = 100;
+    lockAlpha = false;
+    strokeCoverage = null;
+    strokeBase = null;
+    strokeSelection = false;
+    colorRGB() {
+        return [
+            1,
+            3,
+            5
+        ].map((i)=>parseInt(this.paintColor.slice(i, i + 2), 16));
+    }
+    setColor(color) {
+        if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+        this.paintColor = color.toLowerCase();
+        this.controls.querySelectorAll('[data-setting="paintColor"],[data-setting="paintHex"]').forEach((el)=>el.value = this.paintColor);
+    }
+    colorControls() {
+        return `<label>Paint color</label><div class="ss-edit-color-row"><input type="color" data-setting="paintColor" aria-label="Paint color" value="${this.paintColor}"><input type="text" data-setting="paintHex" aria-label="Hex color" maxlength="7" value="${this.paintColor}" spellcheck="false"><button class="ss-icon-button" data-edit="sample" title="Sample image color" aria-label="Sample image color">${editIcon("picker")}</button></div>`;
+    }
+    paintControls() {
+        return this.colorControls() + this.range("Opacity %", "opacity", this.opacity, 1, 100) + `<label class="ss-edit-check"><input type="checkbox" data-setting="lockAlpha" ${this.lockAlpha ? "checked" : ""}> Lock transparency</label>`;
+    }
+    sample(p) {
+        const temp = document.createElement("canvas");
+        temp.width = temp.height = 1;
+        const c = temp.getContext("2d");
+        for (const layer of this.layers)if (layer.visible) {
+            c.globalAlpha = layer.opacity / 100;
+            c.drawImage(layer.canvas, p.x, p.y, 1, 1, 0, 0, 1, 1);
+        }
+        const rgba = c.getImageData(0, 0, 1, 1).data;
+        if (!rgba[3]) {
+            this.say("Choose a visible pixel to sample.");
+            return;
+        }
+        this.setColor("#" + Array.from(rgba.slice(0, 3), (v)=>v.toString(16).padStart(2, "0")).join(""));
+        this.tool = this.sampleReturn;
+        this.renderControls();
+        this.say(`Sampled ${this.paintColor}`);
+    }
+    sampleReturn = "brush";
+    fill(p) {
+        if (!this.canPaint()) return;
+        const im = this.read(), selected = this.mask.some((v)=>v > 0), w = im.width, h = im.height;
+        if (!p && !selected) return;
+        const region = p ? editWand(im.data, w, h, p.x, p.y, this.tolerance, this.contiguous, true, selected ? this.mask : undefined) : this.mask;
+        if (!region.some((v)=>v > 0)) return;
+        const color = this.colorRGB();
+        let changed = false;
+        const out = new Uint8ClampedArray(4);
+        for(let i = 0; i < region.length; i++){
+            if (!region[i]) continue;
+            const k = i * 4, amount = (p && selected ? this.mask[i] : region[i]) / 255 * this.opacity / 100;
+            if (this.lockAlpha && !im.data[k + 3]) continue;
+            editPaintPixel(out, 0, im.data, k, color, amount, false, this.lockAlpha);
+            if (out.some((v, c)=>v !== im.data[k + c])) {
+                if (!changed) {
+                    this.snapshot();
+                    changed = true;
+                }
+                im.data.set(out, k);
+            }
+        }
+        if (changed) {
+            this.activeCtx().putImageData(im, 0, 0);
+            this.changed();
+            this.say("Color fill applied");
+        } else this.say("No pixels changed · check transparency lock and selection");
+    }
     warpStrength = 45;
     brushTools() {
         return [
             "brush",
             "erase",
-            "liquify"
+            "liquify",
+            "smudge",
+            "clone"
         ].includes(this.tool);
     }
     hideCursor = ()=>{
@@ -8933,11 +9716,15 @@ class StudioEditWorkspace {
         this.cursor.hidden = true;
     };
     showCursor(p) {
-        if (!this.source || this.busy || !this.brushTools()) return;
+        if (!this.source || this.busy || !this.brushTools() || !this.canPaint(false)) return;
         window.clearTimeout(this.cursorTimer);
-        this.cursor.style.left = `${(p.x + .5) / this.canvas.width * 100}%`;
-        this.cursor.style.top = `${(p.y + .5) / this.canvas.height * 100}%`;
-        this.cursor.style.width = `${this.brush / this.canvas.width * 100}%`;
+        this.cursor.style.left = `${(p.x + .5) / this.overlay.width * 100}%`;
+        this.cursor.style.top = `${(p.y + .5) / this.overlay.height * 100}%`;
+        this.cursor.style.width = `${this.brush / this.overlay.width * 100}%`;
+        const shaped = this.tool === "brush" || this.tool === "erase", aspect = shaped ? this.tipAspect() : 1;
+        this.cursor.style.aspectRatio = String(1 / aspect);
+        this.cursor.style.borderRadius = shaped && this.brushTip === "chisel" ? "2px" : "50%";
+        this.cursor.style.transform = `translate(-50%,-50%) rotate(${shaped ? this.tipAngle : 0}deg)`;
         this.cursor.hidden = false;
     }
     previewBrush() {
@@ -8945,8 +9732,8 @@ class StudioEditWorkspace {
         if (!a.width || !a.height) return;
         const x = (Math.max(a.left, b.left) + Math.min(a.right, b.right)) / 2, y = (Math.max(a.top, b.top) + Math.min(a.bottom, b.bottom)) / 2;
         this.showCursor({
-            x: (x - a.left) * this.canvas.width / a.width,
-            y: (y - a.top) * this.canvas.height / a.height
+            x: (x - a.left) * this.overlay.width / a.width,
+            y: (y - a.top) * this.overlay.height / a.height
         });
         this.cursorTimer = window.setTimeout(this.hideCursor, 850);
     }
@@ -8978,6 +9765,19 @@ class StudioEditWorkspace {
     }
     past = [];
     future = [];
+    layers = [];
+    layerPixels = new WeakMap();
+    activeId = "artwork";
+    layerCounter = 0;
+    resizeAnchor = 4;
+    drawer = "tool";
+    penNodes = [];
+    penPending = null;
+    penClosed = false;
+    penSelected = -1;
+    penInsert = false;
+    penDrag = null;
+    layerMenuOpen = false;
     source = null;
     target = null;
     tool = "wand";
@@ -8986,11 +9786,38 @@ class StudioEditWorkspace {
     contiguous = true;
     feather = 0;
     brush = 24;
+    brushTip = "round";
+    tipAngle = 0;
+    tipRoundness = 100;
+    tipSpacing = 15;
+    tipTaper = 0;
+    tipFollow = false;
+    strokeDistance = 0;
+    strokeNext = 0;
+    strokePoints = [];
+    strokeFinalLength = null;
+    clonePoint = null;
+    clonePick = false;
+    cloneComposite = true;
+    cloneSnapshot = null;
+    cloneOffset = {
+        x: 0,
+        y: 0
+    };
+    extensionMask = null;
+    outpaintOverlap = 12;
+    deliverySaved = null;
+    smudgeStrength = 45;
+    gradientMode = "linear";
+    gradientEnd = "transparent";
+    gradientColor = "#000000";
     zoom = 1;
     fit = true;
     dirty = false;
     saved = null;
+    openedWebp = null;
     busy = false;
+    saving = false;
     abort = null;
     epoch = 0;
     revision = 0;
@@ -9001,14 +9828,24 @@ class StudioEditWorkspace {
         this.root = root;
         this.services = services;
         root.classList.add("ss-edit-workspace");
-        root.innerHTML = `<header class="ss-edit-header"><span class="ss-edit-mark">${editIcon("wand")}</span><div class="ss-edit-heading"><strong data-edit="title">Image atelier</strong><small data-edit="meta">Local pixel tools · No GPU required</small></div><div class="ss-edit-header-actions"><button class="ss-button" data-edit="pick" aria-label="Choose library image" title="Library">${LIBRARY_ICON}<span>Library</span></button><button class="ss-button" data-edit="upload" aria-label="Upload image" title="Upload">${IMPORT_ICON}<span>Upload</span></button><input type="file" accept="image/png,image/jpeg,image/webp" data-edit="file" hidden><button class="ss-icon-button" data-edit="undo" title="Undo" aria-label="Undo">${editIcon("undo")}</button><button class="ss-icon-button" data-edit="redo" title="Redo" aria-label="Redo">${editIcon("redo")}</button></div></header><div class="ss-edit-body"><nav class="ss-edit-rail" aria-label="Editing tools">${EDIT_TOOLS.map(([key, label], i)=>`${key === "inpaint" ? '<span class="ss-edit-separator"></span>' : ''}<button type="button" class="ss-icon-button" data-tool="${key}" title="${label}" aria-label="${label}" aria-pressed="${key === this.tool}">${editIcon(key)}</button>`).join("")}</nav><section class="ss-edit-center"><div class="ss-edit-viewport" data-background="checker"><div class="ss-edit-empty"><span>${editIcon("wand")}</span><h2>A little finishing touch.</h2><p>Open artwork from the library, upload an image, or edit an expression directly from Cast.</p><button class="ss-button ss-button-primary" data-edit="pick">${LIBRARY_ICON} Choose image</button></div><div class="ss-edit-surface" hidden><canvas data-edit="canvas" aria-label="Working image"></canvas><canvas data-edit="overlay" aria-label="Image selection and editing canvas" tabindex="0"></canvas><span class="ss-edit-brush-cursor" data-edit="brush-cursor" aria-hidden="true" hidden></span></div></div><div class="ss-edit-canvasbar"><button class="ss-button" data-edit="fit">Fit</button><button class="ss-icon-button" data-edit="zoom-out" aria-label="Zoom out">−</button><span data-edit="zoom">100%</span><button class="ss-icon-button" data-edit="zoom-in" aria-label="Zoom in">+</button><span class="ss-edit-spacer"></span><span class="ss-edit-swatch-label">Preview</span>${[
+        root.innerHTML = `<header class="ss-edit-header"><span class="ss-edit-mark">${editIcon("wand")}</span><div class="ss-edit-heading"><strong data-edit="title">Image atelier</strong><small data-edit="meta">Local pixel tools · No GPU required</small></div><div class="ss-edit-header-actions"><button class="ss-button" data-edit="pick" aria-label="Choose library image" title="Library">${LIBRARY_ICON}<span>Library</span></button><button class="ss-button" data-edit="upload" aria-label="Upload image" title="Upload">${IMPORT_ICON}<span>Upload</span></button><input type="file" accept="image/png,image/jpeg,image/webp" data-edit="file" hidden><button class="ss-icon-button" data-edit="undo" title="Undo" aria-label="Undo">${editIcon("undo")}</button><button class="ss-icon-button" data-edit="redo" title="Redo" aria-label="Redo">${editIcon("redo")}</button></div></header><div class="ss-edit-body"><nav class="ss-edit-rail" aria-label="Editing tools">${EDIT_TOOLS.map(([key, label], i)=>`${key === "inpaint" ? '<span class="ss-edit-separator"></span>' : ''}<button type="button" class="ss-icon-button" data-tool="${key}" title="${label}" aria-label="${label}" aria-pressed="${key === this.tool}">${editIcon(key)}</button>`).join("")}</nav><section class="ss-edit-center"><div class="ss-edit-viewport" data-background="checker"><div class="ss-edit-empty"><span>${editIcon("wand")}</span><h2>A little finishing touch.</h2><p>Open artwork from the library, upload an image, or edit an expression directly from Cast.</p><button class="ss-button ss-button-primary" data-edit="pick">${LIBRARY_ICON} Choose image</button></div><div class="ss-edit-surface" hidden><canvas data-edit="overlay" aria-label="Image selection and editing canvas" tabindex="0"></canvas><svg class="ss-edit-pen-preview" aria-hidden="true" hidden></svg><span class="ss-edit-brush-cursor" data-edit="brush-cursor" aria-hidden="true" hidden></span></div></div><div class="ss-edit-canvasbar"><button class="ss-button" data-edit="fit">Fit</button><button class="ss-icon-button" data-edit="zoom-out" aria-label="Zoom out">−</button><span data-edit="zoom">100%</span><button class="ss-icon-button" data-edit="zoom-in" aria-label="Zoom in">+</button><span class="ss-edit-spacer"></span><span class="ss-edit-swatch-label">Preview</span>${[
             "checker",
             "black",
             "white"
-        ].map((key)=>`<button class="ss-edit-swatch" data-bg="${key}" aria-label="${key} preview" aria-pressed="${key === "checker"}"></button>`).join("")}<input type="color" value="#805aaf" data-edit="custom-bg" aria-label="Custom preview background"></div></section><aside class="ss-edit-controls"></aside></div><footer class="ss-edit-footer"><div class="ss-edit-foot-text"><strong data-edit="status" role="status">Choose an image to begin.</strong><small data-edit="target">Original artwork stays untouched.</small></div><div class="ss-edit-footer-actions"><button class="ss-icon-button" data-edit="finalize" title="Send to Finalize" aria-label="Send to Finalize">${editIcon("wand")}</button><button class="ss-button" data-edit="download">${DOWNLOAD_ICON}<span>PNG</span></button><button class="ss-button ss-button-danger" data-edit="stop" hidden>Stop</button><button class="ss-button" data-edit="save">Save copy</button><button class="ss-button ss-button-primary" data-edit="replace" hidden>Replace</button></div></footer>`;
+        ].map((key)=>`<button class="ss-edit-swatch" data-bg="${key}" aria-label="${key} preview" aria-pressed="${key === "checker"}"></button>`).join("")}<input type="color" value="#805aaf" data-edit="custom-bg" aria-label="Custom preview background"></div></section><aside class="ss-edit-controls" aria-label="Edit inspector"></aside><nav class="ss-edit-inspector-rail" aria-label="Inspector drawers">${[
+            [
+                "tool",
+                "Tool properties",
+                "properties"
+            ],
+            [
+                "layers",
+                "Layers",
+                "layers"
+            ]
+        ].map(([key, label, icon])=>`<button type="button" class="ss-icon-button" data-drawer="${key}" title="${label}" aria-label="${label}" aria-expanded="${key === this.drawer}">${editIcon(icon)}</button>`).join("")}</nav></div><footer class="ss-edit-footer"><div class="ss-edit-foot-text"><strong data-edit="status" role="status">Choose an image to begin.</strong><small data-edit="target">Original artwork stays untouched.</small></div><div class="ss-edit-footer-actions"><button class="ss-icon-button" data-edit="finalize" title="Send to Finalize" aria-label="Send to Finalize">${editIcon("wand")}</button><button class="ss-button" data-edit="download" title="Download PNG">${DOWNLOAD_ICON}<span>PNG</span></button><button class="ss-icon-button" data-edit="download-webp" title="Download WebP" aria-label="Download WebP"><span style="font-size:10px;font-weight:600">W</span></button><button class="ss-button ss-button-danger" data-edit="stop" hidden>Stop</button><button class="ss-button" data-edit="save">Save copy</button><button class="ss-button ss-button-primary" data-edit="replace" hidden>Replace</button></div></footer>`;
         const get = (key)=>root.querySelector(`[data-edit="${key}"]`);
         this.cursor = get("brush-cursor");
-        this.canvas = get("canvas");
         this.overlay = get("overlay");
         this.viewport = root.querySelector(".ss-edit-viewport");
         this.surface = root.querySelector(".ss-edit-surface");
@@ -9038,15 +9875,402 @@ class StudioEditWorkspace {
         return Boolean(this.source);
     }
     canLeave() {
-        return this.busy ? window.confirm("An edit operation is in progress. Leave this workspace? The result may still be saved in Library.") : !this.dirty || window.confirm("Discard unsaved pixel edits?");
+        return this.pointer ? false : this.busy ? window.confirm("An edit operation is in progress. Leave this workspace? The result may still be saved in Library.") : !this.dirty && this.layers.length <= 1 && !this.penNodes.length || window.confirm(this.dirty || this.penNodes.length ? "Discard unsaved pixel edits, layers or draft path?" : "Close this editing session? Saved PNGs are retained, but editable layers are not.");
     }
-    ctx() {
-        return this.canvas.getContext("2d", {
+    activeLayer() {
+        return this.layers.find((l)=>l.id === this.activeId);
+    }
+    activeCtx() {
+        return this.activeLayer().canvas.getContext("2d", {
             willReadFrequently: true
         });
     }
     read() {
-        return this.ctx().getImageData(0, 0, this.canvas.width, this.canvas.height);
+        return this.activeCtx().getImageData(0, 0, this.overlay.width, this.overlay.height);
+    }
+    canPaint(report = true) {
+        const l = this.activeLayer();
+        const ok = Boolean(l && l.visible && !l.locked);
+        if (!ok && report) this.say("Select a visible, unlocked layer to edit.", true);
+        return ok;
+    }
+    makeLayer(meta, w = this.overlay.width, h = this.overlay.height) {
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        canvas.dataset.layerId = meta.id;
+        canvas.setAttribute("aria-hidden", "true");
+        if (!canvas.getContext("2d", {
+            willReadFrequently: true
+        })) throw new Error("Could not allocate a raster layer.");
+        if (meta.id === "artwork") canvas.dataset.edit = "canvas";
+        if (meta.id === "underpaint") canvas.dataset.edit = "underpaint";
+        return {
+            ...meta,
+            canvas
+        };
+    }
+    blankLayer(id, name) {
+        return this.makeLayer({
+            id,
+            name,
+            visible: true,
+            locked: false,
+            opacity: 100
+        });
+    }
+    dropLayer(l) {
+        this.layerPixels.delete(l);
+        l.canvas.remove();
+        l.canvas.width = l.canvas.height = 1;
+    }
+    clearLayers() {
+        for (const l of this.layers)this.dropLayer(l);
+        this.layers = [];
+    }
+    syncLayers() {
+        for (const l of this.layers){
+            l.canvas.style.visibility = l.visible ? "visible" : "hidden";
+            l.canvas.style.opacity = String(l.opacity / 100);
+            this.surface.insertBefore(l.canvas, this.overlay);
+        }
+    }
+    resetArtwork(bitmap) {
+        const l = this.makeLayer({
+            id: "artwork",
+            name: "Artwork",
+            visible: true,
+            locked: false,
+            opacity: 100
+        }, bitmap.naturalWidth, bitmap.naturalHeight);
+        l.canvas.getContext("2d").drawImage(bitmap, 0, 0);
+        this.clearLayers();
+        this.overlay.width = bitmap.naturalWidth;
+        this.overlay.height = bitmap.naturalHeight;
+        this.layers = [
+            l
+        ];
+        this.activeId = l.id;
+        this.syncLayers();
+    }
+    canAddLayer() {
+        return editCanvasFits(this.overlay.width, this.overlay.height, this.layers.length + 1);
+    }
+    addLayer(under = false, duplicate = false) {
+        if (!this.canAddLayer()) {
+            this.say("Layer limit reached · up to 8 layers and 128 MiB of raster pixels.", true);
+            return;
+        }
+        const active = this.activeLayer();
+        const l = this.blankLayer(under ? "underpaint" : `layer-${++this.layerCounter}`, under ? "Underpaint" : duplicate ? `${active.name} copy`.slice(0, 80) : `Layer ${this.layerCounter}`);
+        if (duplicate) {
+            l.canvas.getContext("2d").drawImage(active.canvas, 0, 0);
+            l.opacity = active.opacity;
+            l.visible = active.visible;
+        }
+        this.snapshot(undefined, true);
+        this.layers.splice(under ? 0 : this.layers.indexOf(active) + 1, 0, l);
+        this.activeId = l.id;
+        this.layerChanged(under ? "Underpaint · paint behind the artwork" : "Layer added");
+    }
+    activateLayer(id) {
+        if (id === "underpaint" && !this.layers.some((l)=>l.id === id)) {
+            this.addLayer(true);
+            return;
+        }
+        if (!this.layers.some((l)=>l.id === id)) return;
+        if (this.activeId !== id) this.clearPen();
+        this.activeId = id;
+        this.layerMenuOpen = false;
+        this.hideCursor();
+        this.renderControls();
+        this.say(`${this.activeLayer().name} · active layer`);
+    }
+    composite() {
+        const temp = document.createElement("canvas");
+        temp.width = this.overlay.width;
+        temp.height = this.overlay.height;
+        const c = temp.getContext("2d");
+        for (const l of this.layers)if (l.visible) {
+            c.globalAlpha = l.opacity / 100;
+            c.drawImage(l.canvas, 0, 0);
+        }
+        return temp;
+    }
+    capture(active, preserveSelection = false) {
+        const layers = this.layers.map((l)=>{
+            const { canvas, ...meta } = l;
+            let pixels = active && l.id === this.activeId ? active : this.layerPixels.get(l);
+            if (!pixels) {
+                pixels = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+                this.layerPixels.set(l, pixels);
+            }
+            return {
+                ...meta,
+                pixels
+            };
+        });
+        return {
+            layers,
+            activeId: this.activeId,
+            width: this.overlay.width,
+            height: this.overlay.height,
+            mask: preserveSelection ? this.mask.some((v)=>v > 0) ? this.mask.slice() : new Uint8Array(0) : null,
+            extension: this.extensionMask
+        };
+    }
+    trimFrames(stack) {
+        const bytes = ()=>{
+            const seen = new Set();
+            let size = 0;
+            for (const frame of stack){
+                size += (frame.mask?.byteLength || 0) + (frame.extension?.byteLength || 0);
+                for (const l of frame.layers)if (!seen.has(l.pixels)) {
+                    seen.add(l.pixels);
+                    size += l.pixels.data.byteLength;
+                }
+            }
+            return size;
+        };
+        while(stack.length > 1 && (stack.length > 16 || bytes() > 96 * 1024 * 1024))stack.shift();
+    }
+    layerChanged(message) {
+        this.clearPen();
+        this.layerMenuOpen = false;
+        this.syncLayers();
+        this.changed(false);
+        this.renderControls();
+        this.say(message);
+    }
+    mergeLayers(flatten) {
+        const active = this.activeLayer(), index = this.layers.indexOf(active), below = this.layers[index - 1];
+        if (this.layers.length < 2 && !flatten) return;
+        if (!flatten && (!below || !active.visible || !below.visible || active.locked || below.locked)) {
+            this.say("Merge down requires two visible, unlocked layers.", true);
+            return;
+        }
+        if (flatten && this.layers.some((l)=>!l.visible || l.locked) && !window.confirm("Flatten visible artwork? Hidden layers will be discarded and locks removed. Undo can restore them.")) return;
+        this.snapshot(undefined, true);
+        if (flatten) {
+            const temp = this.composite();
+            this.clearLayers();
+            const l = this.blankLayer("artwork", "Artwork");
+            l.canvas.getContext("2d").drawImage(temp, 0, 0);
+            temp.width = temp.height = 1;
+            this.layers = [
+                l
+            ];
+            this.activeId = l.id;
+        } else {
+            const c = document.createElement("canvas");
+            c.width = this.overlay.width;
+            c.height = this.overlay.height;
+            const ctx = c.getContext("2d");
+            ctx.globalAlpha = below.opacity / 100;
+            ctx.drawImage(below.canvas, 0, 0);
+            ctx.globalAlpha = active.opacity / 100;
+            ctx.drawImage(active.canvas, 0, 0);
+            const b = below.canvas.getContext("2d");
+            b.clearRect(0, 0, c.width, c.height);
+            b.drawImage(c, 0, 0);
+            c.width = c.height = 1;
+            below.opacity = 100;
+            this.layerPixels.delete(below);
+            this.dropLayer(active);
+            this.layers.splice(index, 1);
+            this.activeId = below.id;
+        }
+        this.layerChanged(flatten ? "Visible layers flattened · Undo restores the stack" : "Merged down · Undo restores both layers");
+    }
+    layerOperation(op) {
+        if (op === "layer-menu") {
+            this.layerMenuOpen = !this.layerMenuOpen;
+            this.renderControls();
+            this.controls.querySelector('[data-op="layer-menu"]')?.focus({
+                preventScroll: true
+            });
+            return;
+        }
+        if (op.startsWith("layer-visible:") || op.startsWith("layer-lock:")) {
+            const [action, id] = op.split(":");
+            const layer = this.layers.find((l)=>l.id === id);
+            if (!layer) return;
+            this.snapshot(undefined, true);
+            if (action === "layer-visible") layer.visible = !layer.visible;
+            else layer.locked = !layer.locked;
+            this.layerChanged("Layer updated");
+            this.controls.querySelector(`[data-op="${op}"]`)?.focus({
+                preventScroll: true
+            });
+            return;
+        }
+        if (op === "layer-panel" || op === "layer-jump") {
+            this.setDrawer(op === "layer-jump" ? "layers" : "none");
+            return;
+        }
+        if (op === "layer-add" || op === "layer-duplicate") {
+            this.addLayer(false, op === "layer-duplicate");
+            return;
+        }
+        if (op === "layer-merge" || op === "layer-merge-down") {
+            this.mergeLayers(op === "layer-merge");
+            return;
+        }
+        if (op.startsWith("layer-select:")) {
+            this.activateLayer(op.slice(13));
+            return;
+        }
+        if (op === "layer-artwork" || op === "layer-underpaint") {
+            this.activateLayer(op.slice(6));
+            return;
+        }
+        const l = this.activeLayer(), i = this.layers.indexOf(l);
+        if (op === "layer-delete" && (this.layers.length === 1 || l.locked)) return;
+        if (op === "layer-up" && i === this.layers.length - 1 || op === "layer-down" && i === 0) return;
+        if (op === "layer-rename") {
+            const name = this.controls.querySelector('[data-setting="layer-name"]')?.value.trim().slice(0, 80);
+            if (!name || name === l.name) return;
+            this.snapshot(undefined, true);
+            l.name = name;
+        } else if (op === "layer-visible" || op === "layer-lock") {
+            this.snapshot(undefined, true);
+            if (op === "layer-visible") l.visible = !l.visible;
+            else l.locked = !l.locked;
+        } else if (op === "layer-delete") {
+            this.snapshot(undefined, true);
+            this.dropLayer(l);
+            this.layers.splice(i, 1);
+            this.activeId = this.layers[Math.max(0, i - 1)].id;
+        } else if (op === "layer-up" || op === "layer-down") {
+            this.snapshot(undefined, true);
+            this.layers.splice(i, 1);
+            this.layers.splice(i + (op === "layer-up" ? 1 : -1), 0, l);
+        } else return;
+        this.layerChanged("Layer updated");
+        this.controls.querySelector(`[data-op="${[
+            "layer-rename",
+            "layer-delete"
+        ].includes(op) ? "layer-menu" : op}"]`)?.focus({
+            preventScroll: true
+        });
+    }
+    layerControls() {
+        const l = this.activeLayer(), under = this.layers.some((v)=>v.id === "underpaint");
+        const row = (layer)=>{
+            const active = layer.id === this.activeId, select = layer.id === "artwork" || layer.id === "underpaint" ? `layer-${layer.id}` : `layer-select:${layer.id}`;
+            const toggle = (action, label, icon, pressed)=>`<button type="button" class="ss-icon-button ss-edit-layer-icon" data-op="${action}${active ? "" : ":" + layer.id}" title="${label} ${finalizeEscape(layer.name)}" aria-label="${label} ${finalizeEscape(layer.name)}" aria-pressed="${pressed}">${editIcon(icon)}</button>`;
+            return `<div class="ss-edit-layer-row" data-active="${active}">${toggle("layer-visible", layer.visible ? "Hide" : "Show", layer.visible ? "layer-eye" : "layer-eye-off", layer.visible)}<button type="button" class="ss-button ss-edit-layer-select" data-op="${select}" aria-pressed="${active}" title="${finalizeEscape(layer.name)}"><canvas class="ss-edit-layer-thumb" data-thumb="${layer.id}" width="28" height="28" aria-hidden="true"></canvas><span>${finalizeEscape(layer.name)}</span><small>${layer.opacity}%</small></button>${toggle("layer-lock", layer.locked ? "Unlock" : "Lock", layer.locked ? "layer-locked" : "layer-unlocked", layer.locked)}</div>`;
+        };
+        return `<section class="ss-edit-layers" aria-label="Paint layers"><div class="ss-edit-section-head"><strong>Layers</strong><small>${this.layers.length}/${EDIT_MAX_LAYERS} · Local</small></div>${l ? `<label class="ss-edit-layer-opacity"><span>Opacity</span><input type="range" min="0" max="100" value="${l.opacity}" data-setting="layer-opacity" aria-label="Layer opacity"><output data-value="layer-opacity">${l.opacity}</output></label>` : ""}<div class="ss-edit-layer-list">${[
+            ...this.layers
+        ].reverse().map(row).join("")}</div><div class="ss-edit-layer-toolbar">${this.iconOp("layer-add", "Add layer", "layer-plus")}${under ? "" : this.iconOp("layer-underpaint", "Add underpaint", "layers")}${this.iconOp("layer-up", "Move layer up", "layer-up")}${this.iconOp("layer-down", "Move layer down", "layer-down")}<span></span><button type="button" class="ss-icon-button ss-edit-action-icon" data-op="layer-menu" title="More layer actions" aria-label="More layer actions" aria-expanded="${this.layerMenuOpen}" aria-controls="ss-edit-layer-actions">${editIcon("layer-more")}</button></div>${l ? `<div class="ss-edit-layer-actions" id="ss-edit-layer-actions" ${this.layerMenuOpen ? "" : "hidden"}><div class="ss-edit-pair"><input class="ss-input" data-setting="layer-name" aria-label="Layer name" maxlength="80" value="${finalizeEscape(l.name)}">${this.op("layer-rename", "Rename")}</div>${this.op("layer-duplicate", "Duplicate layer")}${this.op("layer-merge-down", "Merge down")}${this.op("layer-merge", "Flatten visible")}${this.op("layer-delete", "Delete layer")}</div>` : ""}<small>Paint on active layer · Export visible</small></section>`;
+    }
+    refreshLayerThumbs(activeOnly = false) {
+        for (const thumb of this.controls.querySelectorAll("canvas[data-thumb]")){
+            const l = this.layers.find((v)=>v.id === thumb.dataset.thumb);
+            if (!l || activeOnly && l.id !== this.activeId) continue;
+            const ctx = thumb.getContext("2d");
+            if (!ctx) continue;
+            const scale = Math.min(thumb.width / l.canvas.width, thumb.height / l.canvas.height), w = l.canvas.width * scale, h = l.canvas.height * scale;
+            ctx.clearRect(0, 0, thumb.width, thumb.height);
+            ctx.drawImage(l.canvas, (thumb.width - w) / 2, (thumb.height - h) / 2, w, h);
+        }
+    }
+    resizeControls() {
+        return `<div class="ss-edit-divider"></div><strong>Canvas size</strong><small>Resize without scaling pixels.</small><div class="ss-edit-pair"><label>Width (px)<input class="ss-input" type="number" min="1" max="${EDIT_MAX_SIDE}" step="1" data-setting="canvas-width" value="${this.overlay.width}"></label><label>Height (px)<input class="ss-input" type="number" min="1" max="${EDIT_MAX_SIDE}" step="1" data-setting="canvas-height" value="${this.overlay.height}"></label></div><div class="ss-edit-anchor-row"><div class="ss-edit-anchor" role="group" aria-label="Canvas anchor">${[
+            "Top left",
+            "Top",
+            "Top right",
+            "Left",
+            "Center",
+            "Right",
+            "Bottom left",
+            "Bottom",
+            "Bottom right"
+        ].map((name, i)=>`<button type="button" class="ss-icon-button" data-op="anchor-${i}" title="${name}" aria-label="${name} anchor" aria-pressed="${i === this.resizeAnchor}"><span></span></button>`).join("")}</div><svg class="ss-edit-anchor-preview" viewBox="0 0 100 76" aria-label="Original and resized canvas"></svg></div><small data-resize-caption></small>${this.op("canvas-resize", "Apply canvas size")}`;
+    }
+    updateResizePreview() {
+        const svg = this.controls.querySelector(".ss-edit-anchor-preview"), caption = this.controls.querySelector("[data-resize-caption]");
+        if (!svg || !caption) return;
+        const w = this.overlay.width, h = this.overlay.height, nw = Number(this.controls.querySelector('[data-setting="canvas-width"]')?.value), nh = Number(this.controls.querySelector('[data-setting="canvas-height"]')?.value);
+        if (!editCanvasFits(nw, nh, Math.max(1, this.layers.length))) {
+            svg.innerHTML = "";
+            caption.textContent = "Invalid canvas dimensions or memory limit.";
+            return;
+        }
+        const { x, y } = editCanvasOffset(w, h, nw, nh, this.resizeAnchor), left = Math.min(0, x), top = Math.min(0, y), right = Math.max(nw, x + w), bottom = Math.max(nh, y + h), scale = Math.min(88 / (right - left), 64 / (bottom - top)), ox = 50 - (left + right) * scale / 2, oy = 38 - (top + bottom) * scale / 2;
+        svg.innerHTML = `<rect x="${ox}" y="${oy}" width="${nw * scale}" height="${nh * scale}" fill="var(--ss-accent-soft)" stroke="var(--ss-accent)"/><rect x="${ox + x * scale}" y="${oy + y * scale}" width="${w * scale}" height="${h * scale}" fill="var(--ss-muted)" fill-opacity=".18" stroke="var(--ss-muted)" stroke-dasharray="3 2"/>`;
+        const sides = [
+            [
+                'left',
+                x
+            ],
+            [
+                'right',
+                nw - w - x
+            ],
+            [
+                'top',
+                y
+            ],
+            [
+                'bottom',
+                nh - h - y
+            ]
+        ];
+        caption.textContent = sides.filter(([, n])=>n !== 0).map(([name, n])=>`${name}: ${n > 0 ? '+' : ''}${n}px`).join(' · ') || 'No size change';
+    }
+    transformCanvas(op, nw, nh, dx = 0, dy = 0) {
+        const w = this.overlay.width, h = this.overlay.height;
+        if (!editCanvasFits(nw, nh, this.layers.length)) {
+            this.say("Canvas exceeds the dimension or layer memory limit.", true);
+            return;
+        }
+        const next = [];
+        try {
+            for (const { canvas, ...meta } of this.layers){
+                const l = this.makeLayer(meta, nw, nh);
+                next.push(l);
+                const c = l.canvas.getContext("2d");
+                if (op === "rotate") {
+                    c.translate(h, 0);
+                    c.rotate(Math.PI / 2);
+                } else if (op === "flip") {
+                    c.translate(w, 0);
+                    c.scale(-1, 1);
+                }
+                c.drawImage(canvas, dx, dy);
+                c.resetTransform();
+            }
+            const mask = editTransformMask(this.mask, w, h, nw, nh, op, dx, dy), extension = editExtensionMask(this.extensionMask, w, h, nw, nh, op, dx, dy);
+            this.snapshot(undefined, true);
+            this.extensionMask = extension;
+            this.clonePoint = null;
+            this.clonePick = false;
+            this.clearLayers();
+            this.layers = next;
+            this.mask = mask;
+            this.overlay.width = nw;
+            this.overlay.height = nh;
+            this.hideCursor();
+            this.layout();
+            this.layerChanged("Canvas transformed · layers preserved");
+        } catch (error) {
+            for (const l of next)if (!this.layers.includes(l)) this.dropLayer(l);
+            throw error;
+        }
+    }
+    moveLayer(dx, dy) {
+        if (!dx && !dy || !this.canPaint()) return;
+        const l = this.activeLayer(), { canvas, ...meta } = l, next = this.makeLayer(meta);
+        next.canvas.getContext("2d").drawImage(canvas, dx, dy);
+        this.snapshot(undefined, true);
+        this.layers[this.layers.indexOf(l)] = next;
+        this.dropLayer(l);
+        this.layerChanged("Layer moved · Undo restores clipped pixels");
+    }
+    showSourceStatus(message, error = false) {
+        if (!this.disposed) this.say(message, error);
     }
     say(message, error = false) {
         this.status.textContent = message;
@@ -9057,21 +10281,35 @@ class StudioEditWorkspace {
     };
     sync() {
         const loaded = Boolean(this.source), selected = this.mask.some((v)=>v > 0);
-        this.root.querySelectorAll("button[data-tool], [data-edit='undo'],[data-edit='redo'],[data-edit='download'],[data-edit='finalize'],[data-edit='save'],[data-edit='replace'],[data-edit='fit'],[data-edit='zoom-in'],[data-edit='zoom-out'],[data-op]").forEach((b)=>{
+        this.root.querySelectorAll("button[data-drawer],button[data-tool], [data-edit='undo'],[data-edit='redo'],[data-edit='download'],[data-edit='download-webp'],[data-edit='finalize'],[data-edit='save'],[data-edit='replace'],[data-edit='sample'],[data-edit='fit'],[data-edit='zoom-in'],[data-edit='zoom-out'],[data-op]").forEach((b)=>{
             const k = b.dataset.edit, op = b.dataset.op;
-            b.disabled = !loaded || this.busy || b.dataset.tool === "smart" && !this.services.smart || k === "finalize" && !this.services.finalize || op === "selection-undo" && !this.selectionPast.length || op === "selection-redo" && !this.selectionFuture.length || k === "undo" && !this.past.length || k === "redo" && !this.future.length || op !== undefined && [
+            b.disabled = !loaded || this.busy && !(this.saving && (k === "download" || k === "download-webp")) || Boolean(this.pointer) || b.dataset.tool === "smart" && !this.services.smart || k === "finalize" && !this.services.finalize || op === "layer-merge" && this.layers.length === 1 && this.activeLayer()?.visible && this.activeLayer()?.opacity === 100 && !this.activeLayer()?.locked || (op === "layer-add" || op === "layer-duplicate" || op === "layer-underpaint" && !this.layers.some((l)=>l.id === "underpaint")) && !this.canAddLayer() || op === "layer-delete" && (this.layers.length === 1 || this.activeLayer()?.locked) || op === "layer-up" && this.layers.indexOf(this.activeLayer()) === this.layers.length - 1 || op === "layer-down" && this.layers.indexOf(this.activeLayer()) === 0 || op === "layer-merge-down" && (!this.canPaint(false) || !this.layers[this.layers.indexOf(this.activeLayer()) - 1]?.visible || this.layers[this.layers.indexOf(this.activeLayer()) - 1]?.locked) || op !== undefined && [
+                "clear",
+                "despill",
+                "fill-selection",
+                "move-layer"
+            ].includes(op) && !this.canPaint(false) || op?.startsWith("pen-") && (op === "pen-fill" && (this.penNodes.length < 3 || !this.canPaint(false)) || op === "pen-stroke" && (this.penNodes.length < 2 || !this.canPaint(false)) || op === "pen-close" && this.penNodes.length < 3 || [
+                "pen-pop",
+                "pen-clear"
+            ].includes(op) && !this.penNodes.length || op === "pen-insert" && (this.penNodes.length < 2 || this.penNodes.length >= 256) || [
+                "pen-delete",
+                "pen-corner",
+                "pen-smooth"
+            ].includes(op) && (this.penSelected < 0 || this.penSelected >= this.penNodes.length)) || op === "selection-undo" && !this.selectionPast.length || op === "selection-redo" && !this.selectionFuture.length || k === "undo" && !this.past.length || k === "redo" && !this.future.length || op !== undefined && [
                 "clear",
                 "invert",
                 "grow",
                 "shrink",
                 "feather",
                 "deselect",
-                "crop"
+                "crop",
+                "fill-selection"
             ].includes(op) && !selected;
         });
         const selectionState = this.controls.querySelector("[data-selection-state]");
         if (selectionState) selectionState.textContent = selected ? "Active" : "None";
-        this.root.querySelectorAll('[data-edit="pick"],[data-edit="upload"]').forEach((b)=>b.disabled = this.busy);
+        this.root.querySelectorAll('[data-edit="pick"],[data-edit="upload"]').forEach((b)=>b.disabled = this.busy || Boolean(this.pointer));
+        this.controls.querySelectorAll("input,select").forEach((el)=>el.disabled = this.busy || Boolean(this.pointer) || !loaded);
         this.root.querySelectorAll("button[data-tool]").forEach((b)=>b.setAttribute("aria-pressed", String(b.dataset.tool === this.tool)));
         const replace = this.root.querySelector('[data-edit="replace"]');
         replace.hidden = !this.target;
@@ -9081,12 +10319,12 @@ class StudioEditWorkspace {
         this.root.dataset.editBusy = String(this.busy);
         this.root.dataset.editDirty = String(this.dirty);
         this.root.querySelector('[data-edit="zoom"]').textContent = `${Math.round(this.zoom * 100)}%`;
-        if (loaded) this.meta.textContent = `${this.canvas.width} × ${this.canvas.height} · PNG · ${this.dirty ? "Unsaved changes" : "Alpha"}`;
+        if (loaded) this.meta.textContent = `${this.overlay.width} × ${this.overlay.height} · PNG · ${this.dirty ? "Unsaved changes" : "Alpha"}`;
     }
-    async decode(image) {
+    async decode(image, captureSource = false) {
         const src = image.id ? `/api/v1/images/${encodeURIComponent(image.id)}` : image.url || image.src;
-        let url = src, object = "";
-        if (!/^(blob:|data:image\/)/.test(src)) {
+        let url = src, object = "", original = null;
+        if (!/^(blob:|data:image\/)/.test(src) || captureSource && /^(blob:|data:image\/webp)/.test(src)) {
             const response = await fetch(src, {
                 credentials: "same-origin",
                 redirect: "error"
@@ -9095,6 +10333,7 @@ class StudioEditWorkspace {
             const blob = await response.blob();
             if (blob.size > 50 * 1024 * 1024) throw new Error("Choose an image below 50 MB.");
             url = object = URL.createObjectURL(blob);
+            if (blob.type === "image/webp") original = blob;
         }
         try {
             const bitmap = new Image();
@@ -9102,41 +10341,68 @@ class StudioEditWorkspace {
             await bitmap.decode();
             const w = bitmap.naturalWidth, h = bitmap.naturalHeight;
             if (!w || !h || w * h > EDIT_MAX_PIXELS || Math.max(w, h) > EDIT_MAX_SIDE) throw new Error("Local editor supports up to 16 megapixels and 8192px per side. The original was not resized.");
+            if (captureSource) this.openedWebp = original;
             return bitmap;
         } finally{
             if (object) URL.revokeObjectURL(object);
         }
     }
-    setPixels(image) {
-        this.canvas.width = image.width;
-        this.canvas.height = image.height;
-        this.overlay.width = image.width;
-        this.overlay.height = image.height;
-        this.ctx().putImageData(image, 0, 0);
-        this.mask = new Uint8Array(image.width * image.height);
+    setPixels(frame) {
+        this.clearPen();
+        const next = [];
+        try {
+            for (const { pixels, ...meta } of frame.layers){
+                const l = this.makeLayer(meta, frame.width, frame.height);
+                next.push(l);
+                l.canvas.getContext("2d").putImageData(pixels, 0, 0);
+                this.layerPixels.set(l, pixels);
+            }
+        } catch (error) {
+            for (const l of next)this.dropLayer(l);
+            throw error;
+        }
+        this.clearLayers();
+        this.layers = next;
+        this.overlay.width = frame.width;
+        this.overlay.height = frame.height;
+        this.activeId = frame.activeId;
+        this.extensionMask = frame.extension ?? null;
+        this.clonePoint = null;
+        this.clonePick = false;
+        this.mask = frame.mask?.length === frame.width * frame.height ? frame.mask : new Uint8Array(frame.width * frame.height);
         this.resetSelectionHistory();
+        this.syncLayers();
         this.layout();
         this.drawSelection();
+        this.renderControls();
     }
     async open(image, target = null) {
-        if (this.busy) return;
-        if (this.dirty && !window.confirm("Discard unsaved pixel edits and open another image?")) return;
+        if (this.busy || this.pointer) {
+            this.say("An edit operation is in progress. Wait for it to finish and reopen the illustration.", true);
+            return;
+        }
+        if ((this.dirty || this.layers.length > 1 || this.penNodes.length) && !window.confirm(this.dirty || this.penNodes.length ? "Discard unsaved pixel edits or draft path and open another image?" : "Open another image? Saved PNGs are retained, but editable layers are not.")) {
+            this.say("Kept the current artwork.");
+            return;
+        }
         const epoch = ++this.epoch;
         this.busy = true;
         this.say("Reading original artwork…");
         this.sync();
         try {
-            const bitmap = await this.decode(image);
+            const bitmap = await this.decode(image, true);
             if (this.disposed || epoch !== this.epoch) return;
-            this.canvas.width = bitmap.naturalWidth;
-            this.canvas.height = bitmap.naturalHeight;
-            this.overlay.width = this.canvas.width;
-            this.overlay.height = this.canvas.height;
-            this.ctx().drawImage(bitmap, 0, 0);
+            this.clearPen();
+            this.resetArtwork(bitmap);
+            this.layerMenuOpen = false;
             this.source = image;
             this.saved = image.id ? image : null;
+            this.deliverySaved = null;
+            this.extensionMask = null;
+            this.clonePoint = null;
+            this.clonePick = false;
             this.target = target;
-            this.mask = new Uint8Array(this.canvas.width * this.canvas.height);
+            this.mask = new Uint8Array(this.overlay.width * this.overlay.height);
             this.past = [];
             this.future = [];
             this.resetSelectionHistory();
@@ -9154,13 +10420,13 @@ class StudioEditWorkspace {
         } finally{
             if (!this.disposed && epoch === this.epoch) {
                 this.busy = false;
-                this.sync();
+                this.renderControls();
             }
         }
     }
     layout() {
         if (!this.source) return;
-        const w = this.canvas.width, h = this.canvas.height;
+        const w = this.overlay.width, h = this.overlay.height;
         if (this.fit) {
             const vw = this.viewport.clientWidth, vh = this.viewport.clientHeight;
             if (vw > 0 && vh > 0) this.zoom = Math.min(1, Math.max(.02, Math.min((vw - 28) / w, (vh - 28) / h)));
@@ -9168,18 +10434,24 @@ class StudioEditWorkspace {
         this.surface.style.width = `${w * this.zoom}px`;
         this.surface.style.height = `${h * this.zoom}px`;
         this.root.querySelector('[data-edit="zoom"]').textContent = `${Math.round(this.zoom * 100)}%`;
+        this.drawPen();
     }
-    snapshot() {
-        this.past.push(this.read());
+    snapshot(image, preserveSelection = false) {
+        this.past.push(this.capture(image, preserveSelection));
         this.future = [];
-        let bytes = this.past.reduce((n, i)=>n + i.data.byteLength, 0);
-        while(this.past.length > 1 && (bytes > 96 * 1024 * 1024 || this.past.length > 16))bytes -= this.past.shift().data.byteLength;
+        this.trimFrames(this.past);
     }
-    changed() {
+    changed(pixels = true) {
+        if (pixels) {
+            this.layerPixels.delete(this.activeLayer());
+            this.refreshLayerThumbs(true);
+        }
         this.resetSelectionHistory();
         this.revision++;
         this.dirty = true;
+        this.openedWebp = null;
         this.saved = null;
+        this.deliverySaved = null;
         this.drawSelection();
         this.sync();
     }
@@ -9187,7 +10459,7 @@ class StudioEditWorkspace {
         const ctx = this.overlay.getContext("2d");
         ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
         if (!this.mask.some((v)=>v > 0)) return;
-        const w = this.canvas.width, h = this.canvas.height, im = ctx.createImageData(w, h);
+        const w = this.overlay.width, h = this.overlay.height, im = ctx.createImageData(w, h);
         for(let y = 0; y < h; y++)for(let x = 0; x < w; x++){
             const i = y * w + x;
             if (!this.mask[i]) continue;
@@ -9208,30 +10480,58 @@ class StudioEditWorkspace {
     xy(e) {
         const r = this.overlay.getBoundingClientRect();
         return {
-            x: Math.min(this.canvas.width - 1, Math.max(0, Math.floor((e.clientX - r.left) * this.canvas.width / r.width))),
-            y: Math.min(this.canvas.height - 1, Math.max(0, Math.floor((e.clientY - r.top) * this.canvas.height / r.height)))
+            x: Math.min(this.overlay.width - 1, Math.max(0, Math.floor((e.clientX - r.left) * this.overlay.width / r.width))),
+            y: Math.min(this.overlay.height - 1, Math.max(0, Math.floor((e.clientY - r.top) * this.overlay.height / r.height)))
         };
     }
     down = (e)=>{
         if (!this.source || this.busy || this.pointer || e.button !== 0 || ![
+            "move",
             "hand",
             "wand",
             "smart",
             "lasso",
             "rectangle",
             "brush",
+            "pen",
+            "picker",
+            "bucket",
+            "gradient",
             "erase",
+            "smudge",
+            "clone",
             "liquify",
             "crop"
         ].includes(this.tool)) return;
         e.preventDefault();
         const p = this.xy(e);
+        if (this.tool === "clone" && (e.altKey || this.clonePick || !this.clonePoint)) {
+            this.clonePoint = p;
+            this.clonePick = false;
+            this.renderControls();
+            this.say(`Clone source · ${p.x}, ${p.y}`);
+            return;
+        }
+        if (this.tool === "picker" || this.tool === "brush" && e.altKey) {
+            if (this.tool === "brush") this.sampleReturn = "brush";
+            this.sample(p);
+            return;
+        }
+        if ((this.brushTools() || this.tool === "move" || this.tool === "pen" || this.tool === "bucket" || this.tool === "gradient") && !this.canPaint()) return;
+        if (this.tool === "pen" && this.penInsert) {
+            this.insertPenNode(p);
+            return;
+        }
+        if (this.tool === "bucket") {
+            this.fill(p);
+            return;
+        }
         if (this.tool === "smart") {
             void this.smartSelect(p, e.shiftKey ? "add" : e.altKey ? "subtract" : this.mode);
             return;
         }
         if (this.tool === "wand") {
-            this.select(editCombineSelection(this.mask, editWand(this.read().data, this.canvas.width, this.canvas.height, p.x, p.y, this.tolerance, this.contiguous), e.shiftKey ? "add" : e.altKey ? "subtract" : this.mode));
+            this.select(editCombineSelection(this.mask, editWand(this.read().data, this.overlay.width, this.overlay.height, p.x, p.y, this.tolerance, this.contiguous, true), e.shiftKey ? "add" : e.altKey ? "subtract" : this.mode));
             this.drawSelection();
             this.sync();
             this.say("Selection ready · clear, refine or crop");
@@ -9251,34 +10551,232 @@ class StudioEditWorkspace {
             mutated: false
         };
         this.overlay.setPointerCapture(e.pointerId);
+        if (this.tool === "pen") {
+            const hit = this.penHit(p);
+            if (hit) {
+                this.penSelected = hit.index;
+                this.penDrag = {
+                    ...hit,
+                    original: {
+                        ...this.penNodes[hit.index]
+                    }
+                };
+            } else if (this.penClosed || this.penNodes.length >= 256) {
+                this.pointer = null;
+                this.say("Open or apply the current path before adding more points.");
+                this.sync();
+                return;
+            } else {
+                this.penPending = {
+                    ...p,
+                    dx: 0,
+                    dy: 0
+                };
+                this.penSelected = this.penNodes.length;
+            }
+            this.drawPen();
+        }
         if (this.brushTools()) {
             this.showCursor(p);
             if (this.tool !== "liquify") {
-                this.snapshot();
-                this.pointer.mutated = true;
-                this.stroke(p, p);
+                this.strokeBase = this.read();
+                this.strokeSelection = this.mask.some((v)=>v > 0);
+                if (this.tool === "clone") {
+                    this.cloneOffset = {
+                        x: this.clonePoint.x - p.x,
+                        y: this.clonePoint.y - p.y
+                    };
+                    if (this.cloneComposite) {
+                        const temp = this.composite();
+                        this.cloneSnapshot = temp.getContext("2d").getImageData(0, 0, temp.width, temp.height);
+                        temp.width = temp.height = 1;
+                    } else this.cloneSnapshot = this.strokeBase;
+                }
+                if (this.tool !== "smudge") {
+                    this.strokeCoverage = new Uint8Array(this.mask.length);
+                    this.strokeDistance = this.strokeNext = 0;
+                    this.strokeFinalLength = null;
+                    this.strokePoints = [
+                        p
+                    ];
+                    this.pointer.mutated = this.stroke(p, p);
+                }
             }
         }
+        this.sync();
     };
     stroke(a, b) {
-        const ctx = this.ctx();
+        const base = this.strokeBase, coverage = this.strokeCoverage;
+        if (!base || !coverage) return false;
+        if (this.tool !== "clone" && this.customTip()) return this.stampSegment(a, b);
+        const ctx = this.activeCtx(), w = base.width, h = base.height, r = this.brush / 2, margin = Math.ceil(r + 1), left = Math.max(0, Math.min(a.x, b.x) - margin), top = Math.max(0, Math.min(a.y, b.y) - margin), right = Math.min(w, Math.max(a.x, b.x) + margin + 1), bottom = Math.min(h, Math.max(a.y, b.y) + margin + 1);
+        const im = ctx.getImageData(left, top, right - left, bottom - top), color = this.colorRGB(), erase = this.tool === "erase", out = new Uint8ClampedArray(4);
+        let changed = false;
+        for(let y = top; y < bottom; y++)for(let x = left; x < right; x++){
+            const i = y * w + x, k = i * 4, j = ((y - top) * im.width + x - left) * 4;
+            if (!erase && this.lockAlpha && !base.data[k + 3]) continue;
+            const strength = Math.round(255 * editBrushCoverage(x, y, a.x, a.y, b.x, b.y, r, this.hardness / 100));
+            if (strength <= coverage[i]) continue;
+            coverage[i] = strength;
+            const amount = strength / 255 * this.opacity / 100 * (this.strokeSelection ? this.mask[i] / 255 : 1);
+            if (!amount) continue;
+            if (this.tool === "clone" && this.cloneSnapshot) {
+                const sx = x + this.cloneOffset.x, sy = y + this.cloneOffset.y;
+                if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+                editClonePixel(out, base.data, k, this.cloneSnapshot.data, (sy * w + sx) * 4, amount, this.lockAlpha);
+            } else editPaintPixel(out, 0, base.data, k, color, amount, erase, this.lockAlpha);
+            if (out.some((v, c)=>v !== im.data[j + c])) {
+                im.data.set(out, j);
+                changed = true;
+            }
+        }
+        if (changed) ctx.putImageData(im, left, top);
+        return changed;
+    }
+    tipAspect() {
+        return Math.max(.08, this.tipRoundness / 100 * (this.brushTip === "ellipse" ? .48 : this.brushTip === "chisel" ? .32 : 1));
+    }
+    taperLength() {
+        return this.brush * (this.tipTaper / 100 * 4 + (this.brushTip === "tapered" ? 2 : 0));
+    }
+    customTip() {
+        return this.brushTip !== "round" || this.tipRoundness !== 100 || this.tipSpacing !== 15 || this.tipTaper !== 0 || this.tipFollow;
+    }
+    stampSegment(a, b) {
+        const d = Math.hypot(b.x - a.x, b.y - a.y), start = this.strokeDistance, end = start + d, spacing = Math.max(1, this.brush * this.tipSpacing / 100), angle = this.tipAngle * Math.PI / 180 + (this.tipFollow && d ? Math.atan2(b.y - a.y, b.x - a.x) : 0), cos = Math.cos(angle), sin = Math.sin(angle);
+        let changed = false;
+        while(this.strokeNext <= end + 1e-6){
+            const t = d ? Math.max(0, Math.min(1, (this.strokeNext - start) / d)) : 0, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+            changed = this.stampTip(x, y, cos, sin, this.strokeNext) || changed;
+            this.strokeNext += spacing;
+        }
+        this.strokeDistance = end;
+        return changed;
+    }
+    stampTip(cx, cy, cos, sin, distance) {
+        const base = this.strokeBase, coverage = this.strokeCoverage;
+        if (!base || !coverage) return false;
+        const taper = this.taperLength(), total = this.strokeFinalLength, scale = taper && total !== 0 ? Math.max(.08, Math.min(1, distance / taper, total === null ? 1 : (total - distance) / taper)) : 1, r = Math.max(.25, this.brush / 2 * scale), aspect = this.tipAspect(), margin = Math.ceil(r * (this.brushTip === "chisel" ? Math.hypot(1, aspect) : 1) + 1), w = base.width, h = base.height, left = Math.max(0, Math.floor(cx - margin)), right = Math.min(w, Math.ceil(cx + margin + 1)), top = Math.max(0, Math.floor(cy - margin)), bottom = Math.min(h, Math.ceil(cy + margin + 1));
+        if (right <= left || bottom <= top) return false;
+        const ctx = this.activeCtx(), im = ctx.getImageData(left, top, right - left, bottom - top), color = this.colorRGB(), erase = this.tool === "erase", out = new Uint8ClampedArray(4), hardness = this.brushTip === "soft" ? Math.min(.25, this.hardness / 100) : this.hardness / 100;
+        let changed = false;
+        for(let y = top; y < bottom; y++)for(let x = left; x < right; x++){
+            const i = y * w + x, k = i * 4, j = ((y - top) * im.width + x - left) * 4;
+            if (!erase && this.lockAlpha && !base.data[k + 3]) continue;
+            const strength = Math.round(255 * editTipCoverage(x, y, cx, cy, r, aspect, cos, sin, hardness, this.brushTip));
+            if (strength <= coverage[i]) continue;
+            coverage[i] = strength;
+            const amount = strength / 255 * this.opacity / 100 * (this.strokeSelection ? this.mask[i] / 255 : 1);
+            if (!amount) continue;
+            editPaintPixel(out, 0, base.data, k, color, amount, erase, this.lockAlpha);
+            if (out.some((v, c)=>v !== im.data[j + c])) {
+                im.data.set(out, j);
+                changed = true;
+            }
+        }
+        if (changed) ctx.putImageData(im, left, top);
+        return changed;
+    }
+    finishTipStroke(mutated) {
+        if (!this.customTip() || !this.strokeBase || !this.strokeCoverage) return mutated;
+        const length = this.strokeDistance, taper = this.taperLength(), points = this.strokePoints;
+        if (taper) {
+            this.activeCtx().putImageData(this.strokeBase, 0, 0);
+            this.strokeCoverage.fill(0);
+            this.strokeDistance = this.strokeNext = 0;
+            this.strokeFinalLength = length;
+            mutated = false;
+            for(let i = 0; i < points.length; i++)mutated = this.stampSegment(points[Math.max(0, i - 1)], points[i]) || mutated;
+        }
+        const last = points.at(-1), prev = points.at(-2);
+        if (last) {
+            const angle = this.tipAngle * Math.PI / 180 + (this.tipFollow && prev ? Math.atan2(last.y - prev.y, last.x - prev.x) : 0);
+            mutated = this.stampTip(last.x, last.y, Math.cos(angle), Math.sin(angle), length) || mutated;
+        }
+        return mutated;
+    }
+    smudge(a, b) {
+        const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), r = Math.max(.5, this.brush / 2);
+        if (!d) return false;
+        const steps = Math.min(128, Math.max(1, Math.ceil(d / Math.max(1, r / 4)))), sx = dx / steps, sy = dy / steps, ctx = this.activeCtx(), w = this.overlay.width, h = this.overlay.height;
+        let changed = false;
+        for(let i = 1; i <= steps; i++){
+            const x = a.x + sx * i, y = a.y + sy * i, margin = Math.ceil(r + Math.hypot(sx, sy) + 2), left = Math.max(0, Math.floor(x - margin)), top = Math.max(0, Math.floor(y - margin)), right = Math.min(w, Math.ceil(x + margin + 1)), bottom = Math.min(h, Math.ceil(y + margin + 1));
+            if (right <= left || bottom <= top) continue;
+            const im = ctx.getImageData(left, top, right - left, bottom - top);
+            if (editSmudgeRegion(im.data, im.width, im.height, x - left, y - top, sx, sy, r, this.hardness / 100, this.smudgeStrength / 100, this.lockAlpha, this.strokeSelection ? this.mask : null, w, left, top)) {
+                ctx.putImageData(im, left, top);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+    gradientGuide(a, b) {
+        this.drawSelection();
+        const ctx = this.overlay.getContext("2d"), scale = 1 / Math.max(.02, this.zoom);
         ctx.save();
-        ctx.globalCompositeOperation = this.tool === "erase" ? "destination-out" : "source-over";
-        ctx.strokeStyle = this.paintColor;
-        ctx.lineWidth = this.brush;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1.5 * scale;
+        ctx.setLineDash([
+            4 * scale,
+            3 * scale
+        ]);
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x + .01, b.y + .01);
+        ctx.lineTo(b.x, b.y);
+        if (this.gradientMode === "radial") {
+            ctx.moveTo(a.x + Math.hypot(b.x - a.x, b.y - a.y), a.y);
+            ctx.arc(a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y), 0, Math.PI * 2);
+        }
         ctx.stroke();
         ctx.restore();
+    }
+    applyGradient(a, b) {
+        if (!this.canPaint() || a.x === b.x && a.y === b.y) {
+            this.drawSelection();
+            this.sync();
+            return;
+        }
+        const im = this.read(), from = this.colorRGB(), to = [
+            1,
+            3,
+            5
+        ].map((i)=>parseInt(this.gradientColor.slice(i, i + 2), 16)), out = new Uint8ClampedArray(4), color = [
+            0,
+            0,
+            0
+        ], selected = this.mask.some(Boolean), radial = this.gradientMode === "radial", transparent = this.gradientEnd === "transparent";
+        let changed = false;
+        for(let y = 0; y < im.height; y++)for(let x = 0; x < im.width; x++){
+            const i = y * im.width + x, k = i * 4;
+            if (selected && !this.mask[i] || this.lockAlpha && !im.data[k + 3]) continue;
+            const t = editGradientFraction(x, y, a, b, radial), amount = this.opacity / 100 * (selected ? this.mask[i] / 255 : 1) * (transparent ? 1 - t : 1);
+            if (!amount) continue;
+            for(let c = 0; c < 3; c++)color[c] = transparent ? from[c] : from[c] + (to[c] - from[c]) * t;
+            editPaintPixel(out, 0, im.data, k, color, amount, false, this.lockAlpha);
+            if (out.some((v, c)=>v !== im.data[k + c])) {
+                if (!changed) {
+                    this.snapshot(undefined, true);
+                    changed = true;
+                }
+                im.data.set(out, k);
+            }
+        }
+        if (changed) {
+            this.activeCtx().putImageData(im, 0, 0);
+            this.changed();
+            this.say("Gradient applied to active layer");
+        } else {
+            this.drawSelection();
+            this.sync();
+            this.say("No pixels changed · check selection and transparency lock");
+        }
     }
     warp(a, b) {
         const r = Math.max(1, this.brush / 2), dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
         if (!d) return;
         const steps = Math.min(64, Math.max(1, Math.ceil(d / Math.max(1, r / 3))));
-        const ctx = this.ctx(), w = this.canvas.width, h = this.canvas.height;
+        const ctx = this.activeCtx(), w = this.overlay.width, h = this.overlay.height;
         for(let i = 1; i <= steps; i++){
             const x = a.x + dx * i / steps, y = a.y + dy * i / steps, margin = Math.ceil(r * 1.5) + 2;
             const left = Math.max(0, Math.floor(x - margin)), top = Math.max(0, Math.floor(y - margin)), right = Math.min(w, Math.ceil(x + margin)), bottom = Math.min(h, Math.ceil(y + margin));
@@ -9294,9 +10792,23 @@ class StudioEditWorkspace {
         if (this.brushTools()) this.showCursor(next);
         const p = this.pointer;
         if (!p || p.id !== e.pointerId) return;
+        if (this.tool === "pen") {
+            this.updatePenHandle(e, p);
+            return;
+        }
+        if (this.tool === "gradient") {
+            p.last = next;
+            this.gradientGuide(p.start, next);
+            return;
+        }
         if (this.tool === "hand") {
             this.viewport.scrollLeft = p.scrollX + p.clientX - e.clientX;
             this.viewport.scrollTop = p.scrollY + p.clientY - e.clientY;
+            return;
+        }
+        if (this.tool === "move") {
+            const dx = Math.round((e.clientX - p.clientX) / this.zoom), dy = Math.round((e.clientY - p.clientY) / this.zoom);
+            this.activeLayer().canvas.style.transform = `translate(${dx * this.zoom}px,${dy * this.zoom}px)`;
             return;
         }
         if (this.brushTools()) {
@@ -9308,7 +10820,11 @@ class StudioEditWorkspace {
                     }
                     this.warp(p.last, next);
                 }
-            } else this.stroke(p.last, next);
+            } else if (this.tool === "smudge") p.mutated = this.smudge(p.last, next) || p.mutated;
+            else {
+                if (this.customTip() && (next.x !== p.last.x || next.y !== p.last.y)) this.strokePoints.push(next);
+                p.mutated = this.stroke(p.last, next) || p.mutated;
+            }
             p.last = next;
             return;
         }
@@ -9336,15 +10852,51 @@ class StudioEditWorkspace {
         if (!p || p.id !== e.pointerId) return;
         this.pointer = null;
         const end = this.xy(e);
+        if (this.tool === "pen") {
+            this.updatePenHandle(e, p);
+            if (this.penPending) this.penNodes.push(this.penPending);
+            this.penPending = null;
+            this.penDrag = null;
+            this.drawPen();
+            this.sync();
+            return;
+        }
+        if (this.tool === "move") {
+            this.activeLayer().canvas.style.transform = "";
+            try {
+                this.moveLayer(Math.round((e.clientX - p.clientX) / this.zoom), Math.round((e.clientY - p.clientY) / this.zoom));
+            } catch (error) {
+                this.report(error);
+            }
+            this.sync();
+            return;
+        }
+        if (this.tool === "gradient") {
+            this.applyGradient(p.start, end);
+            return;
+        }
         if (this.brushTools()) {
+            if (end.x !== p.last.x || end.y !== p.last.y) {
+                if (this.tool === "smudge") p.mutated = this.smudge(p.last, end) || p.mutated;
+                else if (this.tool !== "liquify") {
+                    if (this.customTip()) this.strokePoints.push(end);
+                    p.mutated = this.stroke(p.last, end) || p.mutated;
+                }
+            }
+            if (this.tool === "brush" || this.tool === "erase") p.mutated = this.finishTipStroke(p.mutated);
+            this.finishStroke(p.mutated);
             if (p.mutated) this.changed();
+            else this.sync();
             if (e.pointerType === "touch") this.hideCursor();
             return;
         }
-        if (this.tool === "hand") return;
+        if (this.tool === "hand") {
+            this.sync();
+            return;
+        }
         const tmp = document.createElement("canvas");
-        tmp.width = this.canvas.width;
-        tmp.height = this.canvas.height;
+        tmp.width = this.overlay.width;
+        tmp.height = this.overlay.height;
         const c = tmp.getContext("2d");
         c.fillStyle = "#fff";
         if (this.tool === "lasso") {
@@ -9362,14 +10914,234 @@ class StudioEditWorkspace {
         this.drawSelection();
         this.sync();
     };
+    finishStroke(mutated) {
+        if (mutated && this.strokeBase) this.snapshot(this.strokeBase);
+        this.strokeBase = null;
+        this.strokeCoverage = null;
+        this.cloneSnapshot = null;
+        this.strokePoints = [];
+        this.strokeFinalLength = null;
+    }
     cancelPointer = (e)=>{
         if (this.pointer?.id !== e.pointerId) return;
         const mutated = this.pointer.mutated;
         this.pointer = null;
+        if (this.tool === "pen") {
+            if (this.penDrag) this.penNodes[this.penDrag.index] = this.penDrag.original;
+            this.penDrag = null;
+            this.penPending = null;
+            this.penSelected = Math.min(this.penSelected, this.penNodes.length - 1);
+            this.drawPen();
+            this.sync();
+            return;
+        }
+        if (this.tool === "move") this.activeLayer().canvas.style.transform = "";
+        this.finishStroke(mutated);
         if (this.brushTools() && mutated) this.changed();
-        else this.drawSelection();
+        else {
+            this.drawSelection();
+            this.sync();
+        }
         this.hideCursor();
     };
+    penHit(p) {
+        const radius = 7 / Math.max(.02, this.zoom), n = this.penNodes[this.penSelected];
+        if (n) {
+            const inc = editPenIn(n), out = editPenOut(n);
+            for (const [kind, h] of [
+                [
+                    "in",
+                    inc
+                ],
+                [
+                    "out",
+                    out
+                ]
+            ])if (Math.hypot(h.x - n.x, h.y - n.y) > radius && Math.hypot(h.x - p.x, h.y - p.y) <= radius) return {
+                index: this.penSelected,
+                kind
+            };
+        }
+        let best = -1, distance = radius;
+        this.penNodes.forEach((v, i)=>{
+            const d = Math.hypot(v.x - p.x, v.y - p.y);
+            if (d <= distance) {
+                best = i;
+                distance = d;
+            }
+        });
+        return best < 0 ? null : {
+            index: best,
+            kind: "node"
+        };
+    }
+    insertPenNode(p) {
+        const hit = editPenNearest(this.penNodes, this.penClosed, p);
+        if (!hit || hit.distance > 10 / Math.max(.02, this.zoom) || this.penNodes.length >= 256) {
+            this.say("Click near a path segment to insert a point.");
+            return;
+        }
+        const i = hit.index, j = (i + 1) % this.penNodes.length, [a, m, b] = editPenSplit(this.penNodes[i], this.penNodes[j], hit.t);
+        this.penNodes[i] = a;
+        this.penNodes[j] = b;
+        this.penNodes.splice(i + 1, 0, m);
+        this.penSelected = i + 1;
+        this.penInsert = false;
+        this.drawPen();
+        this.sync();
+    }
+    updatePenHandle(e, p) {
+        const bound = (v)=>Math.max(-EDIT_MAX_SIDE, Math.min(EDIT_MAX_SIDE, v)), dx = bound(Math.round((e.clientX - p.clientX) / this.zoom)), dy = bound(Math.round((e.clientY - p.clientY) / this.zoom)), drag = Math.hypot(e.clientX - p.clientX, e.clientY - p.clientY) >= 3;
+        if (this.penDrag) {
+            const { original: n, index, kind } = this.penDrag, inc = editPenIn(n);
+            const next = {
+                ...n,
+                ix: inc.x - n.x,
+                iy: inc.y - n.y
+            };
+            if (drag) {
+                if (kind === "node") {
+                    next.x = Math.max(0, Math.min(this.overlay.width - 1, n.x + dx));
+                    next.y = Math.max(0, Math.min(this.overlay.height - 1, n.y + dy));
+                } else if (kind === "in") {
+                    next.ix = bound(next.ix + dx);
+                    next.iy = bound(next.iy + dy);
+                } else {
+                    next.dx = bound(n.dx + dx);
+                    next.dy = bound(n.dy + dy);
+                }
+            }
+            this.penNodes[index] = next;
+        } else this.penPending = {
+            ...p.start,
+            dx: drag ? dx : 0,
+            dy: drag ? dy : 0
+        };
+        this.drawPen();
+    }
+    drawPen() {
+        const svg = this.root.querySelector(".ss-edit-pen-preview");
+        if (!svg) return;
+        const nodes = this.penPending ? [
+            ...this.penNodes,
+            this.penPending
+        ] : this.penNodes;
+        this.root.dataset.editPen = String(this.tool === "pen" && nodes.length > 0);
+        svg.toggleAttribute("hidden", this.tool !== "pen" || !nodes.length);
+        svg.setAttribute("viewBox", `0 0 ${this.overlay.width} ${this.overlay.height}`);
+        const r = 3 / Math.max(.02, this.zoom);
+        svg.innerHTML = `<path d="${editPenPath(nodes, this.penClosed)}" fill="none" stroke="#18151f" stroke-width="3" vector-effect="non-scaling-stroke"/><path d="${editPenPath(nodes, this.penClosed)}" fill="none" stroke="#c1b2ff" stroke-width="1.5" vector-effect="non-scaling-stroke"/>${nodes.map((n, i)=>{
+            const inc = editPenIn(n), out = editPenOut(n), active = i === this.penSelected;
+            return `${active ? `<path d="M ${inc.x} ${inc.y} L ${n.x} ${n.y} L ${out.x} ${out.y}" stroke="#c1b2ff" stroke-width="1" fill="none" vector-effect="non-scaling-stroke"/>${n.dx || n.dy || n.ix || n.iy ? `<circle cx="${inc.x}" cy="${inc.y}" r="${r}" fill="#c1b2ff"/><circle cx="${out.x}" cy="${out.y}" r="${r}" fill="#c1b2ff"/>` : ''}` : ''}<rect x="${n.x - r}" y="${n.y - r}" width="${2 * r}" height="${2 * r}" fill="${active ? '#c1b2ff' : '#fff'}" stroke="#282334" vector-effect="non-scaling-stroke"/>`;
+        }).join("")}`;
+        const count = this.controls.querySelector("[data-pen-count]");
+        if (count) count.textContent = `${this.penNodes.length} points${this.penClosed ? ' · closed' : ''}`;
+        const close = this.controls.querySelector('[data-op="pen-close"]');
+        if (close) close.textContent = this.penClosed ? 'Open path' : 'Close path';
+        const insert = this.controls.querySelector('[data-op="pen-insert"]');
+        if (insert) insert.setAttribute("aria-pressed", String(this.penInsert));
+    }
+    clearPen() {
+        this.penNodes = [];
+        this.penPending = null;
+        this.penClosed = false;
+        this.penSelected = -1;
+        this.penInsert = false;
+        this.penDrag = null;
+        this.drawPen();
+    }
+    penOperation(op) {
+        if (op === "pen-clear") this.clearPen();
+        else if (op === "pen-pop") {
+            this.penNodes.pop();
+            this.penClosed = false;
+            this.penSelected = Math.min(this.penSelected, this.penNodes.length - 1);
+        } else if (op === "pen-insert") {
+            this.penInsert = !this.penInsert;
+            this.say(this.penInsert ? "Click a curve to insert a point." : "Insert mode off.");
+        } else if (op === "pen-delete") {
+            if (this.penSelected >= 0 && this.penSelected < this.penNodes.length) {
+                this.penNodes.splice(this.penSelected, 1);
+                this.penSelected = Math.min(this.penSelected, this.penNodes.length - 1);
+                if (this.penNodes.length < 3) this.penClosed = false;
+            }
+        } else if (op === "pen-corner" || op === "pen-smooth") {
+            const n = this.penNodes[this.penSelected];
+            if (n) {
+                if (op === "pen-corner") {
+                    n.dx = n.dy = n.ix = n.iy = 0;
+                } else {
+                    const i = this.penSelected, prev = this.penNodes[i - 1] ?? (this.penClosed ? this.penNodes.at(-1) : undefined) ?? n, next = this.penNodes[i + 1] ?? (this.penClosed ? this.penNodes[0] : undefined) ?? n;
+                    const dx = (next.x - prev.x) / 6, dy = (next.y - prev.y) / 6;
+                    n.dx = dx;
+                    n.dy = dy;
+                    n.ix = -dx;
+                    n.iy = -dy;
+                }
+            }
+        } else if (op === "pen-close" && this.penNodes.length >= 3) this.penClosed = !this.penClosed;
+        else if (op === "pen-fill" || op === "pen-stroke") {
+            const fill = op === "pen-fill";
+            if (this.penNodes.length < (fill ? 3 : 2) || !this.canPaint()) return;
+            const temp = document.createElement("canvas");
+            temp.width = this.overlay.width;
+            temp.height = this.overlay.height;
+            try {
+                const ctx = temp.getContext("2d", {
+                    willReadFrequently: true
+                }), path = new Path2D(editPenPath(this.penNodes, this.penClosed || fill));
+                ctx.fillStyle = ctx.strokeStyle = "#fff";
+                ctx.lineWidth = this.brush;
+                ctx.lineJoin = "round";
+                ctx.lineCap = "round";
+                if (fill) ctx.fill(path);
+                else ctx.stroke(path);
+                const coverage = ctx.getImageData(0, 0, temp.width, temp.height).data, im = this.read(), selected = this.mask.some(Boolean), color = this.colorRGB(), out = new Uint8ClampedArray(4);
+                let changed = false;
+                for(let i = 0; i < this.mask.length; i++){
+                    const k = i * 4, amount = coverage[k + 3] / 255 * this.opacity / 100 * (selected ? this.mask[i] / 255 : 1);
+                    if (!amount || this.lockAlpha && !im.data[k + 3]) continue;
+                    editPaintPixel(out, 0, im.data, k, color, amount, false, this.lockAlpha);
+                    if (out.some((v, c)=>v !== im.data[k + c])) {
+                        if (!changed) {
+                            this.snapshot(undefined, true);
+                            changed = true;
+                        }
+                        im.data.set(out, k);
+                    }
+                }
+                if (changed) {
+                    this.activeCtx().putImageData(im, 0, 0);
+                    this.clearPen();
+                    this.changed();
+                    this.say("Path rasterized onto active layer");
+                } else this.say("No pixels changed · check selection and transparency lock");
+            } finally{
+                temp.width = temp.height = 1;
+            }
+        }
+        this.drawPen();
+        this.sync();
+    }
+    setDrawer(drawer) {
+        const switching = this.root.dataset.editDrawer !== drawer;
+        if (switching) {
+            this.drawer = drawer;
+            this.layerMenuOpen = false;
+            const menu = this.controls.querySelector(".ss-edit-layer-actions");
+            if (menu) menu.hidden = true;
+            this.controls.querySelector('[data-op="layer-menu"]')?.setAttribute("aria-expanded", "false");
+        }
+        this.root.dataset.editDrawer = drawer;
+        this.controls.hidden = drawer === "none";
+        for (const panel of this.controls.querySelectorAll("[data-inspector-panel]"))panel.hidden = panel.dataset.inspectorPanel !== drawer;
+        for (const button of this.root.querySelectorAll("[data-drawer]"))button.setAttribute("aria-expanded", String(button.dataset.drawer === drawer));
+        if (switching) this.controls.scrollTop = 0;
+        this.layout();
+    }
+    brushTipControls() {
+        return `<label>Brush tip</label><div class="ss-edit-tips">${EDIT_BRUSH_TIPS.map((t)=>`<button type="button" class="ss-button" data-op="tip-${t.id}" aria-pressed="${this.brushTip === t.id}" title="${t.label}" aria-label="${t.label} tip"><svg viewBox="0 0 48 32" fill="currentColor" aria-hidden="true">${t.preview}</svg><small>${t.label}</small></button>`).join("")}</div><details class="ss-edit-tip-settings" ${this.customTip() ? "open" : ""}><summary>Tip dynamics</summary>${this.range("Angle °", "tip-angle", this.tipAngle, 0, 180)}${this.range("Roundness %", "tip-roundness", this.tipRoundness, 10, 100)}${this.range("Spacing %", "tip-spacing", this.tipSpacing, 5, 100)}${this.range("Taper %", "tip-taper", this.tipTaper, 0, 100)}<label class="ss-edit-check"><input type="checkbox" data-setting="tip-follow" ${this.tipFollow ? "checked" : ""}> Follow stroke direction</label><small>Taper ends are resolved when the stroke finishes.</small></details>`;
+    }
     range(label, key, value, min, max) {
         return `<label class="ss-edit-range"><span>${label}<output data-value="${key}">${value}</output></span><input type="range" min="${min}" max="${max}" value="${value}" data-setting="${key}"></label>`;
     }
@@ -9407,7 +11179,7 @@ class StudioEditWorkspace {
             this.say("Discover SAM2 and choose a model first.", true);
             return;
         }
-        const epoch = this.epoch, revision = this.revision, w = this.canvas.width, h = this.canvas.height;
+        const epoch = this.epoch, revision = this.revision, w = this.overlay.width, h = this.overlay.height;
         this.busy = true;
         const controller = this.abort = new AbortController();
         this.sync();
@@ -9466,14 +11238,22 @@ class StudioEditWorkspace {
             "lasso",
             "rectangle"
         ].includes(this.tool)) {
-            html += `<p>${this.tool === "wand" ? "Click a color to select matching pixels." : "Draw around the area to select."}</p><label>Selection mode<select data-setting="mode" class="ss-select">${[
+            html += `<p>${this.tool === "wand" ? "Click a color or transparent pixel to select matching pixels on the active layer." : "Draw around the area to select."}</p><label>Selection mode<select data-setting="mode" class="ss-select">${[
                 "replace",
                 "add",
                 "subtract"
             ].map((m)=>`<option value="${m}" ${m === this.mode ? "selected" : ""}>${m[0].toUpperCase() + m.slice(1)}</option>`).join("")}</select></label>${this.tool === "wand" ? this.range("Tolerance", "tolerance", this.tolerance, 0, 100) + `<label class="ss-edit-check"><input type="checkbox" data-setting="contiguous" ${this.contiguous ? "checked" : ""}> Connected pixels only</label>` : ""}<small>Shift adds · Alt subtracts</small>`;
-        } else if (this.tool === "erase" || this.tool === "brush" || this.tool === "liquify") html += `<p>${this.tool === "erase" ? "Brush away unwanted pixels to transparency." : this.tool === "brush" ? "Paint directly on the working artwork." : "Drag gently to push pixels. Small strokes give the best control."} Undo restores your previous image.</p>${this.range("Brush size (px)", "brush", this.brush, 1, 200)}${this.tool === "brush" ? `<label>Paint color<input type="color" data-setting="paintColor" value="${this.paintColor}"></label>` : this.tool === "liquify" ? this.range("Strength %", "warp", this.warpStrength, 1, 100) : ""}`;
-        else if (this.tool === "crop") html += `<p>Drag a rectangle on the artwork, then crop to the selected bounds.</p>${this.op("crop", "Crop to selection")}<div class="ss-edit-pair">${this.op("rotate", "Rotate 90°")}${this.op("flip", "Flip horizontal")}</div>`;
+        } else if (this.tool === "pen") html += `<p>Click to add; drag to curve. Select and drag existing points or their handles. Insert splits the current curve without changing its shape.</p><small data-pen-count></small>${this.paintControls()}${this.range("Stroke width (px)", "brush", this.brush, 1, 200)}<div class="ss-edit-pair">${this.op("pen-fill", "Fill path")}${this.op("pen-stroke", "Stroke path")}</div><div class="ss-edit-pair">${this.op("pen-close", "Close path")}${this.op("pen-pop", "Undo point")}</div><div class="ss-edit-pair">${this.op("pen-insert", "Insert point")}${this.op("pen-delete", "Delete point")}</div><div class="ss-edit-pair">${this.op("pen-corner", "Corner")}${this.op("pen-smooth", "Smooth")}</div>${this.op("pen-clear", "Discard path")}`;
+        else if (this.tool === "picker") html += `<p>Click a visible pixel to sample its exact color, then return to painting.</p>${this.colorControls()}`;
+        else if (this.tool === "bucket") html += `<p>Click a matching color region, or fill your existing selection. Unlock transparency to fill empty pixels.</p>${this.paintControls()}${this.range("Tolerance", "tolerance", this.tolerance, 0, 100)}<label class="ss-edit-check"><input type="checkbox" data-setting="contiguous" ${this.contiguous ? "checked" : ""}> Connected pixels only</label>${this.op("fill-selection", "Fill selection")}`;
+        else if (this.tool === "gradient") html += `<p>Drag from the starting color to the end of the gradient. The line or circle shows its extent. Release to apply.</p>${this.paintControls()}<div class="ss-edit-pair"><label>Shape<select class="ss-select" data-setting="gradient-mode"><option value="linear" ${this.gradientMode === "linear" ? "selected" : ""}>Linear</option><option value="radial" ${this.gradientMode === "radial" ? "selected" : ""}>Radial</option></select></label><label>End<select class="ss-select" data-setting="gradient-end"><option value="transparent" ${this.gradientEnd === "transparent" ? "selected" : ""}>Transparent</option><option value="color" ${this.gradientEnd === "color" ? "selected" : ""}>Color</option></select></label></div><label data-gradient-end-color ${this.gradientEnd === "color" ? "" : "hidden"}>End color<input type="color" data-setting="gradient-color" aria-label="Gradient end color" value="${this.gradientColor}"></label>`;
+        else if (this.tool === "clone") html += `<p>Sample a source, then paint a copy on the active layer. Alt-click or use the source button; every stroke starts at that source.</p><small>${this.clonePoint ? `Source: ${this.clonePoint.x}, ${this.clonePoint.y}` : "No source selected"}</small>${this.op("clone-pick", this.clonePick ? "Click the canvas to sample…" : "Pick clone source")}<label class="ss-edit-check"><input type="checkbox" data-setting="clone-composite" ${this.cloneComposite ? "checked" : ""}>Sample visible layers</label>${this.range("Brush size (px)", "brush", this.brush, 1, 200)}${this.range("Hardness %", "hardness", this.hardness, 0, 100)}${this.range("Opacity %", "opacity", this.opacity, 0, 100)}<label class="ss-edit-check"><input type="checkbox" data-setting="lockAlpha" ${this.lockAlpha ? "checked" : ""}>Lock transparency</label>`;
+        else if (this.tool === "outpaint") html += `<p>Reconstruct a selected region or newly extended canvas using Inpaint. The accepted result is clipped to the repair area on a new layer; existing layers stay intact.</p><small>${this.extensionMask ? "Canvas extension detected" : "Extend the canvas or select a repair area first."}</small>${this.range("Context overlap (px)", "outpaint-overlap", this.outpaintOverlap, 0, 64)}${this.op("outpaint-select", "Select extended area")}${this.op("outpaint-run", "Open outpaint")}<small>Provider works at up to 2048px. Returned patch is resampled to the working canvas, not the original layers. Inspect transparency and seams before saving.</small>`;
+        else if (this.tool === "smudge") html += `<p>Drag pigment from nearby pixels on the active layer. Transparent pixels do not contribute hidden color.</p>${this.range("Brush size (px)", "brush", this.brush, 1, 200)}${this.range("Hardness %", "hardness", this.hardness, 0, 100)}${this.range("Strength %", "smudge", this.smudgeStrength, 1, 100)}<label class="ss-edit-check"><input type="checkbox" data-setting="lockAlpha" ${this.lockAlpha ? "checked" : ""}> Lock transparency</label>`;
+        else if (this.tool === "erase" || this.tool === "brush" || this.tool === "liquify") html += `<p>${this.tool === "erase" ? "Brush away unwanted pixels to transparency." : this.tool === "brush" ? "Paint directly on the working artwork." : "Drag gently to push pixels. Small strokes give the best control."} Undo restores your previous image.</p>${this.range("Brush size (px)", "brush", this.brush, 1, 200)}${this.tool === "liquify" ? this.range("Strength %", "warp", this.warpStrength, 1, 100) : this.range("Hardness %", "hardness", this.hardness, 0, 100) + this.brushTipControls() + (this.tool === "brush" ? this.paintControls() + `<small>Alt-click to sample a color · selection clips paint</small>${this.op("fill-selection", "Fill selection")}` : this.range("Opacity %", "opacity", this.opacity, 1, 100))}`;
+        else if (this.tool === "crop") html += `<p>Drag a rectangle on the artwork, then crop to the selected bounds.</p>${this.op("crop", "Crop to selection")}<div class="ss-edit-pair">${this.op("rotate", "Rotate 90°")}${this.op("flip", "Flip horizontal")}</div>${this.resizeControls()}`;
         else if (this.tool === "despill") html += `<p>Reduce green or blue color spill without deleting hair edges. A selection limits the repair; otherwise only alpha edges are affected.</p><label>Spill color<select class="ss-select" data-setting="channel"><option value="green">Green</option><option value="blue">Blue</option></select></label>${this.range("Strength %", "spill", 70, 0, 100)}${this.op("despill", "Apply despill")}`;
+        else if (this.tool === "move") html += `<p>Drag the active layer to reposition it. Pixels outside the canvas are clipped; Undo restores them. Selections stay in canvas coordinates.</p><div class="ss-edit-pair"><label>Horizontal (px)<input class="ss-input" type="number" step="1" data-setting="move-x" value="0"></label><label>Vertical (px)<input class="ss-input" type="number" step="1" data-setting="move-y" value="0"></label></div>${this.op("move-layer", "Apply offset")}`;
         else if (this.tool === "hand") html += "<p>Drag to pan the canvas when zoomed. Fit brings the entire artwork back into view.</p>";
         else html += `<p>${this.tool === "inpaint" ? "Open the existing region mask and generation controls." : this.tool === "upscale" ? "Use your existing AI enhancement workflow." : "Run the built-in BiRefNet background-removal graph."} The current artwork is saved if necessary. Results return as editable copies.</p>${this.op("gpu", this.tool === "inpaint" ? "Open region editor" : this.tool === "upscale" ? "Configure upscale" : "Remove background")}`;
         if ([
@@ -9483,10 +11263,21 @@ class StudioEditWorkspace {
             "rectangle",
             "crop",
             "erase",
-            "despill"
+            "brush",
+            "pen",
+            "bucket",
+            "despill",
+            "gradient",
+            "smudge",
+            "clone",
+            "outpaint"
         ].includes(this.tool)) html += this.selectionControls();
-        this.controls.innerHTML = html;
+        this.controls.innerHTML = `<section class="ss-edit-inspector-page" data-inspector-panel="tool">${html}</section><section class="ss-edit-inspector-page" data-inspector-panel="layers">${this.layerControls()}</section>`;
+        this.refreshLayerThumbs();
         this.overlay.dataset.tool = this.tool;
+        this.setDrawer(this.drawer);
+        this.updateResizePreview();
+        this.drawPen();
         this.sync();
     }
     input = (e)=>{
@@ -9494,14 +11285,30 @@ class StudioEditWorkspace {
         if (key) {
             const output = this.controls.querySelector(`[data-value="${key}"]`);
             if (output) output.value = el.value;
+            if (key === "outpaint-overlap") this.outpaintOverlap = Number(el.value);
             if (key === "tolerance") this.tolerance = Number(el.value);
             if (key === "brush") {
                 this.brush = Number(el.value);
                 this.previewBrush();
             }
-            if (key === "paintColor") this.paintColor = el.value;
+            if (key === "paintColor") this.setColor(el.value);
+            if (key === "opacity") this.opacity = Number(el.value);
+            if (key === "hardness") this.hardness = Number(el.value);
             if (key === "warp") this.warpStrength = Number(el.value);
+            if (key === "smudge") this.smudgeStrength = Number(el.value);
+            if (key === "tip-angle") {
+                this.tipAngle = Number(el.value);
+                this.previewBrush();
+            }
+            if (key === "tip-roundness") {
+                this.tipRoundness = Number(el.value);
+                this.previewBrush();
+            }
+            if (key === "tip-spacing") this.tipSpacing = Number(el.value);
+            if (key === "tip-taper") this.tipTaper = Number(el.value);
+            if (key === "gradient-color" && /^#[0-9a-f]{6}$/i.test(el.value)) this.gradientColor = el.value;
             if (key === "feather") this.feather = Number(el.value);
+            if (key === "canvas-width" || key === "canvas-height") this.updateResizePreview();
         }
         if (el.dataset.edit === "custom-bg") {
             this.viewport.dataset.background = "custom";
@@ -9511,6 +11318,30 @@ class StudioEditWorkspace {
     };
     change = (e)=>{
         const el = e.target;
+        if (el.dataset.setting === "layer-opacity" && this.source && !this.busy && !this.pointer) {
+            const l = this.activeLayer(), value = Math.max(0, Math.min(100, Number(el.value)));
+            if (Number.isFinite(value) && value !== l.opacity) {
+                this.snapshot(undefined, true);
+                l.opacity = value;
+                this.syncLayers();
+                this.changed(false);
+                const row = this.controls.querySelector('.ss-edit-layer-select[aria-pressed="true"] small');
+                if (row) row.textContent = `${l.opacity}%`;
+                this.say("Layer opacity updated");
+            }
+        }
+        if (el.dataset.setting === "paintHex") {
+            this.setColor(el.value.startsWith("#") ? el.value : "#" + el.value);
+            el.value = this.paintColor;
+        }
+        if (el.dataset.setting === "lockAlpha") this.lockAlpha = el.checked;
+        if (el.dataset.setting === "clone-composite") this.cloneComposite = el.checked;
+        if (el.dataset.setting === "tip-follow") this.tipFollow = el.checked;
+        if (el.dataset.setting === "gradient-mode") this.gradientMode = el.value === "radial" ? "radial" : "linear";
+        if (el.dataset.setting === "gradient-end") {
+            this.gradientEnd = el.value === "color" ? "color" : "transparent";
+            this.controls.querySelector("[data-gradient-end-color]")?.toggleAttribute("hidden", this.gradientEnd !== "color");
+        }
         if (el.dataset.setting === "mode") this.mode = el.value;
         if (el.dataset.setting === "smart-model") this.smartModel = el.value;
         if (el.dataset.setting === "smart-device") this.smartDevice = el.value;
@@ -9532,12 +11363,21 @@ class StudioEditWorkspace {
     };
     click = (e)=>{
         const b = e.target.closest("button");
-        if (!b || b.disabled) return;
+        if (!b || b.disabled || this.pointer) return;
+        if (b.dataset.drawer) {
+            const drawer = b.dataset.drawer;
+            this.setDrawer(this.drawer === drawer ? "none" : drawer);
+            return;
+        }
         const tool = b.dataset.tool;
         if (tool) {
             if (this.pointer) return;
             this.hideCursor();
+            if (tool === "picker" && this.tool !== "picker") this.sampleReturn = this.tool === "pen" ? "pen" : this.tool === "gradient" ? "gradient" : this.tool === "bucket" ? "bucket" : "brush";
+            else if (tool !== this.tool) this.clearPen();
             this.tool = tool;
+            this.drawer = "tool";
+            this.layerMenuOpen = false;
             this.renderControls();
             if (tool === "smart" && !this.smartModels.length) void this.refreshSmart();
             return;
@@ -9552,6 +11392,11 @@ class StudioEditWorkspace {
             return;
         }
         switch(b.dataset.edit){
+            case "sample":
+                this.sampleReturn = this.tool === "pen" ? "pen" : this.tool === "gradient" ? "gradient" : this.tool === "bucket" ? "bucket" : "brush";
+                this.tool = "picker";
+                this.renderControls();
+                break;
             case "pick":
                 this.services.pick((image)=>void this.open({
                         id: image.id,
@@ -9582,6 +11427,9 @@ class StudioEditWorkspace {
             case "download":
                 void this.download().catch(this.report);
                 break;
+            case "download-webp":
+                void this.download("webp").catch(this.report);
+                break;
             case "finalize":
                 void this.sendFinalize();
                 break;
@@ -9594,7 +11442,25 @@ class StudioEditWorkspace {
         }
     };
     keydown = (e)=>{
-        if (!this.source || this.busy || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+        if (e.key === "Escape" && this.layerMenuOpen && this.drawer === "layers") {
+            e.preventDefault();
+            e.stopPropagation();
+            this.layerOperation("layer-menu");
+            return;
+        }
+        if (e.key === "Escape" && this.tool === "pen" && this.penNodes.length && !this.pointer) {
+            e.preventDefault();
+            e.stopPropagation();
+            this.clearPen();
+            this.sync();
+            return;
+        }
+        if (e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.dataset.setting === "layer-name" && !this.busy && !this.pointer) {
+            e.preventDefault();
+            this.layerOperation("layer-rename");
+            return;
+        }
+        if (!this.source || this.busy || this.pointer || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
             e.preventDefault();
             this.history(e.shiftKey ? "redo" : "undo");
@@ -9610,22 +11476,102 @@ class StudioEditWorkspace {
         }
     };
     history(which) {
-        const from = which === "undo" ? this.past : this.future, to = which === "undo" ? this.future : this.past, im = from.pop();
+        const from = which === "undo" ? this.past : this.future, to = which === "undo" ? this.future : this.past, im = from.at(-1);
         if (!im) return;
-        to.push(this.read());
-        this.setPixels(im);
-        this.changed();
-        this.say(which === "undo" ? "Undone" : "Redone");
+        try {
+            const current = this.capture(undefined, im.mask !== null);
+            this.setPixels(im);
+            from.pop();
+            to.push(current);
+            this.trimFrames(to);
+            this.changed(false);
+            this.say(which === "undo" ? "Undone" : "Redone");
+        } catch (error) {
+            this.report(error);
+        }
     }
     async operation(op) {
         if (!this.source || this.busy) return;
-        const w = this.canvas.width, h = this.canvas.height;
+        const w = this.overlay.width, h = this.overlay.height;
+        if (op === "clone-pick") {
+            this.clonePick = true;
+            this.renderControls();
+            this.say("Click the canvas to pick the clone source.");
+            return;
+        }
+        if (op === "outpaint-select") {
+            if (!this.extensionMask) {
+                this.say("Extend the canvas first, or use a selection.", true);
+                return;
+            }
+            this.select(this.extensionMask.slice());
+            this.drawSelection();
+            this.sync();
+            return;
+        }
+        if (op === "outpaint-run") {
+            await this.outpaint();
+            return;
+        }
+        if (op.startsWith("layer-")) {
+            this.layerOperation(op);
+            return;
+        }
+        if (op.startsWith("tip-")) {
+            const tip = EDIT_BRUSH_TIPS.find((t)=>t.id === op.slice(4));
+            if (tip) {
+                this.brushTip = tip.id;
+                this.renderControls();
+                this.previewBrush();
+            }
+            return;
+        }
+        if (op.startsWith("pen-")) {
+            this.penOperation(op);
+            return;
+        }
+        if (op.startsWith("anchor-")) {
+            this.resizeAnchor = Number(op.slice(7));
+            this.controls.querySelectorAll('[data-op^="anchor-"]').forEach((b)=>b.setAttribute("aria-pressed", String(b.dataset.op === op)));
+            this.updateResizePreview();
+            return;
+        }
+        if (op === "canvas-resize") {
+            const nw = Number(this.controls.querySelector('[data-setting="canvas-width"]')?.value), nh = Number(this.controls.querySelector('[data-setting="canvas-height"]')?.value);
+            if (!editCanvasFits(nw, nh, this.layers.length)) {
+                this.say("Canvas exceeds the dimension or layer memory limit.", true);
+                return;
+            }
+            if (nw === w && nh === h) return;
+            if ((nw < w || nh < h) && !window.confirm("Shrink canvas? Pixels outside the new bounds will be clipped. Undo restores them.")) return;
+            const { x, y } = editCanvasOffset(w, h, nw, nh, this.resizeAnchor);
+            this.transformCanvas("resize", nw, nh, x, y);
+            return;
+        }
+        if (op === "move-layer") {
+            const dx = Number(this.controls.querySelector('[data-setting="move-x"]')?.value), dy = Number(this.controls.querySelector('[data-setting="move-y"]')?.value);
+            if (!Number.isSafeInteger(dx) || !Number.isSafeInteger(dy) || Math.abs(dx) > EDIT_MAX_SIDE || Math.abs(dy) > EDIT_MAX_SIDE) {
+                this.say("Enter whole-pixel offsets within 8192 pixels.", true);
+                return;
+            }
+            this.moveLayer(dx, dy);
+            return;
+        }
+        if ([
+            "clear",
+            "despill",
+            "fill-selection"
+        ].includes(op) && !this.canPaint()) return;
         if (op === "smart-discover") {
             await this.refreshSmart();
             return;
         }
         if (op === "gpu") {
             await this.gpu();
+            return;
+        }
+        if (op === "fill-selection") {
+            this.fill();
             return;
         }
         if (op === "selection-undo" || op === "selection-redo") {
@@ -9642,7 +11588,7 @@ class StudioEditWorkspace {
             this.snapshot();
             const im = this.read();
             editClearPixels(im.data, this.mask);
-            this.ctx().putImageData(im, 0, 0);
+            this.activeCtx().putImageData(im, 0, 0);
             this.mask.fill(0);
             this.changed();
             this.say("Selected pixels cleared to transparency");
@@ -9650,11 +11596,10 @@ class StudioEditWorkspace {
             this.snapshot();
             const im = this.read(), channel = this.controls.querySelector('[data-setting="channel"]')?.value === "blue" ? "blue" : "green", strength = Number(this.controls.querySelector('[data-setting="spill"]')?.value || 70) / 100;
             editDespill(im.data, w, h, this.mask, channel, strength);
-            this.ctx().putImageData(im, 0, 0);
+            this.activeCtx().putImageData(im, 0, 0);
             this.changed();
             this.say("Color spill reduced");
         } else if (op === "crop" || op === "rotate" || op === "flip") {
-            const original = this.read();
             let x0 = w, y0 = h, x1 = -1, y1 = -1;
             if (op === "crop") {
                 for(let i = 0; i < this.mask.length; i++)if (this.mask[i]) {
@@ -9666,51 +11611,84 @@ class StudioEditWorkspace {
                 }
                 if (x1 < 0) return;
             }
-            this.snapshot();
-            const tmp = document.createElement("canvas");
-            tmp.width = w;
-            tmp.height = h;
-            tmp.getContext("2d").putImageData(original, 0, 0);
-            const nw = op === "crop" ? x1 - x0 + 1 : op === "rotate" ? h : w, nh = op === "crop" ? y1 - y0 + 1 : op === "rotate" ? w : h;
-            this.canvas.width = nw;
-            this.canvas.height = nh;
-            const ctx = this.ctx();
-            if (op === "crop") ctx.drawImage(tmp, x0, y0, nw, nh, 0, 0, nw, nh);
-            else if (op === "rotate") {
-                ctx.translate(h, 0);
-                ctx.rotate(Math.PI / 2);
-                ctx.drawImage(tmp, 0, 0);
-                ctx.resetTransform();
-            } else {
-                ctx.translate(w, 0);
-                ctx.scale(-1, 1);
-                ctx.drawImage(tmp, 0, 0);
-                ctx.resetTransform();
-            }
-            tmp.width = tmp.height = 1;
-            this.overlay.width = nw;
-            this.overlay.height = nh;
-            this.mask = new Uint8Array(nw * nh);
-            this.layout();
-            this.changed();
-            this.say("Canvas transformed");
+            this.transformCanvas(op, op === "crop" ? x1 - x0 + 1 : op === "rotate" ? h : w, op === "crop" ? y1 - y0 + 1 : op === "rotate" ? w : h, op === "crop" ? -x0 : 0, op === "crop" ? -y0 : 0);
+            return;
         }
         this.drawSelection();
         this.sync();
     }
-    async download() {
-        const blob = await new Promise((resolve, reject)=>this.canvas.toBlob((b)=>b ? resolve(b) : reject(new Error("Could not encode PNG")), "image/png"));
+    async download(format = "png") {
+        const blob = format === "webp" && !this.dirty && this.openedWebp ? this.openedWebp : await (async ()=>{
+            const temp = this.composite();
+            try {
+                return await encodeEditBlob(temp, format, this.services.delivery?.().quality ?? 95);
+            } finally{
+                temp.width = temp.height = 1;
+            }
+        })();
         const url = URL.createObjectURL(blob), a = document.createElement("a");
         a.href = url;
-        a.download = "studio-edit.png";
+        a.download = `studio-edit.${format}`;
         a.click();
         window.setTimeout(()=>URL.revokeObjectURL(url), 1000);
     }
+    async ensureDeliverySaved(forceCopy = false) {
+        const settings = this.services.delivery?.();
+        if (!settings?.enabled) return this.ensureSaved(forceCopy);
+        const quality = settings.quality;
+        if (this.deliverySaved?.revision === this.revision && this.deliverySaved.quality === quality && !forceCopy) return this.deliverySaved.image;
+        const existingWebp = !this.dirty && this.openedWebp && this.saved?.id === this.source?.id ? this.openedWebp : null;
+        if (existingWebp && this.saved?.id && !forceCopy) return this.saved;
+        this.say("Optimizing delivery image…");
+        const encoded = existingWebp ? {
+            blob: existingWebp,
+            originalBytes: existingWebp.size
+        } : await (async ()=>{
+            const temp = this.composite();
+            try {
+                return await encodeEditDelivery(temp, quality);
+            } finally{
+                temp.width = temp.height = 1;
+            }
+        })();
+        if (encoded.blob.type === "image/png" && this.saved?.id && !forceCopy) return this.saved;
+        const data = await encodeEditData(encoded.blob);
+        if (this.disposed) throw new Error("Editor closed.");
+        const result = await this.services.save(data, this.saved?.id || this.source?.id || "", this.source?.label || "Artwork", (message)=>{
+            if (!this.disposed) this.say(message);
+        });
+        if (this.disposed) throw new Error("Editor closed. The image may be saved in Library.");
+        const image = {
+            id: result.id,
+            src: result.url,
+            url: result.url,
+            label: this.source?.label || "Edited artwork",
+            details: result.record
+        };
+        const summary = encoded.blob.type === "image/webp" ? `WebP · ${(encoded.originalBytes / 1024).toFixed(1)} → ${(encoded.blob.size / 1024).toFixed(1)} KiB` : "PNG retained · no smaller WebP";
+        this.deliverySaved = {
+            revision: this.revision,
+            quality,
+            image,
+            summary
+        };
+        if (encoded.blob.type === "image/png") this.saved = image;
+        this.dirty = false;
+        this.say(summary);
+        return image;
+    }
     async ensureSaved(forceCopy = false) {
         if (this.saved?.id && !forceCopy) return this.saved;
-        const png = this.canvas.toDataURL("image/png");
-        if (png.length > EDIT_DATA_LIMIT) throw new Error("PNG exceeds the current Studio upload transport limit. Download the full-resolution PNG instead.");
-        const result = await this.services.save(png, this.saved?.id || this.source?.id || "", this.source?.label || "Artwork");
+        this.say("Encoding original-resolution PNG…");
+        const temp = this.composite();
+        const png = await encodeLocalPNG(temp).finally(()=>{
+            temp.width = temp.height = 1;
+        });
+        if (this.disposed) throw new Error("Editor closed.");
+        const result = await this.services.save(png, this.saved?.id || this.source?.id || "", this.source?.label || "Artwork", (message)=>{
+            if (!this.disposed) this.say(message);
+        });
+        if (this.disposed) throw new Error("Editor closed. The PNG may be saved in Library.");
         this.saved = {
             id: result.id,
             src: result.url,
@@ -9723,20 +11701,78 @@ class StudioEditWorkspace {
     }
     async save(replace) {
         if (!this.source || this.busy) return;
-        this.busy = true;
+        this.busy = this.saving = true;
         this.sync();
-        this.say("Saving original-resolution PNG…");
+        this.say("Preparing original-resolution PNG…");
         try {
-            const image = await this.ensureSaved(!replace && this.saved?.id === this.source?.id && !this.dirty);
+            const image = await this.ensureDeliverySaved(!replace && this.saved?.id === this.source?.id && !this.dirty);
             if (replace && this.target) {
                 if (image.id === this.target.sourceId) {
                     this.say("No image changes to replace.");
                     return;
                 }
+                this.say("Image saved · updating reference…");
                 await this.target.replace(image.id, this.target.sourceId);
                 this.target.sourceId = image.id;
-                this.say("Replacement saved · original retained");
-            } else this.say("Saved in Output Library");
+                this.say(`Replacement saved · original retained${this.deliverySaved?.image.id === image.id ? ` · ${this.deliverySaved?.summary || ""}` : ""}`);
+            } else this.say(`Saved in Output Library${this.deliverySaved?.image.id === image.id ? ` · ${this.deliverySaved?.summary || ""}` : ""}`);
+        } catch (error) {
+            this.report(error);
+        } finally{
+            this.busy = this.saving = false;
+            if (!this.disposed) this.sync();
+        }
+    }
+    async outpaint() {
+        if (!this.source || this.busy) return;
+        const w = this.overlay.width, h = this.overlay.height, selected = this.mask.some(Boolean), baseMask = selected ? this.mask : this.extensionMask;
+        if (!baseMask?.some(Boolean)) {
+            this.say("Extend the canvas or select a repair area first.", true);
+            return;
+        }
+        if (!this.canAddLayer()) {
+            this.say("Outpaint needs one additional layer within the raster memory limit.", true);
+            return;
+        }
+        const mask = editOutpaintMask(baseMask, w, h, this.outpaintOverlap), epoch = this.epoch, revision = this.revision;
+        this.busy = true;
+        this.sync();
+        try {
+            const image = await this.ensureSaved();
+            this.services.inpaint(image, async (result, submitted)=>{
+                if (this.disposed || epoch !== this.epoch || revision !== this.revision) throw new Error("The editing document changed. The outpaint result remains in Library.");
+                if (!this.canAddLayer()) throw new Error("Outpaint needs another raster layer. The generated copy remains in Library.");
+                this.busy = true;
+                this.sync();
+                let layer = null;
+                try {
+                    const bitmap = await this.decode(result);
+                    if (this.disposed || epoch !== this.epoch || revision !== this.revision) throw new Error("The editing document changed.");
+                    layer = this.blankLayer(`layer-${++this.layerCounter}`, "Outpaint repair");
+                    const ctx = layer.canvas.getContext("2d");
+                    ctx.drawImage(bitmap, 0, 0, w, h);
+                    const pixels = ctx.getImageData(0, 0, w, h);
+                    for(let i = 0; i < mask.length; i++){
+                        pixels.data[i * 4 + 3] = Math.round(pixels.data[i * 4 + 3] * (submitted ? submitted.mask[Math.min(submitted.height - 1, Math.floor(Math.floor(i / w) * submitted.height / h)) * submitted.width + Math.min(submitted.width - 1, Math.floor(i % w * submitted.width / w))] : mask[i]) / 255);
+                        if (!pixels.data[i * 4 + 3]) pixels.data.fill(0, i * 4, i * 4 + 3);
+                    }
+                    ctx.putImageData(pixels, 0, 0);
+                    this.snapshot(undefined, true);
+                    this.layers.push(layer);
+                    this.activeId = layer.id;
+                    this.layerChanged("Outpaint repair added · original layers preserved");
+                    layer = null;
+                } finally{
+                    if (layer && !this.layers.includes(layer)) this.dropLayer(layer);
+                    this.busy = false;
+                    if (!this.disposed) this.sync();
+                }
+            }, {
+                width: w,
+                height: h,
+                mask: mask.slice()
+            });
+            this.say("Outpaint · review the generated repair before applying");
         } catch (error) {
             this.report(error);
         } finally{
@@ -9745,23 +11781,25 @@ class StudioEditWorkspace {
         }
     }
     async accept(image) {
+        this.openedWebp = null;
         const bitmap = await this.decode(image);
         if (this.disposed) return;
-        this.snapshot();
-        this.canvas.width = bitmap.naturalWidth;
-        this.canvas.height = bitmap.naturalHeight;
-        this.overlay.width = this.canvas.width;
-        this.overlay.height = this.canvas.height;
-        this.ctx().drawImage(bitmap, 0, 0);
-        this.mask = new Uint8Array(this.canvas.width * this.canvas.height);
+        this.clearPen();
+        this.snapshot(undefined, true);
+        this.resetArtwork(bitmap);
+        this.extensionMask = null;
+        this.clonePoint = null;
+        this.clonePick = false;
+        this.deliverySaved = null;
+        this.mask = new Uint8Array(this.overlay.width * this.overlay.height);
         this.resetSelectionHistory();
         this.saved = image;
         this.revision++;
         this.dirty = false;
         this.layout();
         this.drawSelection();
-        this.sync();
-        this.say("Processed copy ready · Undo returns to previous artwork");
+        this.renderControls();
+        this.say("Processed copy ready · Undo restores previous artwork and layers");
     }
     async gpu() {
         if (!this.source || this.busy) return;
@@ -9789,8 +11827,8 @@ class StudioEditWorkspace {
                     }
                 };
                 if (this.tool === "inpaint") this.services.inpaint(image, accept, this.mask.some((v)=>v > 0) ? {
-                    width: this.canvas.width,
-                    height: this.canvas.height,
+                    width: this.overlay.width,
+                    height: this.overlay.height,
                     mask: this.mask.slice()
                 } : undefined);
                 else this.services.upscale(image, accept);
@@ -9816,10 +11854,39 @@ class StudioEditWorkspace {
         this.root.removeEventListener("keydown", this.keydown);
         this.past = [];
         this.future = [];
+        this.openedWebp = null;
+        this.strokeCoverage = null;
+        this.strokeBase = null;
         this.mask = new Uint8Array(0);
-        this.canvas.width = this.canvas.height = this.overlay.width = this.overlay.height = 1;
+        this.clearLayers();
+        this.overlay.width = this.overlay.height = 1;
         this.root.replaceChildren();
     }
+}
+function finalizeStageAvailability(stage, config, caps) {
+    if (!stage.enabled) return "Disabled";
+    if (stage.kind === "despill") return "Local pixel operation";
+    if (stage.kind === "refine") {
+        if (config && (!config.model || !config.prompt.trim())) return "Choose model and prompt";
+        if (stage.reference && !caps?.reference) return "Anima adapter not confirmed";
+        if (stage.reference && stage.end !== 1 && !caps?.referenceEnd) return "Adapter duration not supported";
+        return "";
+    }
+    if (stage.kind === "cutout") return caps?.background === "installed" ? "" : "BiRefNet not confirmed";
+    if (stage.kind === "upscale") return caps?.upscalers.includes(stage.model) && [
+        1,
+        2,
+        3,
+        4
+    ].includes(stage.scale) ? "" : "Choose an installed upscaler and integer 1–4× factor";
+    if (config && (!config.model || !config.prompt.trim())) return "Choose model and prompt";
+    if (stage.detailGuide > stage.detailMax) return "Detailer guide size cannot exceed maximum crop size";
+    return caps?.detectors.includes(stage.detector) ? "" : "Choose an installed detector";
+}
+function finalizeRecipeStagesForWorkspace(recipe) {
+    const stages = finalizeRecipe(recipe).stages.filter((stage)=>stage.enabled);
+    if (!stages.length) throw new Error("The recipe has no enabled stages.");
+    return stages;
 }
 const FINALIZE_STARTERS = [
     {
@@ -9942,9 +12009,10 @@ async function finalizeDespillPixels(image, stage, signal) {
         const data = ctx.getImageData(0, 0, w, h);
         editDespill(data.data, w, h, new Uint8Array(w * h), stage.channel, stage.strength);
         ctx.putImageData(data, 0, 0);
-        const png = canvas.toDataURL("image/png");
-        canvas.width = canvas.height = 1;
-        if (png.length > EDIT_DATA_LIMIT) throw new Error("Despill result exceeds the current PNG upload limit.");
+        const png = await encodeLocalPNG(canvas).finally(()=>{
+            canvas.width = canvas.height = 1;
+        });
+        signal.throwIfAborted();
         return png;
     } finally{
         URL.revokeObjectURL(url);
@@ -9990,6 +12058,7 @@ class StudioFinalizeWorkspace {
     config = finalizeConfig(null);
     recipe = finalizeRecipe(FINALIZE_STARTERS[0]);
     saved = [];
+    delivery = null;
     caps = null;
     capabilityConnection = "";
     capabilityEpoch = 0;
@@ -10010,6 +12079,7 @@ class StudioFinalizeWorkspace {
     split = 50;
     leaseTimer = 0;
     focusPreview = false;
+    liveStage = null;
     compareObserver = null;
     message = "Choose a source image to begin.";
     error = false;
@@ -10028,6 +12098,7 @@ class StudioFinalizeWorkspace {
         try {
             this.services.protect([
                 this.source?.id || "",
+                this.delivery?.id || "",
                 ...this.outputs.map((v)=>v.image.id || ""),
                 ...this.candidates.map((v)=>v.image.id || "")
             ].filter(Boolean), release);
@@ -10069,6 +12140,7 @@ class StudioFinalizeWorkspace {
         this.loadingSource = true;
         this.source = image;
         this.working = image;
+        this.delivery = null;
         this.focusPreview = false;
         this.cursor = 0;
         this.outputs = [];
@@ -10132,18 +12204,7 @@ class StudioFinalizeWorkspace {
         return Boolean(this.abort) || this.cursor > 0 || this.candidates.length > 0 || this.outputs.length > 0;
     }
     unavailable(stage) {
-        if (!stage.enabled) return "Disabled";
-        if (stage.kind === "despill") return "Local pixel operation";
-        if (stage.kind === "refine") {
-            if (!this.config.model || !this.config.prompt.trim()) return "Choose model and prompt";
-            if (stage.reference && !this.caps?.reference) return "Anima adapter not confirmed";
-            if (stage.reference && stage.end !== 1 && !this.caps?.referenceEnd) return "Adapter duration not supported";
-            return "";
-        }
-        if (stage.kind === "cutout") return this.caps?.background === "installed" ? "" : "BiRefNet not confirmed";
-        if (stage.kind === "upscale") return this.caps?.upscalers.includes(stage.model) ? "" : "Choose an installed upscaler";
-        if (!this.config.model || !this.config.prompt.trim()) return "Choose model and prompt";
-        return this.caps?.detectors.includes(stage.detector) ? "" : "Choose an installed detector";
+        return finalizeStageAvailability(stage, this.config, this.caps);
     }
     issue(stage) {
         const msg = this.unavailable(stage);
@@ -10219,12 +12280,32 @@ class StudioFinalizeWorkspace {
     fields(s) {
         if (s.kind === "refine" || s.kind === "detail") return `<div class="ss-finalize-field-grid">${this.num("creativity", "Creativity", .05, 1, .05, s.creativity)}${this.num("steps", "Steps", 1, 150, 1, s.steps)}${this.num("cfg", "Text CFG", 1, 30, .5, s.cfg)}${this.num("seed", "Seed", 0, 4294967295, 1, s.seed)}${s.kind === "refine" ? this.num("scale", "Target scale", 1, 4, .25, s.scale) : ""}</div>${s.kind === "refine" ? `<label class="ss-finalize-check"><input type="checkbox" data-stage-field="reference" ${s.reference ? "checked" : ""}> Anima reference · use stage input</label>${s.reference ? `<div class="ss-finalize-field-grid">${this.num("guidance", "Reference guidance", 1, 12, .25, s.guidance)}${this.num("end", "Guidance end", 0, 1, .05, s.end)}</div><small>One image supplies both init pixels and reference conditioning. Requires Anima and a compatible adapter.</small>` : ""}` : `<label class="ss-finalize-field"><span>Detector</span><select class="ss-select" data-stage-field="detector">${this.options(this.caps?.detectors || [], s.detector, "No detector selected")}</select></label><small>Impact Pack / Subpack. Face, eye or hand detection depends on the installed model. Anima / Illustrious only.</small>${this.detailFields(s)}`}`;
         if (s.kind === "upscale") return `<label class="ss-finalize-field"><span>Installed upscaler</span><select class="ss-select" data-stage-field="model">${this.options(this.caps?.upscalers || [], s.model, "No model selected")}</select></label><label class="ss-finalize-field"><span>Output scale</span><select class="ss-select" data-stage-field="scale">${[
+            1,
             2,
             3,
             4
-        ].map((n)=>`<option value="${n}" ${n === s.scale ? "selected" : ""}>${n}×</option>`).join("")}</select></label>`;
+        ].map((n)=>`<option value="${n}" ${n === s.scale ? "selected" : ""}>${n}×${n === 1 ? " · Same size" : ""}</option>`).join("")}</select></label>`;
         if (s.kind === "cutout") return `<p>Existing BiRefNet workflow. Preserves the transparent final as a new output.</p>`;
         return `<label class="ss-finalize-field"><span>Spill color</span><select class="ss-select" data-stage-field="channel"><option value="green" ${s.channel === "green" ? "selected" : ""}>Green</option><option value="blue" ${s.channel === "blue" ? "selected" : ""}>Blue</option></select></label>${this.num("strength", "Strength", 0, 1, .05, s.strength)}<small>Local alpha-edge repair. No GPU generation.</small>`;
+    }
+    beginLiveStage(label, input, controller) {
+        const active = {
+            label,
+            input,
+            frame: ""
+        };
+        this.liveStage = active;
+        this.render();
+        return (message, preview)=>{
+            if (this.disposed || controller.signal.aborted || this.abort !== controller || this.liveStage !== active) return;
+            this.status(`${label} · ${message}`);
+            if (typeof preview !== "string" || preview.length > 3_000_000 || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(preview) || preview === active.frame) return;
+            active.frame = preview;
+            const image = this.root.querySelector('[data-finalize="live-image"]');
+            if (image) image.src = preview;
+            const caption = this.root.querySelector('[data-finalize="live-caption"]');
+            if (caption) caption.textContent = "Live preview · unsaved";
+        };
     }
     fitCompare() {
         const canvas = this.root.querySelector(".ss-finalize-canvas"), compare = canvas?.querySelector(".ss-finalize-compare"), image = compare?.querySelector(".ss-finalize-before");
@@ -10243,12 +12324,12 @@ class StudioFinalizeWorkspace {
         const busy = Boolean(this.abort), locked = this.locked(), source = this.source, working = this.working, next = this.next(), stage = this.recipe.stages[this.selected], esc = finalizeEscape, canCompare = next < this.recipe.stages.length && this.recipe.stages[next].kind === "refine";
         this.root.innerHTML = `<header class="ss-finalize-header"><span class="ss-edit-mark">${editIcon("wand")}</span><div class="ss-finalize-heading"><strong>Finalize</strong><small>Postproduction · originals preserved</small></div><button class="ss-button" data-finalize="current" ${busy ? "disabled" : ""}>${editIcon("rectangle")}<span>Current</span></button><button class="ss-button" data-finalize="pick" ${busy ? "disabled" : ""}>${LIBRARY_ICON}<span>Library</span></button><button class="ss-icon-button ss-finalize-focus" data-finalize="focus" aria-label="Toggle artwork focus" title="Toggle artwork focus" aria-pressed="${this.focusPreview}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg></button><button class="ss-icon-button" data-finalize="refresh" title="Refresh provider capabilities" aria-label="Refresh provider capabilities" ${busy || this.loadingCaps ? "disabled" : ""}>${editIcon("rotate")}</button></header>
     <div class="ss-finalize-body"><section class="ss-finalize-visual"><div class="ss-finalize-arthead"><div><small>ARTWORK</small><strong>${esc(source?.label || "No source selected")}</strong></div><button class="ss-icon-button" data-finalize="edit" title="Open result in Edit" aria-label="Open result in Edit" ${!working || busy ? "disabled" : ""}>${editIcon("crop")}</button></div>
-    <div class="ss-finalize-canvas">${source && working ? `<div class="ss-finalize-compare" style="--ss-split:${this.split}%"><img class="ss-finalize-before" src="${esc(finalizeImageUrl(source))}" alt="Original artwork"><img class="ss-finalize-after" src="${esc(finalizeImageUrl(working))}" alt="Working result"><span class="ss-finalize-divider"></span></div>` : `<div class="ss-finalize-empty"><span>${editIcon("wand")}</span><h3>Make a good image better.</h3><p>Choose a saved illustration, expression or environment.</p><button class="ss-button ss-button-primary" data-finalize="pick">${LIBRARY_ICON} Open library</button></div>`}</div>
-    ${source && working ? `<div class="ss-finalize-split"><small>Before</small><input type="range" min="0" max="100" value="${this.split}" data-finalize="split" aria-label="Before and after comparison"><small>After</small></div>` : ""}
+    <div class="ss-finalize-canvas">${busy && this.liveStage ? `<div class="ss-finalize-live"><img data-finalize="live-image" src="${esc(this.liveStage.frame || finalizeImageUrl(this.liveStage.input))}" alt="Current processing stage artwork"><div class="ss-finalize-live-label"><strong>${esc(this.liveStage.label)}</strong><small data-finalize="live-caption">${this.liveStage.frame ? "Live preview · unsaved" : "Stage input · awaiting result"}</small></div></div>` : source && working ? `<div class="ss-finalize-compare" style="--ss-split:${this.split}%"><img class="ss-finalize-before" src="${esc(finalizeImageUrl(source))}" alt="Original artwork"><img class="ss-finalize-after" src="${esc(finalizeImageUrl(working))}" alt="Working result"><span class="ss-finalize-divider"></span></div>` : `<div class="ss-finalize-empty"><span>${editIcon("wand")}</span><h3>Make a good image better.</h3><p>Choose a saved illustration, expression or environment.</p><button class="ss-button ss-button-primary" data-finalize="pick">${LIBRARY_ICON} Open library</button></div>`}</div>
+    ${source && working && !busy ? `<div class="ss-finalize-split"><small>Before</small><input type="range" min="0" max="100" value="${this.split}" data-finalize="split" aria-label="Before and after comparison"><small>After</small></div>` : ""}
     ${this.outputs.length ? `<div class="ss-finalize-strip" aria-label="Completed stages">${this.outputs.map((o)=>`<button class="ss-finalize-thumb" data-finalize="preview" data-index="${o.index}" ${busy ? "disabled" : ""}><img alt="" src="${esc(finalizeImageUrl(o.image))}"><small>${esc(FINALIZE_LABELS[this.recipe.stages[o.index].kind])}</small></button>`).join("")}<button class="ss-button" data-finalize="latest" ${busy ? "disabled" : ""}>Latest</button></div>` : ""}
     ${this.candidates.length ? `<section class="ss-finalize-candidates"><strong>Render Lab · choose a winner</strong><div class="ss-finalize-strip">${this.candidates.map((c, i)=>`<button class="ss-finalize-thumb" data-finalize="candidate" data-index="${i}" ${busy ? "disabled" : ""}><img src="${esc(finalizeImageUrl(c.image))}" alt="Candidate ${i + 1}"><small>${esc(this.comparisonField)} ${c.value}</small><span>Use candidate</span></button>`).join("")}</div><button class="ss-button" data-finalize="discard-lab" ${busy ? "disabled" : ""}>Discard comparison selection</button></section>` : ""}</section>
     <aside class="ss-finalize-panel"><div class="ss-finalize-section"><div class="ss-finalize-section-title"><strong>Processing chain</strong><button class="ss-icon-button" data-finalize="lab" title="Render Lab" aria-label="Render Lab" aria-pressed="${this.lab}" ${busy ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3h6M10 3v7l-6 10h16l-6-10V3M8 15h8"/></svg></button></div><div class="ss-finalize-preset-row"><select class="ss-select" data-finalize="recipe" aria-label="Load processing recipe" ${locked ? "disabled" : ""}><option value="">Load recipe…</option><optgroup label="Starting points">${FINALIZE_STARTERS.map((r, i)=>`<option value="builtin:${i}">${esc(r.name)}</option>`).join("")}</optgroup><optgroup label="Saved recipes">${this.saved.map((r, i)=>`<option value="saved:${i}">${esc(r.name)}</option>`).join("")}</optgroup></select><button class="ss-icon-button" data-finalize="save-recipe" title="Save recipe" aria-label="Save recipe" ${busy || this.recipeBusy ? "disabled" : ""}>${DOWNLOAD_ICON}</button><button class="ss-icon-button" data-finalize="delete-recipe" title="Delete saved recipe" aria-label="Delete saved recipe" ${busy || this.recipeBusy || !this.saved.some((r)=>r.name === this.recipe.name) ? "disabled" : ""}>${editIcon("erase")}</button></div><small>${esc(this.recipe.name)} · ${this.recipe.stages.filter((s)=>s.enabled).length} enabled stages</small>
-    <div class="ss-finalize-chain">${this.recipe.stages.map((s, i)=>`<div class="ss-finalize-stage" data-selected="${i === this.selected}"><input type="checkbox" data-stage-enabled="${i}" aria-label="Enable ${esc(FINALIZE_LABELS[s.kind])}" ${s.enabled ? "checked" : ""} ${busy || i < this.cursor || this.candidates.length ? "disabled" : ""}><button class="ss-finalize-stage-label" data-finalize="select-stage" data-index="${i}">${editIcon(FINALIZE_ICONS[s.kind])}<span><strong>${esc(FINALIZE_LABELS[s.kind])}</strong><small>${i < next && s.enabled ? "Completed" : esc(this.unavailable(s) || `${s.kind === "refine" || s.kind === "detail" ? `${s.steps} steps · ${s.creativity} creativity` : s.kind === "upscale" ? `${s.scale}×` : "Ready"}`)}</small></span></button><div class="ss-finalize-stage-actions"><button class="ss-icon-button" data-finalize="up" data-index="${i}" aria-label="Move stage up" ${locked || i === 0 ? "disabled" : ""}>↑</button><button class="ss-icon-button" data-finalize="down" data-index="${i}" aria-label="Move stage down" ${locked || i === this.recipe.stages.length - 1 ? "disabled" : ""}>↓</button><button class="ss-icon-button" data-finalize="remove" data-index="${i}" aria-label="Remove stage" ${locked || this.recipe.stages.length === 1 ? "disabled" : ""}>×</button></div></div>`).join("")}</div><select class="ss-select" data-finalize="add-stage" aria-label="Add processing stage" ${locked || this.recipe.stages.length >= 8 ? "disabled" : ""}><option value="">+ Add processing stage</option>${Object.entries(FINALIZE_LABELS).map(([k, v])=>`<option value="${k}">${esc(v)}</option>`).join("")}</select></div>
+    <div class="ss-finalize-chain">${this.recipe.stages.map((s, i)=>`<div class="ss-finalize-stage" data-selected="${i === this.selected}"><input type="checkbox" data-stage-enabled="${i}" aria-label="Enable ${esc(FINALIZE_LABELS[s.kind])}" ${s.enabled ? "checked" : ""} ${busy || i < this.cursor || this.candidates.length ? "disabled" : ""}><button class="ss-finalize-stage-label" data-finalize="select-stage" data-index="${i}">${editIcon(FINALIZE_ICONS[s.kind])}<span><strong>${esc(FINALIZE_LABELS[s.kind])}</strong><small>${i < next && s.enabled ? "Completed" : esc(this.unavailable(s) || `${s.kind === "refine" || s.kind === "detail" ? `${s.steps} steps · ${s.creativity} creativity` : s.kind === "upscale" ? `${s.scale}×` : "Ready"}`)}</small></span></button><div class="ss-finalize-stage-actions"><button class="ss-icon-button" data-finalize="up" data-index="${i}" aria-label="Move stage up" ${locked || i === 0 ? "disabled" : ""}>↑</button><button class="ss-icon-button" data-finalize="down" data-index="${i}" aria-label="Move stage down" ${locked || i === this.recipe.stages.length - 1 ? "disabled" : ""}>↓</button><button class="ss-icon-button" data-finalize="remove" data-index="${i}" aria-label="Remove stage" ${locked || this.recipe.stages.length === 1 ? "disabled" : ""}>×</button></div></div>`).join("")}</div><select class="ss-select" data-finalize="add-stage" aria-label="Add processing stage" ${locked || this.recipe.stages.length >= 8 ? "disabled" : ""}><option value="">+ Add processing stage</option>${Object.entries(FINALIZE_LABELS).map(([k, v])=>`<option value="${k}">${esc(v)}</option>`).join("")}</select>${this.services.optimize ? `<label class="ss-field"><span><input type="checkbox" data-finalize="optimize" ${this.recipe.optimizeWebp ? "checked" : ""} ${locked ? "disabled" : ""}> Optimize final output (WebP)</span></label><button class="ss-button" data-finalize="optimize-now" ${busy || !working || this.candidates.length ? "disabled" : ""}>Optimize current image</button>` : ""}</div>
     ${stage ? `<section class="ss-finalize-section"><div class="ss-finalize-section-title"><strong>${esc(FINALIZE_LABELS[stage.kind])}</strong><small>Stage ${this.selected + 1}</small></div><fieldset class="ss-finalize-fields" ${busy || this.candidates.length || this.selected < this.cursor ? "disabled" : ""}>${this.fields(stage)}</fieldset></section>` : ""}
     ${this.lab ? `<section class="ss-finalize-section"><div class="ss-finalize-section-title"><strong>Render Lab</strong><small>Same source · same seed</small></div><p>Compare the next refinement stage, then continue with your chosen result.</p><label class="ss-finalize-field"><span>Parameter</span><select data-finalize="lab-field" class="ss-select" ${busy || this.candidates.length ? "disabled" : ""}>${[
             [
@@ -10319,6 +12400,9 @@ class StudioFinalizeWorkspace {
                 this.selected = this.recipe.stages.length - 1;
                 this.applyModelDefaults();
                 this.render();
+            } else if (t.dataset.finalize === "optimize" && !this.locked()) {
+                this.recipe.optimizeWebp = t.checked;
+                this.render();
             } else if (t.dataset.finalize === "recipe" && t.value && !this.locked()) {
                 const [kind, i] = t.value.split(":");
                 this.recipe = finalizeRecipe((kind === "builtin" ? FINALIZE_STARTERS : this.saved)[Number(i)]);
@@ -10383,6 +12467,7 @@ class StudioFinalizeWorkspace {
                 this.selected = Math.min(this.selected, this.recipe.stages.length - 1);
                 this.render();
             } else if (action === "run") void this.execute(false);
+            else if (action === "optimize-now") void this.optimizeNow();
             else if (action === "compare") void this.execute(true);
             else if (action === "lab") {
                 this.lab = !this.lab;
@@ -10393,6 +12478,7 @@ class StudioFinalizeWorkspace {
             } else if (action === "edit" && this.working) this.services.edit(this.working);
             else if (action === "reset" && this.source) {
                 this.working = this.source;
+                this.delivery = null;
                 this.cursor = 0;
                 this.outputs = [];
                 this.candidates = [];
@@ -10404,7 +12490,7 @@ class StudioFinalizeWorkspace {
                 this.working = this.outputs.find((o)=>o.index === i)?.image || this.working;
                 this.render();
             } else if (action === "latest") {
-                this.working = this.outputs.at(-1)?.image || this.source;
+                this.working = this.delivery || this.outputs.at(-1)?.image || this.source;
                 this.render();
             } else if (action === "candidate") {
                 const candidate = this.candidates[i];
@@ -10414,6 +12500,7 @@ class StudioFinalizeWorkspace {
                     ...this.recipe.stages[index],
                     [this.comparisonField]: candidate.value
                 });
+                this.delivery = null;
                 this.outputs.push({
                     index,
                     image: candidate.image
@@ -10424,6 +12511,7 @@ class StudioFinalizeWorkspace {
                 this.focusPreview = false;
                 this.status("Candidate selected · continue the remaining chain");
                 this.render();
+                if (this.next() >= this.recipe.stages.length) void this.optimizeNow(this.recipe.optimizeWebp === true);
             } else if (action === "discard-lab") {
                 this.candidates = [];
                 this.focusPreview = false;
@@ -10456,6 +12544,34 @@ class StudioFinalizeWorkspace {
             this.render();
         }
     }
+    async optimizeNow(force = true) {
+        if (!this.working?.id || !this.services.optimize || this.abort) return;
+        const controller = this.abort = new AbortController();
+        this.status("Optimizing WebP…");
+        this.render();
+        try {
+            if (!await this.finishDelivery(this.working, force, controller.signal) && !force) this.status("Final artwork ready · original preserved");
+        } catch (error) {
+            this.report(error);
+        } finally{
+            this.abort = null;
+            this.render();
+        }
+    }
+    async finishDelivery(image, force, signal) {
+        if (!this.services.optimize) return false;
+        const result = await this.services.optimize(image, force, signal);
+        signal.throwIfAborted();
+        if (result.optimized) {
+            this.delivery = result.image;
+            this.working = result.image;
+            this.protect();
+            this.status(`WebP ready${result.originalBytes && result.encodedBytes ? ` · ${(result.originalBytes / 1024).toFixed(0)} → ${(result.encodedBytes / 1024).toFixed(0)} KiB` : ""} · original preserved`);
+            return true;
+        }
+        if (force) this.status(result.reason === "not-smaller" ? "Original is already smaller · retained" : result.reason === "already-webp" ? "Already WebP · retained" : "No smaller WebP produced · original retained");
+        return false;
+    }
     async execute(compare) {
         if (this.abort || !this.source || this.loadingSource || this.candidates.length) return;
         const index = this.next();
@@ -10482,7 +12598,9 @@ class StudioFinalizeWorkspace {
                 for (const [i, variant] of variants.entries()){
                     controller.signal.throwIfAborted();
                     this.status(`Render Lab · candidate ${i + 1}/${variants.length}`);
-                    const result = await this.services.run(source, variant, this.config, connection, controller.signal, (m)=>this.status(`Candidate ${i + 1}/${variants.length} · ${m}`));
+                    const progress = this.beginLiveStage(`Candidate ${i + 1}/${variants.length} · ${FINALIZE_LABELS[variant.kind]}`, source, controller);
+                    const result = await this.services.run(source, variant, this.config, connection, controller.signal, progress);
+                    this.liveStage = null;
                     controller.signal.throwIfAborted();
                     this.candidates.push({
                         image: result,
@@ -10495,6 +12613,7 @@ class StudioFinalizeWorkspace {
                 this.focusPreview = true;
                 this.status("Choose a candidate to continue");
             } else {
+                this.delivery = null;
                 let input = source;
                 for(let i = index; i < this.recipe.stages.length; i++){
                     const stage = this.recipe.stages[i];
@@ -10507,9 +12626,10 @@ class StudioFinalizeWorkspace {
                     const issue = this.issue(stage);
                     if (issue) throw new Error(`${FINALIZE_LABELS[stage.kind]}: ${issue}`);
                     this.status(`Stage ${i + 1} · ${FINALIZE_LABELS[stage.kind]}`);
-                    this.render();
-                    const result = stage.kind === "despill" ? await this.services.despill(input, stage, controller.signal) : await this.services.run(input, stage, this.config, connection, controller.signal, (m)=>this.status(`${FINALIZE_LABELS[stage.kind]} · ${m}`));
-                    controller.signal.throwIfAborted();
+                    const progress = this.beginLiveStage(`Stage ${i + 1} · ${FINALIZE_LABELS[stage.kind]}`, input, controller);
+                    const result = stage.kind === "despill" ? await this.services.despill(input, stage, controller.signal, progress) : await this.services.run(input, stage, this.config, connection, controller.signal, progress);
+                    this.liveStage = null;
+                    if (stage.kind !== "despill" || this.disposed) controller.signal.throwIfAborted();
                     this.outputs.push({
                         index: i,
                         image: result
@@ -10518,18 +12638,22 @@ class StudioFinalizeWorkspace {
                     this.working = input = result;
                     this.protect();
                     this.render();
+                    controller.signal.throwIfAborted();
                 }
                 this.focusPreview = true;
                 this.status("Final artwork ready · original preserved");
+                await this.finishDelivery(input, this.recipe.optimizeWebp === true, controller.signal);
             }
         } catch (error) {
             this.report(controller.signal.aborted ? "Stopped · completed outputs remain saved" : error);
         } finally{
+            this.liveStage = null;
             this.abort = null;
             this.render();
         }
     }
     dispose() {
+        this.liveStage = null;
         this.disposed = true;
         this.compareObserver?.disconnect();
         window.clearInterval(this.leaseTimer);
@@ -10855,6 +12979,10 @@ function openCharacterExpressions(root, options) {
             "2×"
         ],
         [
+            "1",
+            "1× · Same size"
+        ],
+        [
             "3",
             "3×"
         ],
@@ -10926,10 +13054,35 @@ function openCharacterExpressions(root, options) {
             enhanceLoadFailed = true;
         } finally{
             loadingEnhance = false;
-            if (!disposed && stage === 1) {
+            if (!disposed && stage === 1 && !finishingRecipeName && !busy) {
                 render();
                 if (!upscaleChecked && !enhanceLoadFailed) void checkUpscaleModel();
             }
+        }
+    };
+    let finishingRecipeName = "";
+    let finishingRecipes = [];
+    let finishingRecipesLoaded = false;
+    let finishingRecipesLoading = false;
+    let finishingRecipesError = "";
+    let finishingCommitConflict = false;
+    const selectedFinishingRecipe = ()=>finishingRecipes.find((recipe)=>recipe.name === finishingRecipeName);
+    const loadFinishingRecipes = async (force = false)=>{
+        if (!options.finalize || finishingRecipesLoading || !force && finishingRecipesLoaded) return;
+        finishingRecipesLoading = true;
+        finishingRecipesError = "";
+        if (!disposed && stage === 1 && !busy) render();
+        try {
+            const result = await options.finalize.services.recipes();
+            if (!Array.isArray(result)) throw new Error("Could not read saved Finalize recipes.");
+            finishingRecipes = result.map(finalizeRecipe);
+            finishingRecipesLoaded = true;
+        } catch (error) {
+            finishingRecipesLoaded = false;
+            finishingRecipesError = error instanceof Error ? error.message : String(error);
+        } finally{
+            finishingRecipesLoading = false;
+            if (!disposed && stage === 1 && !busy) render();
         }
     };
     const backgroundMode = select([
@@ -11128,10 +13281,12 @@ function openCharacterExpressions(root, options) {
                 row.image
             ]));
         const captured = structuredClone(member);
-        saveTask = saveTask.then(()=>options.cast.save(captured)).catch((error)=>{
+        const operation = saveTask.then(()=>options.cast.save(captured));
+        saveTask = operation.catch((error)=>{
             saved = "";
             saveStatus.textContent = error instanceof Error ? error.message : "Could not save Cast images. Close to retry.";
         });
+        return operation;
     };
     const setSnapshot = (settings)=>JSON.stringify({
             settings,
@@ -11277,7 +13432,7 @@ function openCharacterExpressions(root, options) {
             }
         });
     };
-    const bankId = ()=>`bank-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const bankId = ()=>`bank-${createRequestId()}`;
     const upsertBank = (label, direction)=>{
         if (!bankAvailable) return null;
         if (EXPRESSION_SPREAD.some(([name])=>name === label.toLowerCase())) return null;
@@ -12044,11 +14199,16 @@ function openCharacterExpressions(root, options) {
         "Remove background",
         options.cast ? "Save to cast member" : "Send to Lumiverse"
     ];
-    const setImage = (row, image)=>{
-        if (row.image && created.has(row.image.id)) row.drafts.add(row.image.id);
+    const setImage = (row, image, retainSource = false)=>{
+        if (row.image) {
+            if (retainSource) row.drafts.delete(row.image.id);
+            else if (created.has(row.image.id)) row.drafts.add(row.image.id);
+        }
         created.add(image.id);
         row.image = image;
-        saveCastImages();
+        row.optimizationNote = undefined;
+        row.recipeNote = undefined;
+        return saveCastImages();
     };
     const run = async (work, source)=>{
         if (busy || disposed || closing) return;
@@ -12227,19 +14387,193 @@ function openCharacterExpressions(root, options) {
             if (!editDespill(pixels.data, w, h, new Uint8Array(w * h), channel, .7)) return image;
             ctx.putImageData(pixels, 0, 0);
             signal.throwIfAborted();
-            const png = canvas.toDataURL("image/png");
-            if (png.length > 7_500_000) throw new Error("Despill output exceeds the upload limit; open the cutout in Edit to finish manually.");
-            return await options.request("save_local_edit", {
-                png,
-                sourceId: image.id,
-                label: `${options.folder.name} ${label} despill`
+            status.textContent = "Encoding despill PNG…";
+            const png = await encodeLocalPNG(canvas).finally(()=>{
+                canvas.width = canvas.height = 1;
             });
+            signal.throwIfAborted();
+            return await options.saveLocalPNG(png, image.id, `${options.folder.name} ${label} despill`, (message)=>{
+                status.textContent = message;
+            }, signal);
         } finally{
             bitmap.close();
         }
     };
+    const processRecipe = (targets, source)=>{
+        const integration = options.finalize, recipe = selectedFinishingRecipe();
+        if (!integration || !recipe || finishingRecipesLoading || !finishingRecipesLoaded || finishingCommitConflict || !targets.length || busy || closing) return;
+        const snapshot = finalizeRecipe(recipe), jobs = targets.filter((row)=>row.image).map((row)=>({
+                row,
+                source: {
+                    ...row.image
+                }
+            }));
+        if (!jobs.length) return;
+        saveSet();
+        const previouslyFailed = new Set(jobs.filter(({ row })=>row.state === "failed").map(({ row })=>row));
+        for (const { row } of jobs){
+            row.state = "queued";
+            row.recipeNote = undefined;
+        }
+        void run(async (signal)=>{
+            const services = integration.services;
+            let completed = 0, failures = 0, warnings = 0, lastError = "", refresh = false;
+            const settled = ()=>{
+                for (const { row } of jobs)if (row.state === "queued" || row.state === "working") row.state = previouslyFailed.has(row) ? "failed" : undefined;
+            };
+            try {
+                await saveTask;
+                signal.throwIfAborted();
+                if (options.cast && settingsAvailable && !saved) throw new Error("Cast settings could not be saved. Reopen the wardrobe before processing.");
+                const stages = finalizeRecipeStagesForWorkspace(snapshot);
+                const providerStages = stages.some((stage)=>stage.kind !== "despill");
+                if (providerStages && !integration.connectionId) throw new Error("Choose a renderer connection before running this recipe.");
+                status.textContent = "Checking Finalize recipe…";
+                const caps = providerStages ? await services.capabilities(integration.connectionId) : null;
+                signal.throwIfAborted();
+                for (const stage of stages){
+                    const issue = finalizeStageAvailability(stage, null, caps);
+                    if (issue && issue !== "Local pixel operation") throw new Error(`${FINALIZE_LABELS[stage.kind]}: ${issue}`);
+                }
+                for (const [index, { row, source: original }] of jobs.entries()){
+                    if (disposed || signal.aborted || finishingCommitConflict) break;
+                    row.state = "working";
+                    render();
+                    const prefix = `${row.label} · ${index + 1}/${jobs.length}`;
+                    const update = (message, preview)=>{
+                        if (disposed || signal.aborted) return;
+                        status.textContent = `${prefix} · ${message}`;
+                        const tile = progressTiles.get(row);
+                        if (!tile) return;
+                        tile.caption.textContent = message;
+                        if (preview) {
+                            tile.image.src = preview;
+                            tile.image.hidden = false;
+                        }
+                    };
+                    const protectedIds = [
+                        original.id
+                    ];
+                    const protect = ()=>{
+                        try {
+                            services.protect(protectedIds);
+                        } catch  {}
+                    };
+                    protect();
+                    const leaseTimer = window.setInterval(protect, 120_000);
+                    try {
+                        update("Reading source recipe…");
+                        const source = await integration.workingSource(original.id);
+                        signal.throwIfAborted();
+                        const config = finalizeConfig(source.record);
+                        for (const stage of stages){
+                            const issue = finalizeStageAvailability(stage, config, caps);
+                            if (issue && issue !== "Local pixel operation") throw new Error(`${FINALIZE_LABELS[stage.kind]}: ${issue}${!config.model || !config.prompt.trim() ? " · source has no recorded render context" : ""}`);
+                        }
+                        let working = {
+                            ...source.image,
+                            src: source.image.url,
+                            label: row.label,
+                            details: source.record
+                        };
+                        protectedIds.push(source.image.id);
+                        protect();
+                        for (const [stageIndex, stage] of stages.entries()){
+                            signal.throwIfAborted();
+                            const label = `${stageIndex + 1}/${stages.length} · ${FINALIZE_LABELS[stage.kind]}`;
+                            update(label);
+                            const tile = progressTiles.get(row);
+                            if (tile) {
+                                tile.bar.removeAttribute("value");
+                                tile.image.src = working.url || working.src;
+                                tile.image.hidden = false;
+                            }
+                            const progress = (message, preview)=>{
+                                update(`${label} · ${message}`, preview);
+                                const tile = progressTiles.get(row), match = /^(\d+)\/(\d+)$/.exec(message);
+                                if (!signal.aborted && tile && match && Number(match[2]) > 0) {
+                                    tile.bar.max = Number(match[2]);
+                                    tile.bar.value = Math.min(Number(match[1]), tile.bar.max);
+                                }
+                            };
+                            refresh = true;
+                            const output = stage.kind === "despill" ? await services.despill(working, stage, signal, progress) : await services.run(working, stage, config, integration.connectionId, signal, progress);
+                            if (!output.id || !(output.url || output.src)) throw new Error("Processing did not return a saved derivative.");
+                            working = output;
+                            protectedIds.push(output.id);
+                            protect();
+                            signal.throwIfAborted();
+                        }
+                        let deliveryWarning = "";
+                        if (services.optimize) {
+                            update("Optimizing final delivery…");
+                            try {
+                                const result = await services.optimize(working, snapshot.optimizeWebp === true, signal);
+                                signal.throwIfAborted();
+                                if (result.optimized) {
+                                    working = result.image;
+                                    if (working.id) {
+                                        protectedIds.push(working.id);
+                                        protect();
+                                    }
+                                } else if (snapshot.optimizeWebp && result.reason === "unavailable") deliveryWarning = "WebP unavailable; finished original retained.";
+                            } catch (error) {
+                                if (signal.aborted) throw error;
+                                deliveryWarning = `WebP not produced; finished original retained. ${error instanceof Error ? error.message : String(error)}`;
+                            }
+                        }
+                        signal.throwIfAborted();
+                        if (disposed) break;
+                        if (!working.id || row.image?.id !== original.id) throw new Error("Expression changed during processing. Finished artwork remains in Library.");
+                        const result = {
+                            id: working.id,
+                            url: working.url || working.src
+                        };
+                        try {
+                            await setImage(row, result, true);
+                        } catch (error) {
+                            finishingCommitConflict = true;
+                            throw new Error(`Finished copy saved in Library; Cast replacement not confirmed. Reopen before retrying. ${error instanceof Error ? error.message : String(error)}`);
+                        }
+                        if (options.cast) {
+                            saved = setSnapshot(getSettings());
+                            saveStatus.textContent = "Set saved to your account";
+                        }
+                        row.state = undefined;
+                        row.recipeNote = `${snapshot.name} · finished${deliveryWarning ? " · " + deliveryWarning : " · original retained"}`;
+                        completed++;
+                        if (deliveryWarning) warnings++;
+                    } catch (error) {
+                        if (signal.aborted || disposed) {
+                            row.recipeNote = "Stopped · saved derivatives retained in Library.";
+                            break;
+                        }
+                        row.state = "failed";
+                        failures++;
+                        lastError = error instanceof Error ? error.message : String(error);
+                        row.recipeNote = lastError;
+                    } finally{
+                        window.clearInterval(leaseTimer);
+                        try {
+                            services.protect([], true);
+                        } catch  {}
+                    }
+                }
+                status.textContent = `${signal.aborted ? "Stopped · " : ""}${completed}/${jobs.length} finished${failures ? ` · ${failures} failed · ${lastError}` : ""}${warnings ? ` · ${warnings} delivery warnings` : ""} · originals retained`;
+            } finally{
+                settled();
+                if (refresh) try {
+                    integration.refresh();
+                } catch  {}
+            }
+        }, source);
+    };
     const process = (targets, source)=>{
-        if (!targets.length || busy || closing) return;
+        if (stage === 1 && finishingRecipeName) {
+            processRecipe(targets, source);
+            return;
+        }
+        if (!targets.length || busy || closing || finishingCommitConflict) return;
         saveSet();
         const previouslyFailed = new Set(targets.filter((row)=>row.state === "failed"));
         for (const row of targets)row.state = "queued";
@@ -12323,9 +14657,117 @@ function openCharacterExpressions(root, options) {
             status.textContent = signal.aborted ? `Stopped · ${completed} of ${targets.length} saved.${stopError ? " " + stopError : ""}` : failures ? `${failures} failed. ${lastError}` : `${targets.length} expression${targets.length === 1 ? "" : "s"} saved.`;
         }, source);
     };
+    const optimizeRows = async (targets, force, signal)=>{
+        if (!options.optimize) return;
+        await saveTask;
+        const pending = [];
+        let count = 0, failures = 0, skipped = 0, before = 0, after = 0, conflicts = 0;
+        const skipLabels = {
+            "already-webp": "Already WebP",
+            "not-smaller": "Original is smaller",
+            "unsupported-format": "Unsupported format",
+            "animated": "Animated image retained",
+            "disabled": "Optimization disabled",
+            "unavailable": "Optimization unavailable; original retained"
+        };
+        for (const [index, row] of targets.entries()){
+            if (signal.aborted) break;
+            const source = row.image;
+            if (!source) continue;
+            status.textContent = `Optimizing ${row.label} · ${index + 1} of ${targets.length}`;
+            row.optimizationNote = undefined;
+            try {
+                const result = await options.optimize(source, force, signal);
+                if (result.optimized && row.image?.id === source.id) {
+                    pending.push({
+                        row,
+                        source,
+                        result
+                    });
+                    row.optimizationNote = "Optimized copy ready; awaiting save.";
+                } else {
+                    skipped++;
+                    row.optimizationNote = skipLabels[result.reason || ""] || "Original retained";
+                }
+            } catch (error) {
+                if (signal.aborted) break;
+                failures++;
+                row.optimizationNote = error instanceof Error ? error.message : String(error);
+            }
+        }
+        if (signal.aborted) {
+            for (const item of pending)item.row.optimizationNote = "Optimized copy retained; not applied.";
+            status.textContent = "Stopped · original references retained; completed copies remain in Library.";
+            return;
+        }
+        if (pending.length) {
+            let applied = [];
+            try {
+                if (options.cast?.replaceOptimized) {
+                    status.textContent = "Saving optimized expression references…";
+                    applied = await options.cast.replaceOptimized(pending.map(({ row, source, result })=>({
+                            label: castExpressionKey(row.label).toLowerCase(),
+                            sourceId: source.id,
+                            imageId: result.id
+                        })));
+                } else if (options.cast) {
+                    const member = structuredClone(options.cast.member);
+                    for (const { row, result } of pending)member.images[castExpressionKey(row.label).toLowerCase()] = {
+                        id: result.id,
+                        url: result.url
+                    };
+                    await options.cast.save(member);
+                    applied = pending.map(({ row })=>({
+                            label: castExpressionKey(row.label).toLowerCase(),
+                            applied: true
+                        }));
+                } else applied = pending.map(({ row })=>({
+                        label: castExpressionKey(row.label).toLowerCase(),
+                        applied: true
+                    }));
+            } catch (error) {
+                const reason = error instanceof Error ? error.message : String(error);
+                applied = pending.map(({ row })=>({
+                        label: castExpressionKey(row.label).toLowerCase(),
+                        applied: false,
+                        reason
+                    }));
+            }
+            for (const { row, source, result } of pending){
+                const outcome = applied.find((item)=>item.label === castExpressionKey(row.label).toLowerCase());
+                if (!outcome?.applied) {
+                    conflicts++;
+                    row.optimizationNote = outcome?.reason || "Replacement not confirmed; optimized copy retained.";
+                    continue;
+                }
+                row.drafts.delete(source.id);
+                row.image = {
+                    id: result.id,
+                    url: result.url
+                };
+                row.optimizationNote = "Optimized · original retained";
+                count++;
+                before += result.originalBytes || 0;
+                after += result.encodedBytes || 0;
+            }
+            if (options.cast) {
+                options.cast.member.images = Object.fromEntries(rows.filter((row)=>row.image).map((row)=>[
+                        castExpressionKey(row.label).toLowerCase(),
+                        row.image
+                    ]));
+                if (saved) saved = setSnapshot(getSettings());
+            }
+        }
+        const summary = `${count} optimized · ${Math.round(before / 1024)} → ${Math.round(after / 1024)} KiB · originals retained${skipped ? ` · ${skipped} skipped` : ""}${failures ? ` · ${failures} failed` : ""}${conflicts ? ` · ${conflicts} not applied` : ""}`;
+        if (force || failures || conflicts) status.textContent = summary;
+        if (!force && conflicts) throw new Error(summary + ". Reopen the wardrobe before publishing; optimized copies are retained.");
+    };
     const publish = ()=>void run(async (signal)=>{
+            if (finishingCommitConflict) throw new Error("Cast replacement was not confirmed. Reopen this wardrobe before publishing.");
             const ready = rows.filter((row)=>row.selected && row.image);
             const prefix = sendPrefix.value.trim();
+            await optimizeRows(options.cast ? rows.filter((row)=>row.image) : ready, false, signal);
+            signal.throwIfAborted();
             if (options.cast) {
                 if (prefix && !castKey(prefix)) throw new Error("Use a prefix with letters, numbers, underscores, or hyphens.");
                 await saveTask;
@@ -12416,7 +14858,10 @@ function openCharacterExpressions(root, options) {
     const changeStage = (index)=>{
         inlineEdit = null;
         stage = index;
-        if (stage === 1) void loadEnhanceOptions();
+        if (stage === 1) {
+            if (!finishingRecipeName) void loadEnhanceOptions();
+            void loadFinishingRecipes();
+        }
         if (stage === 2 && backgroundMode.value === "builtin" && !modelChecked) void checkModel();
         for (const row of rows)row.state = undefined;
         status.textContent = "";
@@ -12532,7 +14977,7 @@ function openCharacterExpressions(root, options) {
         [
             "02 / Enhance",
             "Refine your portraits",
-            "Enhance selected outputs with the active AI Upscale setup."
+            "Enhance with AI Upscale or run a saved Finalize recipe."
         ],
         [
             "03 / Background removal",
@@ -12609,18 +15054,72 @@ function openCharacterExpressions(root, options) {
             settings.classList.add("ss-expression-config-settings");
             config.append(settings);
         } else if (stage === 1) {
-            const copy = element("div", "ss-expression-config-copy");
-            copy.append(element("strong", "", "AI Upscale"), element("p", "ss-muted", loadingEnhance ? "Loading your enhancement setup…" : enhanceLoadFailed ? "Could not read upscale settings." : enhanceMode === "model" ? "Connected model enhancement" : enhanceMode ? "Resolution set by your saved workflow" : "Configure AI Upscale for this connection first."));
-            config.append(copy, upscaleSetup);
-            if (enhanceMode === "model") {
-                enhanceFactor.disabled = disabled;
-                config.append(enhanceFactorField);
+            config.classList.add("ss-expression-enhance-config");
+            if (options.finalize) {
+                const recipeControls = element("div", "ss-expression-recipe-controls");
+                const recipePicker = element("div", "ss-expression-recipe-picker");
+                const choices = [
+                    [
+                        "",
+                        "Manual · AI Upscale"
+                    ],
+                    ...finishingRecipes.map((recipe)=>[
+                            recipe.name,
+                            recipe.name
+                        ])
+                ];
+                if (finishingRecipeName && !finishingRecipes.some((recipe)=>recipe.name === finishingRecipeName)) choices.push([
+                    finishingRecipeName,
+                    `${finishingRecipeName} · unavailable`
+                ]);
+                const picker = select(choices);
+                picker.value = finishingRecipeName;
+                picker.disabled = disabled;
+                picker.dataset.expressionFocus = "finishing-recipe";
+                picker.onchange = ()=>{
+                    finishingRecipeName = picker.value;
+                    for (const row of rows)row.state = undefined;
+                    if (!finishingRecipeName) void loadEnhanceOptions();
+                    render();
+                };
+                recipePicker.append(fields("Processing recipe", picker));
+                const reload = action("Refresh recipes", ()=>void loadFinishingRecipes(true));
+                reload.classList.add("ss-expression-recipe-refresh");
+                reload.disabled = disabled || finishingRecipesLoading;
+                reload.title = finishingRecipesLoading ? "Loading recipes…" : "Refresh recipes";
+                reload.setAttribute("aria-label", "Refresh recipes");
+                reload.setAttribute("aria-busy", String(finishingRecipesLoading));
+                reload.dataset.expressionFocus = "refresh-finishing-recipes";
+                reload.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M20 12a8 8 0 0 0-13.66-5.66L4 8M4 12a8 8 0 0 0 13.66 5.66L20 16"/></svg>';
+                recipePicker.append(reload);
+                recipeControls.append(recipePicker);
+                if (finishingRecipesLoading) recipeControls.append(element("p", "ss-muted ss-expression-recipe-note", "Loading saved recipes…"));
+                else if (finishingRecipesError) recipeControls.append(element("p", "ss-muted ss-expression-recipe-note", finishingRecipesError));
+                else if (finishingRecipesLoaded && !finishingRecipes.length) recipeControls.append(element("p", "ss-muted ss-expression-recipe-note", "Save a recipe in Finalize to use it here."));
+                config.append(recipeControls);
+            } else config.classList.add("ss-expression-enhance-manual-only");
+            const processing = element("div", "ss-expression-enhance-body");
+            if (finishingRecipeName) {
+                const recipe = selectedFinishingRecipe(), copy = element("div", "ss-expression-config-copy ss-expression-recipe-summary");
+                const enabled = recipe?.stages.filter((stage)=>stage.enabled) || [];
+                copy.append(element("strong", "", recipe ? "Recipe stages" : "Recipe unavailable"), element("p", "ss-expression-recipe-chain", enabled.length ? enabled.map((stage)=>FINALIZE_LABELS[stage.kind]).join(" → ") + (recipe?.optimizeWebp ? " → WebP" : "") : "Choose a saved recipe with enabled stages."), element("p", "ss-muted", "Uses each portrait's saved render context. Only completed chains replace expressions. Next goes straight to Publish; manual cutout remains available."));
+                if (finishingCommitConflict) copy.append(element("p", "ss-muted", "Cast replacement was not confirmed. Reopen this wardrobe before retrying."));
+                processing.append(copy);
+            } else {
+                processing.classList.add("ss-expression-enhance-manual");
+                processing.append(upscaleSetup);
+                if (loadingEnhance || enhanceLoadFailed || !enhanceMode) processing.append(element("p", "ss-muted ss-expression-enhance-note", loadingEnhance ? "Loading your enhancement setup…" : enhanceLoadFailed ? "Could not read upscale settings." : "Configure AI Upscale for this connection first."));
+                if (enhanceMode === "model") {
+                    enhanceFactor.disabled = disabled;
+                    processing.append(enhanceFactorField);
+                }
+                if (enhanceLoadFailed) processing.append(action("Retry", ()=>{
+                    enhanceMode = null;
+                    upscaleChecked = false;
+                    void loadEnhanceOptions();
+                }));
             }
-            if (enhanceLoadFailed) config.append(action("Retry", ()=>{
-                enhanceMode = null;
-                upscaleChecked = false;
-                void loadEnhanceOptions();
-            }));
+            config.append(processing);
         } else if (stage === 2) {
             config.append(fields("Background-removal workflow", backgroundMode));
             if (backgroundMode.value === "builtin") config.append(modelSetup);
@@ -12875,12 +15374,24 @@ function openCharacterExpressions(root, options) {
                 body.append(bodyTitle);
                 body.append(element("p", "ss-muted", stage === 0 ? row.direction : row.image ? `Output · ${row.image.id}` : "No output"));
             }
+            if (stage !== 0 && row.recipeNote) {
+                const note = element("p", "ss-muted ss-expression-recipe-note", row.recipeNote);
+                note.title = row.recipeNote;
+                note.dataset.expressionRecipeResult = "true";
+                body.append(note);
+            }
             if (stage === 3) {
                 const mapping = element("div", "ss-expression-card-mapping");
                 const outputName = element("code", "", sendPrefix.value.trim() ? `${sendPrefix.value.trim()}-${row.label}` : row.label);
                 outputName.dataset.expressionMapName = row.label;
                 mapping.append(element("span", "", "Maps as"), outputName);
                 body.append(mapping);
+                if (row.optimizationNote) {
+                    const note = element("p", "ss-muted", row.optimizationNote);
+                    note.title = row.optimizationNote;
+                    note.dataset.expressionOptimization = "true";
+                    body.append(note);
+                }
             }
             const cardActions = element("div", "ss-expression-card-actions");
             if (stage === 0) {
@@ -12941,7 +15452,17 @@ function openCharacterExpressions(root, options) {
                         cardActions.append(alt);
                     }
                 }
-            } else if (row.image) cardActions.append(action("Inspect image", ()=>openInspector(row)));
+            } else if (row.image) {
+                cardActions.append(action("Inspect image", ()=>openInspector(row)));
+                if (stage === 3 && options.optimize) {
+                    const optimize = action("WebP", ()=>void run((signal)=>optimizeRows([
+                                row
+                            ], true, signal), row));
+                    optimize.disabled = disabled || finishingCommitConflict;
+                    optimize.title = `Optimize ${row.label} without regeneration`;
+                    cardActions.append(optimize);
+                }
+            }
             card.append(art, body, cardActions);
             return card;
         });
@@ -12951,22 +15472,26 @@ function openCharacterExpressions(root, options) {
         actions.replaceChildren();
         if (stage < 3) {
             const customBackground = stage === 2 && backgroundMode.value === "custom";
-            const canProcess = stage === 1 ? Boolean(enhanceMode) : stage !== 2 || (backgroundMode.value === "builtin" ? !installTask : customBackground ? Boolean(backgroundGraph.value.trim()) : Boolean(backgroundWorkflow.value && imageInput.value));
-            const runSelected = runButton(`${names[stage]} selected`, "selected", ()=>process(selected, "selected"), disabled || !selected.length || !canProcess, true);
-            const runAll = runButton(`${names[stage]} all`, "all", ()=>process(selectable, "all"), disabled || !selectable.length || !canProcess);
+            const recipeMode = stage === 1 && Boolean(finishingRecipeName);
+            const canRecipe = Boolean(finishingRecipesLoaded && !finishingRecipesLoading && !finishingCommitConflict && selectedFinishingRecipe()?.stages.some((stage)=>stage.enabled));
+            const canProcess = !finishingCommitConflict && (stage === 1 ? recipeMode ? canRecipe : Boolean(enhanceMode) : stage !== 2 || (backgroundMode.value === "builtin" ? !installTask : customBackground ? Boolean(backgroundGraph.value.trim()) : Boolean(backgroundWorkflow.value && imageInput.value)));
+            const verb = recipeMode ? "Finalize" : names[stage];
+            const runSelected = runButton(`${verb} selected`, "selected", ()=>process(selected, "selected"), disabled || !selected.length || !canProcess, true);
+            const runAll = runButton(`${verb} all`, "all", ()=>process(selectable, "all"), disabled || !selectable.length || !canProcess);
             if (customBackground) {
                 runSelected.dataset.backgroundAction = selected.length ? "ready" : "empty";
                 runAll.dataset.backgroundAction = selectable.length ? "ready" : "empty";
             }
             const failed = selectable.filter((row)=>row.state === "failed");
             const retry = runButton("Retry failed", "failed", ()=>process(failed, "failed"), disabled || !canProcess || !failed.length);
-            const next = action("Next / Skip", ()=>changeStage(stage + 1));
+            const next = action(recipeMode ? "Next / Publish" : "Next / Skip", ()=>changeStage(recipeMode ? 3 : stage + 1));
             next.disabled = disabled;
             actions.append(runSelected, runAll);
             if (failed.length || activeRun?.source === "failed") actions.append(retry);
             actions.append(next);
         } else {
-            actions.append(runButton(options.cast ? "Save to cast member" : "Send selected", "send", publish, disabled || (options.cast ? !rows.some((row)=>row.image) : !selected.length), true));
+            if (options.optimize) actions.append(runButton("Optimize selected", "selected", ()=>void run((signal)=>optimizeRows(rows.filter((row)=>row.selected && row.image), true, signal), "selected"), disabled || finishingCommitConflict || !rows.some((row)=>row.selected && row.image)));
+            actions.append(runButton(options.cast ? "Save to cast member" : "Send selected", "send", publish, disabled || finishingCommitConflict || (options.cast ? !rows.some((row)=>row.image) : !selected.length), true));
         }
         status.textContent = `${selected.length} selected of ${rows.length} expressions · ${ready} ready`;
         syncQuickActions();
@@ -13079,7 +15604,7 @@ function openStudioUpscale(mount, image, onRun, onWorkflow, onClose) {
           <div data-upscale="model-panel" class="ss-upscale-fields">
             <label class="ss-field"><span>Upscaler model</span><select class="ss-select" data-upscale="model"><option value="">Discovering installed models…</option></select></label>
             <p class="ss-upscale-tip" data-upscale="model-hint">Uses the installed model’s real detail reconstruction. A 4× model can produce a crisp 2× final image.</p>
-            <label class="ss-field"><span>Output size</span><select class="ss-select" data-upscale="factor"><option value="2">2× · Recommended</option><option value="3">3×</option><option value="4">4×</option></select></label>
+            <label class="ss-field"><span>Output size</span><select class="ss-select" data-upscale="factor"><option value="1">1× · Same-size enhancement</option><option value="2" selected>2× · Recommended</option><option value="3">3×</option><option value="4">4×</option></select></label>
           </div>
           <div data-upscale="saved-panel" class="ss-upscale-fields" hidden>
             <label class="ss-field"><span>SwarmUI workflow</span><select class="ss-select" data-upscale="workflow"><option value="">Choose saved workflow…</option></select></label>
@@ -13240,6 +15765,7 @@ function openStudioUpscale(mount, image, onRun, onWorkflow, onClose) {
             model.value = installed.includes(prefs.model) ? prefs.model : installed.includes(data?.recommended) ? data.recommended : installed[0] || "";
             workflow.value = saved.includes(prefs.workflow) ? prefs.workflow : "";
             factor.value = String([
+                1,
                 2,
                 3,
                 4
@@ -13248,7 +15774,7 @@ function openStudioUpscale(mount, image, onRun, onWorkflow, onClose) {
             const preferred = modes.find((input)=>input.value === prefs.mode);
             if (preferred) preferred.checked = true;
             if (workflow.value) onWorkflow(workflow.value);
-            get("model-hint").textContent = choices.length ? `Detected ${choices.length} AI model${choices.length === 1 ? "" : "s"} on SwarmUI. The selected model runs before exact-size output scaling.` : data?.modelError ? `Discovery failed: ${String(data.modelError).slice(0, 300)}` : "No AI models exposed by SwarmUI. Install one in upscale_models and refresh your backend.";
+            get("model-hint").textContent = choices.length ? `Detected ${choices.length} AI model${choices.length === 1 ? "" : "s"} on SwarmUI. The selected model runs before exact-size Lanczos resampling. 1× keeps the original dimensions. The model’s intermediate image may still be large.` : data?.modelError ? `Discovery failed: ${String(data.modelError).slice(0, 300)}` : "No AI models exposed by SwarmUI. Install one in upscale_models and refresh your backend.";
             update();
         },
         updateWorkflow (data) {
@@ -13392,7 +15918,7 @@ function manualLora(name, title = "", sourceUrl = "") {
 }
 class MiniPlayerController {
     openTheater;
-    backgroundActivity = new CastBackgroundActivityTracker();
+    backgroundActivity;
     stopPositionPersistence;
     ctx;
     widget;
@@ -13460,6 +15986,9 @@ class MiniPlayerController {
     quickConnection = null;
     quickConnections = [];
     quickModelLabels = new Map();
+    quickLabelsRequestId = "";
+    quickLabelsConnectionId = "";
+    quickLabelsPendingConnectionId = "";
     quickCanAppend = false;
     quickPending = null;
     quickConfirm = null;
@@ -13481,9 +16010,10 @@ class MiniPlayerController {
         totalSteps: 0,
         status: "Ready when inspiration hits."
     };
-    constructor(ctx, widget, openStudio, openLibrary, openUpscale, getStudioDraft, behavior, onBehaviorChange, openTheater){
+    constructor(ctx, widget, openStudio, openLibrary, openUpscale, getStudioDraft, behavior, onBehaviorChange, openTheater, backgroundActivity = new CastBackgroundActivityTracker()){
         this.openTheater = openTheater;
         this.ctx = ctx;
+        this.backgroundActivity = backgroundActivity;
         this.widget = widget;
         this.stopPositionPersistence = persistNativeMiniplayerPosition(widget);
         this.root = widget.root;
@@ -13809,10 +16339,14 @@ class MiniPlayerController {
     backgroundJobsSnapshot() {
         return this.backgroundActivity.snapshot();
     }
+    refreshBackgroundActivity() {
+        this.render();
+    }
     bootstrap() {
         this.ctx.sendToBackend({
             type: "bootstrap",
-            requestId: this.bootstrapRequestId
+            requestId: this.bootstrapRequestId,
+            deferModels: true
         });
         this.ctx.sendToBackend({
             type: "list_cast_background_jobs",
@@ -13840,7 +16374,7 @@ class MiniPlayerController {
         };
         this.render();
     }
-    progress(jobId, preview, step, totalSteps) {
+    progress(jobId, preview, step, totalSteps, phase = "") {
         if (this.snapshotValue.jobId && jobId && this.snapshotValue.jobId !== jobId) return;
         this.state = "running";
         const requestedSteps = Number(this.quickPending?.parameters?.steps || this.snapshotValue.draft?.details.parameters?.steps);
@@ -13855,7 +16389,7 @@ class MiniPlayerController {
             preview: preview || this.snapshotValue.preview,
             step: hasTotal ? Math.min(safeStep, resolvedTotal) : safeStep,
             totalSteps: resolvedTotal,
-            status: hasTotal ? `Rendering · ${Math.round(Math.min(safeStep, resolvedTotal))} / ${Math.round(resolvedTotal)}` : "Preparing workflow…"
+            status: phase || (hasTotal ? `Rendering · ${Math.round(Math.min(safeStep, resolvedTotal))} / ${Math.round(resolvedTotal)}` : "Preparing workflow…")
         };
         this.render();
     }
@@ -13995,7 +16529,10 @@ class MiniPlayerController {
             this.quickConnections = swarmConnections;
             this.quickConnection = swarmConnections.find((connection)=>connection?.is_default) || swarmConnections[0] || null;
             const models = Array.isArray(data.chatVisuals?.models) ? data.chatVisuals.models : [];
-            this.quickModelLabels.clear();
+            if (models.length) {
+                this.quickModelLabels.clear();
+                this.quickLabelsConnectionId = String(data.chatVisuals?.studioConnectionId || this.quickConnection?.id || "");
+            }
             for (const item of models){
                 const id = String(item?.id || "").trim();
                 const label = String(item?.label || "").trim();
@@ -14006,7 +16543,24 @@ class MiniPlayerController {
             this.quickCanAppend = Boolean(data.activeChat?.id && data.permissions?.chatMutation);
             const characterId = String(data.activeChat?.character_id || "").trim();
             this.characterAvatarUrl = characterId ? `/api/v1/characters/${encodeURIComponent(characterId)}/avatar?size=sm` : "";
+            if (this.quickView === "composer") this.ensureQuickModelLabels();
             this.render();
+            return;
+        }
+        if (this.quickLabelsRequestId && payload?.requestId === this.quickLabelsRequestId && [
+            "quick_model_labels_result",
+            "studio_error"
+        ].includes(payload?.type)) {
+            this.quickLabelsRequestId = "";
+            if (payload.type === "quick_model_labels_result" && data.connectionId === this.quickLabelsPendingConnectionId) {
+                this.quickLabelsConnectionId = data.connectionId;
+                this.quickModelLabels.clear();
+                for (const item of Array.isArray(data.models) ? data.models : []){
+                    const id = String(item?.id || "").trim(), label = String(item?.label || "").trim();
+                    if (id && label && label !== id && !/\.safetensors$/i.test(label)) this.quickModelLabels.set(id.toLowerCase(), label);
+                }
+                this.render();
+            }
             return;
         }
         if (payload?.type === "generation_started") {
@@ -14081,7 +16635,7 @@ class MiniPlayerController {
             ].includes(jobId);
             const progress = tagged ? this.taggedLivePreviews.accept(jobId, data) : data;
             if (!this.snapshotValue.active || !this.snapshotValue.jobId || jobId !== this.snapshotValue.jobId) return;
-            this.progress(jobId, typeof progress.preview === "string" ? progress.preview : "", Number(progress.step) || 0, Number(progress.totalSteps) || 0);
+            this.progress(jobId, typeof progress.preview === "string" ? progress.preview : "", Number(progress.step) || 0, Number(progress.totalSteps) || 0, typeof progress.phase === "string" ? progress.phase : "");
             return;
         }
         if (payload?.type === "generation_result") {
@@ -14092,6 +16646,19 @@ class MiniPlayerController {
             const taggedJobId = String(data?.taggedJob?.clientJobId || "");
             this.settleTaggedJob(taggedJobId, String(data?.taggedJob?.id || ""));
             this.syncTaggedOutput(data);
+            return;
+        }
+        if (payload?.type === "inline_finalize_completed") {
+            const deleted = Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : [];
+            if (this.snapshotValue.latestImage?.id && deleted.includes(this.snapshotValue.latestImage.id) && data.finalId && data.finalUrl) {
+                this.syncTaggedOutput({
+                    result: {
+                        imageId: data.finalId,
+                        imageUrl: data.finalUrl
+                    },
+                    record: data.record
+                });
+            }
             return;
         }
         if (payload?.type === "output_appended_to_chat") {
@@ -14278,8 +16845,25 @@ class MiniPlayerController {
             this.showContextMenu(startX, startY);
         }, 560);
     }
+    ensureQuickModelLabels() {
+        const connection = this.quickConnections.find((candidate)=>String(candidate?.id || "") === String(this.snapshotValue.draft?.connectionId || "")) || this.quickConnection;
+        const id = String(connection?.id || "");
+        if (!id || this.quickLabelsConnectionId === id || this.quickLabelsRequestId && this.quickLabelsPendingConnectionId === id) return;
+        this.quickLabelsRequestId = createRequestId();
+        this.quickLabelsPendingConnectionId = id;
+        try {
+            this.ctx.sendToBackend({
+                type: "get_quick_model_labels",
+                requestId: this.quickLabelsRequestId,
+                connectionId: id
+            });
+        } catch  {
+            this.quickLabelsRequestId = "";
+        }
+    }
     openQuickCreate() {
         this.quickView = "composer";
+        this.ensureQuickModelLabels();
         this.resizeWidget();
         this.render();
     }
@@ -15092,7 +17676,7 @@ class MiniPlayerController {
         if (connection) {
             const activeConnection = this.quickConnections.find((candidate)=>String(candidate?.id || "") === String(this.snapshotValue.draft?.connectionId || "")) || this.quickConnection;
             const modelId = String(this.snapshotValue.draft?.details.model || activeConnection?.model || "").trim();
-            const friendlyModel = this.quickModelLabels.get(modelId.toLowerCase()) || "";
+            const friendlyModel = this.quickLabelsConnectionId === String(activeConnection?.id || "") ? this.quickModelLabels.get(modelId.toLowerCase()) || "" : "";
             connection.textContent = friendlyModel || (activeConnection ? String(activeConnection.name || "SwarmUI") : "No Lumiverse SwarmUI connection found");
             const modelLabel = this.previewSurface?.querySelector('[data-role="mini-easel-model"]');
             if (modelLabel) modelLabel.textContent = connection.textContent;
@@ -15178,7 +17762,7 @@ class StudioCastWorkspace {
         const human = (key)=>key.replace(/[-_]/g, " ").replace(/^./, (value)=>value.toUpperCase());
         const tagFor = (member, emotion = state.emotion)=>`<swarm-cast=${member.tag}-${castExpressionKey(emotion).toLowerCase()}${member.wardrobes ? ` wardrobe=${selectedWardrobe(member).key}` : ""}>`;
         const packetFor = (member, emotion = state.emotion, dialogue = '"Dialogue."')=>`${tagFor(member, emotion)}${dialogue}</swarm-cast>`;
-        const rpc = (type, fields = {})=>new Promise((resolve, reject)=>{
+        const rpc = (type, fields = {}, timeout = 20000)=>new Promise((resolve, reject)=>{
                 if (disposed) {
                     reject(new Error("Cast workspace closed."));
                     return;
@@ -15187,7 +17771,7 @@ class StudioCastWorkspace {
                 const timer = window.setTimeout(()=>{
                     pending.delete(requestId);
                     reject(new Error("Lumiverse did not respond. Your edits are still here; retry saving."));
-                }, 20000);
+                }, timeout);
                 pending.set(requestId, {
                     resolve,
                     reject,
@@ -15258,7 +17842,8 @@ class StudioCastWorkspace {
             if (!request || ![
                 "cast_result",
                 "studio_error",
-                "upscale_workflow_result"
+                "upscale_workflow_result",
+                "edit_result"
             ].includes(payload?.type)) return;
             pending.delete(payload.requestId);
             window.clearTimeout(request.timer);
@@ -15558,9 +18143,12 @@ class StudioCastWorkspace {
             if (!dialog.open) dialog.showModal();
         }
         function closeModal() {
+            if (modalKind === "optimize-cast" && bulkBusy()) return;
             characterPickerEpoch++;
+            const roster = modalKind === "roster";
             dialog.close();
             modalKind = "";
+            if (roster) dialog.replaceChildren();
             if (focusBefore?.isConnected) focusBefore.focus();
         }
         async function openPicker(callback) {
@@ -15587,6 +18175,209 @@ class StudioCastWorkspace {
                     render();
                 }
             });
+        }
+        let bulkDelivery = null;
+        const bulkBusy = ()=>bulkDelivery?.phase === "running";
+        const bulkMemberMarkup = new Map();
+        function bulkDeliveryPlan(castId) {
+            return snapshot().members.filter((member)=>member.groupId === castId).map((member)=>{
+                const wardrobes = castActiveWardrobes(member);
+                const slots = wardrobes.flatMap((wardrobe)=>Object.entries(wardrobe.slots).flatMap(([label, physical])=>{
+                        const sourceId = member.images[physical]?.id;
+                        return sourceId ? [
+                            {
+                                wardrobeKey: wardrobe.key,
+                                wardrobeName: wardrobe.name,
+                                label,
+                                sourceId,
+                                state: "queued",
+                                note: ""
+                            }
+                        ] : [];
+                    }));
+                return {
+                    id: member.id,
+                    name: member.name,
+                    portrait: portrait(viewMember(member)),
+                    slots,
+                    wardrobes: wardrobes.length
+                };
+            });
+        }
+        function refreshBulkDelivery() {
+            const batch = bulkDelivery;
+            if (disposed || !batch || modalKind !== "optimize-cast" || !dialog.open) return;
+            const all = batch.members.flatMap((member)=>member.slots), settled = (slot)=>[
+                    "applied",
+                    "skipped",
+                    "failed",
+                    "conflict"
+                ].includes(slot.state);
+            const done = all.filter(settled).length, applied = all.filter((slot)=>slot.state === "applied"), skipped = all.filter((slot)=>slot.state === "skipped").length, failed = all.filter((slot)=>slot.state === "failed").length, conflicts = all.filter((slot)=>slot.state === "conflict").length;
+            const checked = done + all.filter((slot)=>slot.state === "ready").length;
+            const percent = all.length ? Math.min(done === all.length ? 100 : 99, Math.floor(checked / all.length * 100)) : 0;
+            const unique = [
+                ...new Map(applied.map((slot)=>[
+                        slot.sourceId,
+                        slot.result
+                    ])).values()
+            ];
+            const before = unique.reduce((n, result)=>n + (result.originalBytes || 0), 0), after = unique.reduce((n, result)=>n + (result.encodedBytes || 0), 0);
+            const progress = dialog.querySelector("[data-bulk-progress]");
+            progress.max = 100;
+            progress.value = percent;
+            dialog.querySelector("[data-bulk-percent]").textContent = `${percent}%`;
+            dialog.querySelector("[data-bulk-status]").textContent = batch.error || batch.activity || `${done} of ${all.length} expression references checked`;
+            dialog.querySelector("[data-bulk-summary]").textContent = `${done}/${all.length} settled · ${applied.length} applied · ${skipped} skipped · ${failed} failed · ${conflicts} not applied${before ? ` · ${Math.round(before / 1024)} → ${Math.round(after / 1024)} KiB (unique applied sources)` : ""}`;
+            const rows = dialog.querySelector("[data-bulk-members]"), expanded = new Set(Array.from(rows.querySelectorAll("details[open]")).map((el)=>el.dataset.member));
+            const markup = batch.members.map((member)=>{
+                const n = member.slots.filter(settled).length, a = member.slots.filter((slot)=>slot.state === "applied").length, s = member.slots.filter((slot)=>slot.state === "skipped").length, f = member.slots.filter((slot)=>slot.state === "failed" || slot.state === "conflict").length;
+                const notes = member.slots.filter((slot)=>slot.note && slot.state !== "applied" && slot.state !== "ready");
+                return `<article class="cast-optimize-member"><div class="cast-optimize-member-head">${member.portrait}<div class="grow"><strong>${E(member.name)}</strong><small>${member.wardrobes} outfits · ${member.slots.length} expressions</small><small>${a} applied · ${s} skipped · ${f} issues</small></div><span class="cast-optimize-count">${n}/${member.slots.length}</span></div>${notes.length ? `<details data-member="${E(member.id)}" ${expanded.has(member.id) ? "open" : ""}><summary>Result details (${notes.length})</summary>${notes.map((slot)=>`<p><strong>${E(slot.wardrobeName)} / ${E(slot.label)}</strong><br>${E(slot.note)}</p>`).join("")}</details>` : ""}</article>`;
+            });
+            if (rows.children.length !== batch.members.length || batch.members.some((member, index)=>rows.children[index]?.getAttribute("data-bulk-member") !== member.id)) {
+                rows.innerHTML = markup.join("") || '<p class="hint">No Cast members.</p>';
+                bulkMemberMarkup.clear();
+                batch.members.forEach((member, index)=>{
+                    rows.children[index]?.setAttribute("data-bulk-member", member.id);
+                    bulkMemberMarkup.set(member.id, markup[index]);
+                });
+            } else batch.members.forEach((member, index)=>{
+                if (bulkMemberMarkup.get(member.id) === markup[index]) return;
+                const row = rows.children[index], template = document.createElement("template");
+                template.innerHTML = markup[index];
+                row.replaceChildren(...Array.from(template.content.firstElementChild.childNodes));
+                bulkMemberMarkup.set(member.id, markup[index]);
+            });
+            const start = dialog.querySelector('[data-cast-action="optimize-cast-start"]'), stop = dialog.querySelector('[data-cast-action="optimize-cast-stop"]'), close = dialog.querySelector('[data-cast-action="close-dialog"]'), finish = dialog.querySelector('[data-cast-action="optimize-cast-close"]');
+            start.hidden = batch.phase !== "idle";
+            start.disabled = !all.length;
+            stop.hidden = batch.phase !== "running";
+            stop.disabled = batch.stop;
+            stop.textContent = batch.stop ? "Stopping…" : "Stop after current image";
+            close.disabled = finish.disabled = batch.phase === "running";
+            finish.hidden = batch.phase === "running";
+            finish.textContent = batch.phase === "done" ? "Done" : "Cancel";
+        }
+        function openBulkDelivery(castId) {
+            state.menu = false;
+            render();
+            find('[data-cast-action="cast-menu"]')?.focus();
+            bulkDelivery = {
+                castId,
+                members: bulkDeliveryPlan(castId),
+                phase: "idle",
+                stop: false,
+                activity: "Ready to optimize saved expressions.",
+                error: ""
+            };
+            showModal("optimize-cast", "Optimize cast", currentCast()?.name || "Cast", `<div class="cast-optimize-overview"><div class="row"><strong data-bulk-status role="status" aria-live="polite"></strong><span data-bulk-percent></span></div><progress data-bulk-progress aria-label="Cast optimization progress" value="0" max="1"></progress><small data-bulk-summary></small><p class="hint">All available wardrobes · current WebP quality · smaller copies only. Originals retained; linked characters share artwork. Backgrounds and archived/hidden outfits are not included.</p></div><div class="cast-optimize-members" data-bulk-members></div>`, `<div class="actions">${button("Cancel", "optimize-cast-close", "ghost")}${button("Stop after current image", "optimize-cast-stop", "ghost", "", 'hidden')}${button("Optimize cast", "optimize-cast-start", "primary")}</div>`);
+            refreshBulkDelivery();
+        }
+        async function runBulkDelivery() {
+            const batch = bulkDelivery;
+            if (!batch || batch.phase !== "idle") return;
+            batch.phase = "running";
+            batch.activity = "Saving current Cast edits…";
+            refreshBulkDelivery();
+            const cache = new Map();
+            const reasons = {
+                "already-webp": "Already WebP",
+                "not-smaller": "Original is smaller",
+                "unsupported-format": "Unsupported format",
+                "animated": "Animated image retained",
+                "disabled": "Optimization disabled",
+                "unavailable": "Optimization unavailable; original retained"
+            };
+            try {
+                await persist();
+                if (disposed) return;
+                batch.members = bulkDeliveryPlan(batch.castId);
+                refreshBulkDelivery();
+                for (const member of batch.members){
+                    const wardrobes = [
+                        ...new Set(member.slots.map((slot)=>slot.wardrobeKey))
+                    ];
+                    for (const wardrobeKey of wardrobes){
+                        const slots = member.slots.filter((slot)=>slot.wardrobeKey === wardrobeKey);
+                        for(let offset = 0; offset < slots.length; offset += 16){
+                            if (batch.stop || disposed) break;
+                            const ready = [];
+                            for (const slot of slots.slice(offset, offset + 16)){
+                                if (batch.stop || disposed) break;
+                                slot.state = "checking";
+                                batch.activity = `${member.name} · ${slot.wardrobeName} / ${slot.label}`;
+                                refreshBulkDelivery();
+                                try {
+                                    let result = cache.get(slot.sourceId);
+                                    if (!result) {
+                                        result = await rpc("optimize_delivery_image", {
+                                            imageId: slot.sourceId,
+                                            force: true
+                                        }, 120000);
+                                        cache.set(slot.sourceId, result);
+                                    }
+                                    if (disposed) return;
+                                    if (result.optimized) {
+                                        slot.result = result;
+                                        slot.state = "ready";
+                                        ready.push(slot);
+                                    } else {
+                                        slot.state = "skipped";
+                                        slot.note = reasons[result.reason || ""] || "Original retained";
+                                    }
+                                } catch (error) {
+                                    if (disposed) return;
+                                    slot.state = "failed";
+                                    slot.note = message(error);
+                                }
+                                refreshBulkDelivery();
+                            }
+                            if (ready.length && !disposed) {
+                                batch.activity = `Saving ${member.name} · ${ready.length} optimized references…`;
+                                refreshBulkDelivery();
+                                try {
+                                    if (unsaved) throw new Error("Local Cast edits are pending; optimized copies retained. Reload and retry.");
+                                    const response = await rpc("commit_cast_delivery_optimization", {
+                                        memberId: member.id,
+                                        wardrobeKey,
+                                        entries: ready.map((slot)=>({
+                                                label: slot.label,
+                                                sourceId: slot.sourceId,
+                                                imageId: slot.result.id
+                                            }))
+                                    });
+                                    if (disposed) return;
+                                    if (!unsaved) {
+                                        adoptSavedLibrary(response.library);
+                                        saveQueue = Promise.resolve();
+                                        render();
+                                    }
+                                    for (const slot of ready){
+                                        const result = response.results.find((row)=>row.label === slot.label);
+                                        slot.state = result?.applied ? "applied" : "conflict";
+                                        slot.note = result?.applied ? "" : result?.reason || "Replacement not confirmed; optimized copy retained.";
+                                    }
+                                } catch (error) {
+                                    for (const slot of ready){
+                                        slot.state = "conflict";
+                                        slot.note = message(error);
+                                    }
+                                }
+                                refreshBulkDelivery();
+                            }
+                        }
+                        if (batch.stop || disposed) break;
+                    }
+                    if (batch.stop || disposed) break;
+                }
+                batch.activity = batch.stop ? "Stopped · completed replacements saved; remaining expressions unchanged." : "Optimization complete. Originals retained.";
+            } catch (error) {
+                batch.error = message(error);
+            } finally{
+                batch.phase = "done";
+                refreshBulkDelivery();
+            }
         }
         async function openExpressions(memberId = state.memberId) {
             await persist();
@@ -15644,6 +18435,48 @@ class StudioCastWorkspace {
                     expected = wardrobeSignature(snapshot().members.find((item)=>item.id === updated.id));
                     await persist();
                     render();
+                },
+                replaceOptimized: async (entries)=>{
+                    await saveQueue.catch(()=>{});
+                    const response = await rpc("commit_cast_delivery_optimization", {
+                        memberId: member.id,
+                        wardrobeKey: wardrobe.key,
+                        entries
+                    });
+                    const confirmed = cleanCastLibrary(response.library);
+                    const expectedProjection = JSON.parse(expected);
+                    for (const result of response.results)if (result.applied) {
+                        const entry = entries.find((item)=>item.label === result.label);
+                        if (entry && expectedProjection.images[result.label]?.id === entry.sourceId) expectedProjection.images[result.label] = {
+                            id: entry.imageId,
+                            url: `/api/v1/images/${encodeURIComponent(entry.imageId)}`
+                        };
+                    }
+                    expected = JSON.stringify(expectedProjection);
+                    if (!disposed) {
+                        if (!unsaved) {
+                            adoptSavedLibrary(confirmed);
+                            saveQueue = Promise.resolve();
+                            render();
+                        } else {
+                            const local = snapshot().members.find((item)=>item.id === member.id), cast = state.casts.find((item)=>item.id === member.groupId), index = cast?.members.findIndex((item)=>item.id === member.id);
+                            if (local && cast && index >= 0) {
+                                const slots = castWardrobes(local).find((row)=>row.key === wardrobe.key)?.slots || {};
+                                for (const result of response.results)if (result.applied) {
+                                    const entry = entries.find((item)=>item.label === result.label), physical = slots[result.label];
+                                    if (entry && physical && local.images[physical]?.id === entry.sourceId) local.images[physical] = {
+                                        id: entry.imageId,
+                                        url: `/api/v1/images/${encodeURIComponent(entry.imageId)}`
+                                    };
+                                }
+                                cast.members[index] = viewMember(local);
+                                render();
+                            }
+                            status = "Optimized references saved. Other local Cast edits still need a reload or retry.";
+                            syncStatus();
+                        }
+                    }
+                    return response.results;
                 },
                 publish: async (updated, signal)=>{
                     if (scoped) {
@@ -15898,17 +18731,22 @@ class StudioCastWorkspace {
                 top: 0
             });
         }
+        function rosterMarkup(c, m) {
+            return `<aside class="roster" aria-label="Cast members"><div class="roster-head"><span>Members</span><span>${c.members.length}</span></div><div class="roster-items">${c.members.map((member)=>`<button class="member-button" data-cast-action="member" data-id="${member.id}" aria-pressed="${m?.id === member.id}">${portrait(member)}<span class="grow"><strong>${E(member.name)}</strong><small>${member.role === 'persona' ? '<span class="persona-mark">✧ Your persona</span>' : `${member.expressions.length} expressions`}</small></span></button>`).join('')}</div>${button('Add member', 'new-member', 'add-member', 'plus')}${button('Link from library', 'registry-open', 'add-member', 'people')}<p class="roster-note">${I('lock')}Character assets can be shared across casts.</p></aside>`;
+        }
         function renderWorkspace() {
             const c = currentCast(), m = currentMember();
             return `<div class="breadcrumb"><button data-cast-action="home">All casts</button>${I('chevron')}<span>${E(c.name)}</span></div><header class="workspace-head"><span class="cast-symbol" style="--cast-cover:${c.tone}">${c.mark}</span><div class="grow"><h1>${E(c.name)}</h1><p>${c.members.length} members · ${expressionCount(c)} expressions · Shared character library</p></div><div class="view-menu"><button class="icon-button" data-cast-action="cast-menu" aria-label="Cast options" aria-expanded="${state.menu}">${I('more')}</button>${state.menu ? `<div class="popover">${[
                 'Rename cast',
                 'Duplicate cast',
+                'Optimize cast',
                 'Delete cast'
             ].map((label, i)=>`<button data-cast-action="${[
                     'rename-cast',
                     'duplicate-cast',
+                    'optimize-cast',
                     'delete-cast'
-                ][i]}">${label}</button>`).join('')}</div>` : ''}</div><div class="head-actions">${button(state.activeCast === c.id ? 'In this chat' : 'Use in this chat', 'activate', state.activeCast === c.id ? '' : 'ghost', state.activeCast === c.id ? 'check' : 'book')}${button('Recipe', 'recipe', c.recipe ? '' : 'ghost', 'layers')}${button('Backgrounds', 'backgrounds', '', 'book')}${button(`Genesis <span data-genesis-count ${genesisActivityCount(c.id) ? '' : 'hidden'}>${genesisActivityCount(c.id)}</span>`, 'genesis', '', 'spark')}${button('Use cast…', 'use-cast', '', 'send')}</div></header><div class="workspace" data-workspace-tab="${state.tab}"><aside class="roster" aria-label="Cast members"><div class="roster-head"><span>Members</span><span>${c.members.length}</span></div><div class="roster-items">${c.members.map((member)=>`<button class="member-button" data-cast-action="member" data-id="${member.id}" aria-pressed="${m?.id === member.id}">${portrait(member)}<span class="grow"><strong>${E(member.name)}</strong><small>${member.role === 'persona' ? '<span class="persona-mark">✧ Your persona</span>' : `${member.expressions.length} expressions`}</small></span></button>`).join('')}</div>${button('Add member', 'new-member', 'add-member', 'plus')}${button('Link from library', 'registry-open', 'add-member', 'people')}<p class="roster-note">${I('lock')}Character assets can be shared across casts.</p></aside>${m ? `<section class="member-body" aria-label="${E(m.name)} workspace"><header class="member-profile">${portrait(m, 'large')}<div class="grow"><h2>${E(m.name)}</h2><div class="row wrap"><span class="pill ${m.role === 'persona' ? 'pink' : ''}">${m.role === 'persona' ? '✧ Your persona' : 'Cast member'}</span><span class="pill line">${snapshot().members.filter((row)=>castRegistryKey(row) === castRegistryKey(m)).length > 1 ? 'Shared character' : 'Saved in library'}</span></div></div><button class="icon-button" data-cast-action="edit-member" aria-label="Edit member identity">${I('edit')}</button></header><div class="member-tabs" role="tablist" aria-label="Member workspace">${[
+                ][i]}">${label}</button>`).join('')}</div>` : ''}</div><div class="head-actions">${button(state.activeCast === c.id ? 'In this chat' : 'Use in this chat', 'activate', state.activeCast === c.id ? '' : 'ghost', state.activeCast === c.id ? 'check' : 'book')}${button('Recipe', 'recipe', c.recipe ? '' : 'ghost', 'layers')}${button('Backgrounds', 'backgrounds', '', 'book')}${button(`Genesis <span data-genesis-count ${genesisActivityCount(c.id) ? '' : 'hidden'}>${genesisActivityCount(c.id)}</span>`, 'genesis', '', 'spark')}${button('Use cast…', 'use-cast', '', 'send')}</div></header><button type="button" class="cast-roster-toggle button" data-cast-action="roster-open" aria-haspopup="dialog" aria-label="Open Cast members">${I("people")}<span class="grow">Members <small>${c.members.length}${m ? ` · ${E(m.name)}` : ""}</small></span>${I("chevron")}</button><div class="workspace" data-workspace-tab="${state.tab}">${rosterMarkup(c, m)}${m ? `<section class="member-body" aria-label="${E(m.name)} workspace"><header class="member-profile">${portrait(m, 'large')}<div class="grow"><h2>${E(m.name)}</h2><div class="row wrap"><span class="pill ${m.role === 'persona' ? 'pink' : ''}">${m.role === 'persona' ? '✧ Your persona' : 'Cast member'}</span><span class="pill line">${snapshot().members.filter((row)=>castRegistryKey(row) === castRegistryKey(m)).length > 1 ? 'Shared character' : 'Saved in library'}</span></div></div><button class="icon-button" data-cast-action="edit-member" aria-label="Edit member identity">${I('edit')}</button></header><div class="member-tabs" role="tablist" aria-label="Member workspace">${[
                 [
                     'expressions',
                     'Expressions'
@@ -16840,7 +19678,7 @@ class StudioCastWorkspace {
             if (!cast) return;
             const prefs = cleanCastGenesisSettings(cast.genesis), option = (value, label, selected)=>`<option value="${value}" ${selected === value ? "selected" : ""}>${label}</option>`;
             const mode = (value, label, count, desc)=>`<label class="cast-genesis-choice"><input type="radio" name="pipeline" value="${value}" ${prefs.pipeline === value ? "checked" : ""}><span>${I(value === "basics" ? "smile" : "spark")}<strong>${label}</strong></span><b>${count}</b><small>${desc}</small></label>`;
-            showModal("genesis", "Cast Genesis", cast.name + " · let the story grow its own ensemble", `<form id="ss-cast-genesis-form" class="cast-genesis-form"><div class="cast-genesis-hero"><div class="cast-genesis-emblem">${I("spark")}</div><div class="grow"><h3>Meet someone new.</h3><p>Design a character with your configured parser, then let the expression pipeline bring them to life.</p></div><label class="ss-settings-toggle cast-genesis-toggle" aria-label="Automatic Cast creation"><input name="enabled" type="checkbox" ${prefs.enabled ? "checked" : ""}><span class="ss-switch-track"></span></label></div><div class="cast-genesis-settings"><section><div class="eyebrow">01 / Expression production</div><div class="cast-genesis-choices">${mode("basics", "Basics", EXPRESSION_BASICS.length, "Essential expressions")}${mode("full", "Full spread", EXPRESSION_SPREAD.length, "Complete built-in set")}</div></section><section class="form-stack"><div class="eyebrow">02 / Character design</div><label class="field">Approval<select name="approval">${option("auto", "Automatic", prefs.approval)}${option("review", "Review design first", prefs.approval)}</select></label><label class="field">Expression consistency<select name="reference">${option("prompt", "Prompt only", prefs.reference)}${option("anima-neutral", "Anima Ref · anchor to Neutral", prefs.reference)}</select></label><p class="hint">Neutral always renders from the saved identity alone. With Anima Ref, later expressions reference its registered final image. Requires the installed Anima Ref Adapter; non-Anima compilers use prompt only. Custom graphs may leave Swarm-side files even in Do not save mode.</p><p class="hint">Uses the parser connection and model configured in Protocol Prompt.</p></section><section class="form-stack"><div class="eyebrow">03 / Asset retention</div><label class="field">Save mode<select name="retention">${option("final", "Do not save · final Lumi expressions", prefs.retention)}${option("normal", "Normal Swarm retention", prefs.retention)}</select></label><p class="hint">Both modes keep registered final expressions. Native no-save skips Swarm drafts; custom processing workflows may still write Swarm originals.</p><label class="field">Maximum new members per reply<select name="limit">${[
+            showModal("genesis", "Cast Genesis", cast.name + " · let the story grow its own ensemble", `<form id="ss-cast-genesis-form" class="cast-genesis-form"><div class="cast-genesis-hero"><div class="cast-genesis-emblem">${I("spark")}</div><div class="grow"><h3>Meet someone new.</h3><p>Design a character with your configured parser, then let the expression pipeline bring them to life.</p></div><label class="ss-settings-toggle cast-genesis-toggle" aria-label="Automatic Cast creation"><input name="enabled" type="checkbox" ${prefs.enabled ? "checked" : ""}><span class="ss-switch-track"></span></label></div><div class="cast-genesis-settings"><section><div class="eyebrow">01 / Expression production</div><div class="cast-genesis-choices">${mode("basics", "Basics", EXPRESSION_BASICS.length, "Essential expressions")}${mode("full", "Full spread", EXPRESSION_SPREAD.length, "Complete built-in set")}</div></section><section class="form-stack"><div class="eyebrow">02 / Character design</div><label class="field">Approval<select name="approval">${option("auto", "Automatic", prefs.approval)}${option("review", "Review design first", prefs.approval)}</select></label><label class="field">Expression consistency<select name="reference">${option("prompt", "Prompt only", prefs.reference)}${option("anima-neutral", "Anima Ref · anchor to Neutral", prefs.reference)}</select></label><p class="hint">Neutral always renders from the saved identity alone. With Anima Ref, later expressions reference its registered final image. Requires the installed Anima Ref Adapter; non-Anima compilers use prompt only. Custom graphs may leave Swarm-side files even in Do not save mode.</p><p class="hint">Uses the parser connection and model configured in Protocol Prompt.</p></section><section class="form-stack"><div class="eyebrow">03 / Asset retention</div><label class="field">Save mode<select name="retention">${option("final", "Do not save · final Lumi expressions", prefs.retention)}${option("normal", "Normal Swarm retention", prefs.retention)}</select></label><p class="hint">Both modes keep registered final expressions. The global Output storage preference requests no Swarm copies for all Studio stages; this album option additionally controls native Genesis drafts when the global preference is off. Custom processing nodes may still write their own files.</p><label class="field">Maximum new members per reply<select name="limit">${[
                 1,
                 2,
                 3
@@ -16982,7 +19820,7 @@ class StudioCastWorkspace {
             }
             for (const field of form.querySelectorAll("input,select,textarea"))field.disabled = busy;
         }
-        function openBackgroundGenerator() {
+        function openBackgroundGenerator(location, condition) {
             const cast = currentCast();
             if (!cast) return;
             backgroundDraftKey = "";
@@ -16999,8 +19837,37 @@ class StudioCastWorkspace {
                 "2:3",
                 "9:16"
             ].map((a)=>`<option value="${a}">${a}${a === "16:9" ? " · default" : ""}</option>`).join("")}</select></label><div class="field-grid">${number("width", "Width · px", 64, 4096)}${number("height", "Height · px", 64, 4096)}</div><p class="hint">Set both dimensions for an exact canvas, or leave blank to preserve inherited area at the selected aspect.</p><label class="field">Seed<input type="number" name="seed" min="-1" max="9007199254740991" step="1" placeholder="Random (-1)"></label><label class="field">LoRA stack<select name="stackId"><option value="">None · environment only</option>${(context?.stacks || []).map((stack)=>`<option value="${E(stack.id)}">${E(stack.name)}</option>`).join("")}</select></label><p class="hint">No character, persona, inherited LoRA or reference conditioning. Explicit stack selection only.</p></aside></form>`, `${button("Back", "backgrounds", "ghost")}<div data-bg-review hidden></div><button class="button primary" type="submit" form="ss-cast-background-generate">Render candidate</button>`, true);
-            refreshBackgroundGenerator();
             const form = dialog.querySelector("#ss-cast-background-generate");
+            if (location && condition) {
+                const existing = [
+                    ...backgroundJobs.values()
+                ].find((job)=>job.groupId === cast.id && job.variant?.sceneKey === location.key && job.variant.condition === condition && [
+                        "queued",
+                        "generating",
+                        "review"
+                    ].includes(job.status));
+                backgroundDraftKey = existing?.key || `variant-${createRequestId()}`.toLowerCase();
+                form.dataset.variantScene = location.key;
+                form.dataset.variantCondition = condition;
+                form.dataset.variantBase = location.id;
+                form.dataset.variantExpected = location.variants?.[condition] || "";
+                const name = form.elements.namedItem("name"), key = form.elements.namedItem("key"), prompt = form.elements.namedItem("prompt");
+                name.value = `${location.name} · ${condition}`.slice(0, 80);
+                name.readOnly = true;
+                key.value = backgroundDraftKey;
+                key.readOnly = true;
+                key.closest("label").hidden = true;
+                prompt.value = `${location.name}, ${condition === "moonlight" ? "night, dark sky, moonlight" : condition === "daylight" ? "daytime, natural daylight, sunlit surroundings" : condition === "golden-hour" ? "sunset, warm golden light" : condition.replace(/-/g, " ")}, same architecture, composition and furnishings, empty scene`;
+                form.querySelector(".cast-bg-main").insertAdjacentHTML("afterbegin", `<div class="cast-location-source"><img src="/api/v1/images/${encodeURIComponent(location.id)}" alt="Canonical location"><div><strong>${E(location.name)} · Base image</strong><p class="hint">New candidate is derived from the original, never another variant.</p></div></div>`);
+                form.querySelector(".cast-bg-settings").insertAdjacentHTML("afterbegin", `<label class="field">Creativity<input name="creativity" type="number" min="0.05" max="1" step="0.05" value="0.65" required><small>Higher values allow stronger relighting but may change layout.</small></label>`);
+                const aspect = form.elements.namedItem("aspect");
+                aspect.closest("label").hidden = true;
+                form.querySelectorAll(".cast-bg-settings .hint").forEach((p)=>{
+                    if (p.textContent?.startsWith("Set both dimensions")) p.textContent = "Leave dimensions blank to use the canonical image size.";
+                    if (p.textContent?.startsWith("No character")) p.textContent = "Canonical init image only. Explicit environment LoRA selection is supported.";
+                });
+            }
+            refreshBackgroundGenerator();
             void rpc("load_cast_background_settings").then((data)=>{
                 if (!form.isConnected) return;
                 const r = data.recipe || {};
@@ -17025,11 +19892,33 @@ class StudioCastWorkspace {
                 ]){
                     const input = form.elements.namedItem(key);
                     const value = key === "checkpoint" ? data.model : r[key];
-                    if (value !== undefined && value !== "") input.placeholder = String(value);
+                    if (form.dataset.variantScene && [
+                        "width",
+                        "height"
+                    ].includes(key)) input.placeholder = "Base image";
+                    else if (value !== undefined && value !== "") input.placeholder = String(value);
                 }
             }).catch(()=>{
                 if (form.isConnected) form.querySelector("[data-bg-inherited]").textContent = "Inherits the saved Studio renderer when submitted.";
             });
+        }
+        function openLocationVariants(key) {
+            const cast = currentCast(), bg = cleanCastBackgrounds(cast?.backgrounds).find((item)=>item.key === key);
+            if (!cast || !bg) return;
+            const labels = {
+                daylight: "Daylight",
+                dawn: "Dawn",
+                "golden-hour": "Sunset",
+                moonlight: "Night",
+                overcast: "Overcast",
+                rain: "Rain",
+                snow: "Snow",
+                fog: "Fog"
+            };
+            showModal("background-variants", E(bg.name), "Location variants · one scene key, multiple atmospheres", `<div class="cast-location-source"><img src="/api/v1/images/${encodeURIComponent(bg.id)}" alt="Canonical location"><div><strong>Canonical / original</strong><p class="hint">${E(bg.key)} · Used when no variant matches.</p></div></div><div class="cast-location-variants">${CAST_LOCATION_VARIANTS.map((condition)=>{
+                const id = bg.variants?.[condition], data = `data-key="${E(bg.key)}" data-condition="${condition}"`;
+                return `<section class="cast-location-variant">${id ? `<img src="/api/v1/images/${encodeURIComponent(id)}" alt="${labels[condition]}" loading="lazy">` : `<div class="cast-location-empty">${I("image")}<span>Not set</span></div>`}<strong>${labels[condition]}</strong><div class="cast-location-actions">${button(id ? "Replace" : "Import", "background-variant-import", "small", "image", data)}${button("Generate", "background-variant-generate", "small", "spark", data)}${id ? button("", "background-variant-remove", "small danger", "trash", `${data} aria-label="Remove ${labels[condition]}"`) : ""}</div></section>`;
+            }).join("")}</div><p class="hint">Weather artwork takes priority over lighting. Matching lighting artwork replaces the background grading, while actor lighting and weather effects remain.</p>`, button("Back", "backgrounds", "ghost"), true);
         }
         function openBackgrounds() {
             const cast = currentCast();
@@ -17038,7 +19927,7 @@ class StudioCastWorkspace {
             const iconAction = (label, action, icon, extra = "")=>button("", action, "cast-background-icon", icon, `aria-label="${E(label)}" title="${E(label)}" ${extra}`);
             const sceneActions = (bg)=>{
                 const key = `data-key="${E(bg.key)}"`, active = cast.defaultBackground === bg.key;
-                return `<div class="cast-background-actions" role="group" aria-label="Actions for ${E(bg.name)}">${iconAction(active ? "Default scene" : "Set default", "background-default", "star", `${key} aria-pressed="${active}" ${active ? "disabled" : ""}`)}${editArtwork ? iconAction("Edit artwork", "background-edit-art", "imageEdit", key) : ""}${iconAction("Rename", "background-rename", "edit", key)}${iconAction("Replace image", "background-replace", "reset", key)}${iconAction("Remove background", "background-remove", "trash", key)}</div>`;
+                return `<div class="cast-background-actions" role="group" aria-label="Actions for ${E(bg.name)}">${iconAction(active ? "Default scene" : "Set default", "background-default", "star", `${key} aria-pressed="${active}" ${active ? "disabled" : ""}`)}${editArtwork ? iconAction("Edit artwork", "background-edit-art", "imageEdit", key) : ""}${iconAction("Location variants", "background-variants", "image", key)}${iconAction("Rename", "background-rename", "edit", key)}${iconAction("Replace image", "background-replace", "reset", key)}${iconAction("Remove background", "background-remove", "trash", key)}</div>`;
             };
             showModal("backgrounds", "Backgrounds", cast.name + " · shared across all members and expressions", `
         <section class="cast-background-heading">
@@ -17046,17 +19935,86 @@ class StudioCastWorkspace {
           <div class="cast-background-options"><div class="cast-background-default"><div><small>Default scene</small><strong>${E(backgrounds.find((bg)=>bg.key === cast.defaultBackground)?.name || "None selected")}</strong></div>${cast.defaultBackground ? iconAction("Clear default", "background-clear", "close") : ""}</div><div class="cast-background-default"><div><small>Inline generation</small><strong>${cast.generateBackgrounds ? "Enabled" : "Disabled"}</strong></div>${button(cast.generateBackgrounds ? "Turn off" : "Enable", "background-auto", "small", "check", `aria-pressed="${cast.generateBackgrounds === true}"`)}</div></div>
         </section>
         <div data-background-jobs>${backgroundJobMarkup(cast.id)}</div>
-        ${backgrounds.length ? `<div class="cast-background-grid">${backgrounds.map((bg)=>`<figure class="cast-background-tile${cast.defaultBackground === bg.key ? " is-default" : ""}"><img src="/api/v1/images/${encodeURIComponent(bg.id)}" alt="${E(bg.name)}" loading="lazy"><figcaption><div class="cast-background-caption"><strong>${E(bg.name)}</strong>${cast.defaultBackground === bg.key ? `<span class="cast-background-tag">${I("star")}Default</span>` : ""}</div><code>${E(bg.key)}</code>${sceneActions(bg)}</figcaption></figure>`).join("")}</div>` : `<p class="hint">No backgrounds yet. Scene stages use their own neutral backdrop until you select one.</p>`}
+        ${backgrounds.length ? `<div class="cast-background-grid">${backgrounds.map((bg)=>`<figure class="cast-background-tile${cast.defaultBackground === bg.key ? " is-default" : ""}"><img src="/api/v1/images/${encodeURIComponent(bg.id)}" alt="${E(bg.name)}" loading="lazy"><figcaption><div class="cast-background-caption"><strong>${E(bg.name)}</strong>${cast.defaultBackground === bg.key ? `<span class="cast-background-tag">${I("star")}Default</span>` : ""}</div><code>${E(bg.key)}${bg.variants ? ` · ${Object.keys(bg.variants).length} variants` : ""}</code>${sceneActions(bg)}</figcaption></figure>`).join("")}</div>` : `<p class="hint">No backgrounds yet. Scene stages use their own neutral backdrop until you select one.</p>`}
         <p class="cast-background-help">Use a scene key in a Cast packet, e.g. <code>background=sidewalk</code>, or opt out with <code>background=none</code>.</p>`, button("Done", "close-dialog", "primary"), true);
+        }
+        async function reuseBackground(groupId, image) {
+            const cast = currentCast(), id = castKey(image.id);
+            if (disposed || cast?.id !== groupId) throw new Error("The destination Cast changed. Choose the asset again.");
+            if (!id || !folders().some((folder)=>folder.id === "cast-background-assets" && !folder.binding && folder.imageIds.includes(id))) throw new Error("Choose an image from Background Assets.");
+            const existing = cleanCastBackgrounds(cast.backgrounds);
+            if (existing.some((bg)=>bg.id === id)) {
+                openBackgrounds();
+                toast("This background is already in this Cast.");
+                return;
+            }
+            if (existing.length >= 100) throw new Error("This cast has reached its 100-background limit.");
+            if (backgroundSaving) throw new Error("Finish saving the current background first.");
+            const source = snapshot().groups.flatMap((group)=>group.backgrounds).find((bg)=>bg.id === id);
+            const base = source?.key || `background-${id.toLowerCase().slice(0, 48)}`;
+            const name = source?.name || `Background ${id.slice(0, 8)}`;
+            const reserved = new Set(existing.flatMap((bg)=>[
+                    bg.key,
+                    ...bg.aliases
+                ]));
+            for (const job of backgroundJobs.values())if (job.groupId === groupId && [
+                "queued",
+                "generating",
+                "review"
+            ].includes(job.status)) reserved.add(job.key);
+            let key = base;
+            for(let i = 2; reserved.has(key); i++){
+                const suffix = `-${i}`;
+                key = base.slice(0, 64 - suffix.length) + suffix;
+            }
+            await saveBackgroundChange(cast, ()=>{
+                cast.backgrounds = [
+                    ...existing,
+                    {
+                        id,
+                        key,
+                        name,
+                        aliases: [],
+                        ...source?.variants ? {
+                            variants: source.variants
+                        } : {}
+                    }
+                ];
+            });
+            if (!disposed && currentCast()?.id === groupId) {
+                openBackgrounds();
+                toast(`Reused ${name}.`);
+            }
         }
         function editBackground(bg, imageId) {
             showModal("background-edit", bg ? "Rename background" : "Name your background", "A Cast-owned scene, shared across expressions.", `<form id="ss-cast-background-form" class="form-stack" data-id="${E(imageId)}" data-old="${E(bg?.key || "")}"><label class="field">Scene name<input name="name" maxlength="80" required value="${E(bg?.name || "")}"></label><label class="field">Packet key<input name="key" maxlength="64" required value="${E(bg?.key || "")}" placeholder="sidewalk" autocomplete="off"><small>Letters, numbers, hyphens and underscores. Old keys remain valid aliases for existing packets.</small></label></form>`, `${button("Back", "backgrounds", "ghost")}<button class="button primary" type="submit" form="ss-cast-background-form">Save background</button>`);
         }
         async function handleAction(trigger) {
-            const action = trigger.dataset.castAction, cast = currentCast(), member = currentMember();
+            const action = trigger.dataset.castAction || "", cast = currentCast(), member = currentMember();
             if (backgroundSaving) return;
             if (loading || loadFailed) {
                 if (action === "retry") await load();
+                return;
+            }
+            if (bulkBusy() && action !== "optimize-cast-stop") return;
+            if (action === "optimize-cast" && cast) {
+                openBulkDelivery(cast.id);
+                return;
+            }
+            if (action === "optimize-cast-start") {
+                await runBulkDelivery();
+                return;
+            }
+            if (action === "optimize-cast-stop") {
+                if (bulkDelivery && bulkBusy()) {
+                    bulkDelivery.stop = true;
+                    refreshBulkDelivery();
+                }
+                return;
+            }
+            if (action === "optimize-cast-close") {
+                closeModal();
+                find('[data-cast-action="cast-menu"]')?.focus();
                 return;
             }
             const before = JSON.stringify(snapshot());
@@ -17067,6 +20025,9 @@ class StudioCastWorkspace {
                 root.scrollTo({
                     top: 0
                 });
+            } else if (action === "roster-open" && cast) {
+                showModal("roster", "Cast members", `${cast.name} · ${cast.members.length} members`, rosterMarkup(cast, member), "", false);
+                return;
             } else if (action === "registry-open") {
                 openRegistry();
                 return;
@@ -17116,11 +20077,20 @@ class StudioCastWorkspace {
                 render();
                 byId("cast-search").focus();
             } else if (action === "member") {
+                const fromDrawer = modalKind === "roster";
+                if (fromDrawer) closeModal();
+                if (!cast?.members.some((entry)=>entry.id === trigger.dataset.id)) {
+                    render();
+                    throw new Error("This member is no longer in the current Cast.");
+                }
                 state.memberId = trigger.dataset.id;
                 state.tab = "expressions";
                 const m = currentMember();
                 if (m) selectWardrobe(m, selectedWardrobe(m).key);
                 render();
+                if (fromDrawer) root.querySelector(".cast-roster-toggle")?.focus({
+                    preventScroll: true
+                });
             } else if (action === "wardrobe-select") {
                 selectWardrobe(member, trigger.dataset.wardrobe || "default");
                 render();
@@ -17329,6 +20299,51 @@ class StudioCastWorkspace {
             } else if (action === "background-generate") {
                 openBackgroundGenerator();
                 return;
+            } else if (action === "background-variants") {
+                openLocationVariants(trigger.dataset.key || "");
+                return;
+            } else if ([
+                "background-variant-import",
+                "background-variant-generate",
+                "background-variant-remove"
+            ].includes(action)) {
+                const key = trigger.dataset.key || "", condition = castLocationVariant(trigger.dataset.condition), bg = cleanCastBackgrounds(cast?.backgrounds).find((item)=>item.key === key);
+                if (!cast || !condition || !bg) return;
+                if (action === "background-variant-generate") {
+                    openBackgroundGenerator(bg, condition);
+                    return;
+                }
+                const groupId = cast.id, expected = bg.variants?.[condition] || "";
+                const change = async (id)=>{
+                    const current = currentCast(), latest = cleanCastBackgrounds(current?.backgrounds).find((item)=>item.key === key);
+                    if (disposed || current?.id !== groupId || !latest || latest.id !== bg.id || (latest.variants?.[condition] || "") !== expected) throw new Error("This location changed. Open its variants again.");
+                    await saveBackgroundChange(current, ()=>{
+                        current.backgrounds = cleanCastBackgrounds(current.backgrounds).map((item)=>{
+                            if (item.key !== key) return item;
+                            const variants = {
+                                ...item.variants
+                            };
+                            if (id) variants[condition] = id;
+                            else delete variants[condition];
+                            return {
+                                ...item,
+                                variants
+                            };
+                        });
+                    });
+                    if (!disposed && currentCast()?.id === groupId) openLocationVariants(key);
+                };
+                if (action === "background-variant-remove") {
+                    await change("");
+                    return;
+                }
+                closeModal();
+                pickImage(expected, async (image)=>{
+                    const id = castKey(image.id);
+                    if (!id || id === bg.id) throw new Error("Choose a separate variant image.");
+                    await change(id);
+                });
+                return;
             } else if (action === "background-reset-settings") {
                 const form = dialog.querySelector("#ss-cast-background-generate");
                 if (!form) return;
@@ -17348,6 +20363,8 @@ class StudioCastWorkspace {
                 }
                 const aspect = form.elements.namedItem("aspect");
                 if (!aspect.disabled) aspect.value = "16:9";
+                const creativity = form.elements.namedItem("creativity");
+                if (creativity && !creativity.disabled) creativity.value = "0.65";
                 return;
             } else if (action === "background-accept" || action === "background-veto") {
                 if (!cast || backgroundReviewBusy) return;
@@ -17394,6 +20411,7 @@ class StudioCastWorkspace {
                 const groupId = cast.id;
                 closeModal();
                 pickImage("", (image)=>{
+                    if (action === "background-reuse") return reuseBackground(groupId, image);
                     if (!disposed && currentCast()?.id === groupId) editBackground(undefined, image.id);
                 }, action === "background-reuse" ? "cast-background-assets" : undefined);
             } else if (action === "background-replace") {
@@ -17996,7 +21014,16 @@ class StudioCastWorkspace {
                         name,
                         prompt,
                         review: true,
-                        settings
+                        settings,
+                        ...form.dataset.variantScene ? {
+                            variant: {
+                                sceneKey: form.dataset.variantScene,
+                                condition: form.dataset.variantCondition,
+                                baseId: form.dataset.variantBase,
+                                expectedId: form.dataset.variantExpected,
+                                creativity: Number(values.get("creativity"))
+                            }
+                        } : {}
                     });
                     readBackgroundJobs(result.backgroundJobs);
                     if (!disposed && currentCast()?.id === cast.id && modalKind === "background-generate") refreshBackgroundGenerator();
@@ -18040,7 +21067,10 @@ class StudioCastWorkspace {
                             key,
                             name,
                             id,
-                            aliases
+                            aliases,
+                            ...previous?.variants ? {
+                                variants: previous.variants
+                            } : {}
                         }
                     ];
                     if (old && cast.defaultBackground === old) cast.defaultBackground = key;
@@ -18226,8 +21256,11 @@ class StudioCastWorkspace {
             signal: lifetime.signal
         });
         dialog.addEventListener("cancel", (event)=>{
-            if (backgroundSaving || registryBusy) event.preventDefault();
-            else if (modalKind === "presentation") {
+            if (backgroundSaving || registryBusy || bulkBusy()) event.preventDefault();
+            else if (modalKind === "roster") {
+                event.preventDefault();
+                closeModal();
+            } else if (modalKind === "presentation") {
                 event.preventDefault();
                 void handleAction(dialog.querySelector('[data-cast-action="close-dialog"]')).catch(report);
             }
@@ -18340,8 +21373,40 @@ const PROTOCOL_FAMILY_DESCRIPTIONS = {
     "moss-layout": "Native JSON supports positioned text and objects. Clear Swarm presets and custom prompt/workflow overrides first.",
     krea: "Natural-language scene descriptions and quoted visible text."
 };
+const LIBRARY_EXPRESSIONS_GROUP = "__studio_expression_folders__";
+const LIBRARY_CAST_USAGE = {
+    cast: {
+        label: "Cast asset",
+        hint: "Referenced by a saved Cast, wardrobe or detached character."
+    },
+    original: {
+        label: "Original",
+        hint: "Known retained source or ancestor of a current Cast asset. Deleting it may prevent source-based refinement."
+    },
+    unused: {
+        label: "Unused",
+        hint: "No current Cast reference or known source lineage. Other host or extension references may exist."
+    },
+    unchecked: {
+        label: "Unchecked",
+        hint: "Cast usage could not be verified."
+    }
+};
+function libraryCastUsage(output) {
+    return Object.hasOwn(LIBRARY_CAST_USAGE, output?.castUsage ?? "") ? output.castUsage : "unchecked";
+}
+function isManagedExpressionFolder(id) {
+    return id.startsWith("cast:") || id.startsWith("cast-group:");
+}
+function isLibraryFolderLanding(id) {
+    return id === "__landing__" || id === LIBRARY_EXPRESSIONS_GROUP;
+}
 class StudioController {
-    backgroundActivity = new CastBackgroundActivityTracker();
+    backgroundActivity;
+    backgroundRetryRequest = "";
+    backgroundRetryTimer = 0;
+    backgroundRetryError = "";
+    backgroundRetryIdentity = "";
     ctx;
     modal;
     root;
@@ -18397,6 +21462,13 @@ class StudioController {
     previewCache = new Map();
     requestedPreviews = new Set();
     connectionRequestId = "";
+    bootstrapRequestId = "";
+    deferConnectionDiscovery = false;
+    connectionHydrated = false;
+    workflowCatalogDeferred = false;
+    workflowCatalogRequestId = "";
+    pendingCatalogWorkflow = null;
+    pendingConnectionAction = null;
     workflowRequestId = "";
     generating = false;
     currentJobId = "";
@@ -18423,6 +21495,11 @@ class StudioController {
     expressionDialog = null;
     expressionRequests = new Map();
     libraryPage = 0;
+    libraryLoaded = false;
+    libraryInventoryRequestId = "";
+    libraryInventoryPending = null;
+    libraryInventoryFrame = 0;
+    libraryInventoryNotice = "";
     libraryPageSize = outputLibraryPageSize(window.innerWidth);
     libraryPreviewShape = LIBRARY_PREVIEW_SHAPES[0];
     libraryGridObserver = null;
@@ -18435,6 +21512,8 @@ class StudioController {
     libraryUploadAbort = null;
     characterImageActionPending = false;
     librarySelectOnlyNonStarred = false;
+    libraryUsageFilter = "all";
+    libraryExpressionDeleteRequestId = "";
     libraryVisualMode = "profile";
     libraryLookId = "";
     parserModelRequestId = "";
@@ -18460,6 +21539,8 @@ class StudioController {
     editWorkspace = null;
     finalizeWorkspace = null;
     finalizeWorkspaceId = "";
+    inlineRecipeChoices = null;
+    inlineRecipeLoading = false;
     manualAnimaRefs = [
         null,
         null
@@ -18500,6 +21581,7 @@ class StudioController {
     disposed = false;
     handleKeyDown = (event)=>{
         if (this.referenceLinkDialog?.open || event.key === "Escape" && this.root.querySelector(".ss-settings-help-popover:popover-open")) return;
+        if (event.key === "Escape" && event.target instanceof Node && this.root.querySelector('.ss-edit-workspace [data-op="layer-menu"][aria-expanded="true"], .ss-edit-workspace[data-edit-pen="true"]') && event.target instanceof Element && event.target.closest(".ss-edit-workspace")) return;
         if (event.key === "Escape") {
             const meta = this.root.querySelector('[data-role="lora-meta-layer"]');
             if (meta && !meta.hidden) {
@@ -18583,11 +21665,13 @@ class StudioController {
             event.stopPropagation();
         }
     };
-    constructor(ctx, modal, onThemeChange, onAppearanceChange, behavior, onBehaviorChange, activity = null){
+    constructor(ctx, modal, onThemeChange, onAppearanceChange, behavior, onBehaviorChange, activity = null, backgroundActivity = new CastBackgroundActivityTracker(), libraryOnly = false){
+        this.deferConnectionDiscovery = libraryOnly;
         this.ctx = ctx;
         this.modal = modal;
         this.root = modal.root;
         this.activity = activity;
+        this.backgroundActivity = backgroundActivity;
         this.onThemeChange = onThemeChange;
         this.onAppearanceChange = onAppearanceChange;
         this.behavior = {
@@ -18649,20 +21733,14 @@ class StudioController {
             this.inspectorResizeObserver.observe(this.get('[data-role="inspector-stage"]'));
             const libraryGrid = this.get('[data-role="library-grid"]');
             this.libraryGridObserver = new ResizeObserver(()=>{
-                if (!libraryGrid.clientHeight || this.libraryFolderId === "__landing__") return;
+                if (!libraryGrid.clientHeight || isLibraryFolderLanding(this.libraryFolderId)) return;
                 if (this.measureLibraryPageSize()) this.renderOutputLibrary();
             });
             this.libraryGridObserver.observe(libraryGrid);
         }
         document.addEventListener("keydown", this.handleKeyDown, true);
         this.setRunStatus("Loading Lumiverse connections…");
-        if (this.activity) {
-            this.backgroundActivity.accept({
-                type: "cast_background_jobs_result",
-                data: this.activity.backgroundJobsSnapshot?.() || []
-            });
-            this.renderBackgroundActivity();
-        }
+        this.renderBackgroundActivity();
         const activitySnapshot = this.activity?.snapshot();
         this.pendingDraftRestore = activitySnapshot?.draft || null;
         if (activitySnapshot?.latestImage) this.setCurrentImage(activitySnapshot.latestImage);
@@ -18677,7 +21755,9 @@ class StudioController {
                 this.updateGenerationProgress(activitySnapshot.step, activitySnapshot.totalSteps);
             }
         }
-        this.send("bootstrap");
+        this.bootstrapRequestId = this.send("bootstrap", {
+            deferModels: true
+        });
         void nativeImageGenAvailable().then((available)=>{
             if (!this.disposed) {
                 this.nativeImageGenReady = available;
@@ -18696,6 +21776,8 @@ class StudioController {
         this.syncStudioProfile();
         this.disposed = true;
         this.stopDiagnosticPolling();
+        window.clearTimeout(this.backgroundRetryTimer);
+        this.backgroundRetryRequest = "";
         window.clearTimeout(this.stageDirectionTimer);
         this.stageDirectionRequest = '';
         this.pendingLayoutDialog?.removeEventListener("close", this.completeModalLayout);
@@ -18728,6 +21810,7 @@ class StudioController {
         this.previewRequests.clear();
         this.previewObserver?.disconnect();
         this.previewObserver = null;
+        window.cancelAnimationFrame(this.libraryInventoryFrame);
         this.libraryGridObserver?.disconnect();
         this.inspectorResizeObserver?.disconnect();
         this.inspectorResizeObserver = null;
@@ -18757,6 +21840,15 @@ class StudioController {
         this.behavior = {
             ...behavior
         };
+        const retention = this.root.querySelector('[data-role="skip-swarm-save"]');
+        if (retention) retention.checked = this.behavior.skipSwarmSave;
+        const optimize = this.root.querySelector('[data-role="auto-optimize"]'), quality = this.root.querySelector('[data-role="webp-quality"]');
+        if (optimize) optimize.checked = this.behavior.autoOptimize === true;
+        if (quality) {
+            quality.value = String(this.behavior.webpQuality ?? 95);
+            quality.disabled = !this.behavior.autoOptimize;
+            quality.closest("label")?.toggleAttribute("hidden", !this.behavior.autoOptimize);
+        }
         const toast = this.root.querySelector('[data-role="completion-toast"]');
         if (toast) toast.checked = this.behavior.completionToast;
         const widgetEnabled = this.root.querySelector('[data-role="widget-enabled"]');
@@ -18792,6 +21884,9 @@ class StudioController {
         if (deleteExpressionDrafts) deleteExpressionDrafts.checked = this.behavior.deleteExpressionDrafts;
         const autoFinalizeInline = this.root.querySelector('[data-role="auto-finalize-inline"]');
         if (autoFinalizeInline) autoFinalizeInline.checked = this.behavior.autoFinalizeInline;
+        this.renderInlineRecipeChoices();
+        const liveInlinePreviews = this.root.querySelector('[data-role="live-inline-previews"]');
+        if (liveInlinePreviews) liveInlinePreviews.checked = this.behavior.liveInlinePreviews;
         for (const button of this.root.querySelectorAll('[data-action="set-inline-image-scale"]')){
             button.dataset.active = String(Number(button.dataset.scale) === this.behavior.inlineImageScale);
         }
@@ -18893,7 +21988,7 @@ class StudioController {
         if (!this.get('[data-role="output-library"]').hidden) this.send("list_library_outputs");
     }
     exportDraft() {
-        if (!this.state.connection) return this.pendingDraftRestore;
+        if (!this.connectionHydrated || !this.state.connection) return this.pendingDraftRestore;
         let rawRequestOverride;
         try {
             rawRequestOverride = this.buildRawOverride();
@@ -18906,6 +22001,8 @@ class StudioController {
         const negativePrompt = this.finalNegativePrompt();
         const model = this.get('[data-role="model"]').value || this.state.connection.model;
         const resolved = this.resolvedPrompts();
+        const pendingWorkflow = this.pendingCatalogWorkflow?.restore || this.pendingWorkflowRestore;
+        const workflowName = this.state.selectedWorkflow?.name || this.pendingCatalogWorkflow?.name || this.get('[data-role="workflow-select"]').value;
         return {
             connectionId: String(this.state.connection.id || ""),
             details: {
@@ -18920,7 +22017,7 @@ class StudioController {
                         weight: item.weight
                     })),
                 presets: resolved.presets,
-                workflow: this.state.selectedWorkflow?.name || "",
+                workflow: workflowName === "__studio_load_workflows__" ? "" : workflowName,
                 initImageId: this.state.initImage?.imageId || "",
                 initImageLabel: this.state.initImage?.label || "",
                 createdAt: Date.now()
@@ -18942,7 +22039,7 @@ class StudioController {
                     ...this.workflowEnabled
                 ],
                 images: Object.fromEntries(this.workflowImageValues)
-            } : null,
+            } : pendingWorkflow || null,
             initImage: this.state.initImage ? {
                 ...this.state.initImage
             } : null
@@ -18976,6 +22073,7 @@ class StudioController {
         }, 450);
     }
     syncStudioProfile() {
+        if (!this.connectionHydrated || this.pendingCatalogWorkflow || this.workflowRequestId) return;
         const draft = this.exportDraft();
         if (!draft) return;
         const parameters = this.baseStudioProfileParameters(typeof draft.details.parameters.rawRequestOverride === "string" ? draft.details.parameters.rawRequestOverride : undefined);
@@ -19135,7 +22233,7 @@ class StudioController {
                       </section>
                     </div>
                     <div class="ss-settings-panel" data-settings-panel="generation" hidden>
-                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Swarm originals</strong><span>Native Swarm renders</span></div><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Generate without saving a Swarm original</strong><span>Lumiverse still stores the generated image. Custom Comfy workflows require their own save controls.</span></span><input type="checkbox" data-role="skip-swarm-save" /><span class="ss-switch-track" aria-hidden="true"></span></label></section>
+                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Output storage</strong><span>All Studio generation surfaces</span></div><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Keep Studio outputs only in Lumiverse</strong><span>Global account preference. Requests no Swarm original for Generate, inline art, Cast, Quick Create and Finalize. Custom Comfy nodes may still write their own files. Lumiverse keeps its normal saved outputs.</span></span><input type="checkbox" data-role="skip-swarm-save" ${this.behavior.skipSwarmSave ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Auto optimize · WebP</strong><span>Optimize final delivery images when smaller. Keep originals and intermediate processing untouched.</span></span><input type="checkbox" data-role="auto-optimize" ${this.behavior.autoOptimize ? "checked" : ""}/><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-field" ${this.behavior.autoOptimize ? "" : "hidden"}>WebP quality (70–100)<input class="ss-input" type="number" min="70" max="100" step="1" data-role="webp-quality" value="${this.behavior.webpQuality ?? 95}" ${this.behavior.autoOptimize ? "" : "disabled"}></label></section>
                       <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Request completion</strong><span>One-pass or dedicated parser</span></div>
                         <div class="ss-request-mode-grid" role="group" aria-label="Image request completion mode">
@@ -19191,14 +22289,19 @@ class StudioController {
                           <input type="checkbox" data-role="auto-print-character-positive" ${this.behavior.autoPrintCharacterPositive ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
                         </label>
                         <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Auto-finalize inline images</strong><span>After attaching an inline draft, automatically run AI Upscale and replace the chat image with the finalized result.</span></span>
+                          <span class="ss-settings-toggle-copy"><strong>Live inline previews</strong><span>${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "Reserve the illustration in the story and update its artwork while sampling. Display only; never changes the active reply." : "Requires Lumiverse's display-slot capability. Older hosts keep silent automatic generation."}</span></span>
+                          <input type="checkbox" data-role="live-inline-previews" ${this.behavior.liveInlinePreviews ? "checked" : ""} ${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "" : "disabled"} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Auto-finalize inline images</strong><span>After attaching an inline draft, run the selected finishing pipeline and replace the image only when it succeeds.</span></span>
                           <input type="checkbox" data-role="auto-finalize-inline" ${this.behavior.autoFinalizeInline ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
                         </label>
                         <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Delete drafts from Lumiverse Storage</strong><span>Remove replaced expression drafts after sending the set, and inline drafts after automatic upscaling replaces them in chat.</span></span>
+                          <span class="ss-settings-toggle-copy"><strong>Delete drafts from Lumiverse Storage</strong><span>Remove replaced expression drafts after sending the set, and superseded inline recipe stages after successful automatic finalization replaces the draft in chat.</span></span>
                           <input type="checkbox" data-role="delete-expression-drafts" ${this.behavior.deleteExpressionDrafts ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
                         </label>
-                        <p class="ss-muted ss-tiny">Configure the AI finalizer once from any output’s <strong>AI Upscale</strong> workspace. If no AI recipe is configured yet, the inline draft stays in chat as-is instead of falling back to interpolation.</p>
+                        <label class="ss-config-field"><span>Inline Finalize pipeline</span><select class="ss-select" data-role="inline-finalize-recipe"><option value="">Saved AI Upscale setup</option>${this.behavior.inlineFinalizeRecipe ? `<option selected value="${finalizeEscape(this.behavior.inlineFinalizeRecipe)}">${finalizeEscape(this.behavior.inlineFinalizeRecipe)}</option>` : ""}</select></label>
+                        <p class="ss-muted ss-tiny" data-role="inline-finalize-recipe-summary">Save recipes in the Finalize workspace. Automatic processing keeps the draft until all enabled stages succeed.</p>
                         <label class="ss-config-field">
                           <span>Prompt composition</span>
                           <select class="ss-select" data-role="tag-prompt-mode">
@@ -19425,13 +22528,13 @@ are removed when CSS is applied.</pre>
                     </div>
                     <div class="ss-settings-panel ss-provider-diagnostics" data-settings-panel="diagnostics" hidden>
                       <section class="ss-config-section">
-                        <div class="ss-config-section-head"><strong>Provider timing</strong><span>Studio's own backend trace · independent of host log files</span></div>
+                        <div class="ss-config-section-head"><strong>Provider timing</strong><span>Studio + native provider timings · no host log files</span></div>
                         <p class="ss-muted ss-tiny">Capture continues while Studio is closed. Up to 1,000 recent account-scoped events are kept in memory until the extension restarts. Export before restarting. No prompts, preview images or error bodies are captured; raw traces include internal IDs and slot names.</p>
                         <div class="ss-diagnostic-tools"><button type="button" class="ss-button" data-action="diagnostic-refresh">Refresh</button><button type="button" class="ss-button" data-action="diagnostic-live" aria-pressed="true">Pause live view</button><button type="button" class="ss-button" data-action="diagnostic-copy" disabled>Copy trace</button><button type="button" class="ss-button ss-button-primary" data-action="diagnostic-export" disabled>Save trace</button></div>
                         <p class="ss-muted ss-tiny" data-role="diagnostic-status" role="status">Open this tab to load the capture.</p>
                         <p class="ss-muted ss-tiny" data-role="diagnostic-export-status" role="status"></p>
-                        <div class="ss-diagnostic-table-wrap"><table class="ss-diagnostic-table"><thead><tr><th>Attempt</th><th>First progress</th><th>Provider total</th><th>Last step → result</th><th>Latest event</th></tr></thead><tbody data-role="diagnostic-attempts"></tbody></table></div>
-                        <p class="ss-muted ss-tiny">Times are measured at Studio's provider boundary, not the GPU. A dash means that milestone has not been observed. Showing the latest 12 attempts.</p>
+                        <div class="ss-diagnostic-table-wrap"><table class="ss-diagnostic-table"><thead><tr><th>Attempt</th><th>First progress</th><th>Provider total</th><th>Progress tail</th><th>Socket close</th><th>Image fetch</th><th>Host save</th><th>Latest event</th></tr></thead><tbody data-role="diagnostic-attempts"></tbody></table></div>
+                        <p class="ss-muted ss-tiny">First progress and total are measured at Studio’s boundary. Native tail measures last provider progress → host save; Received tail measures last received progress → result on older hosts. Socket close, image fetch and host save use native trace milestones, not GPU estimates. A dash means that milestone has not been observed. Showing the latest 12 attempts.</p>
                       </section>
                       <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Raw event trace</strong><span>Compatible with the timing report script</span></div>
@@ -19678,6 +22781,8 @@ are removed when CSS is applied.</pre>
                 <img data-role="background-preview" alt="Cast background preview" hidden />
                 <span class="ss-background-activity-icon">${LANDSCAPE_ICON}</span>
                 <div class="ss-background-activity-copy"><strong data-role="background-label" role="status"></strong><small data-role="background-detail"></small><progress data-role="background-progress" max="100"></progress></div>
+                <button type="button" class="ss-button ss-background-retry" data-action="retry-background-activity" hidden>Retry</button>
+                <button type="button" class="ss-icon-button" data-action="dismiss-background-ready" aria-label="Dismiss Cast ready notification" title="Dismiss notification" hidden>×</button>
               </div>
               <div class="ss-output-meta">
                 <div class="ss-output-label" data-role="output-label">Nothing selected</div>
@@ -19702,7 +22807,7 @@ are removed when CSS is applied.</pre>
                   <button class="ss-button ss-button-primary ss-generate ss-desktop-generate" data-action="generate" disabled>Generate image</button>
                 </div>
               </div>
-              <div class="ss-prompt-context"><button class="ss-active-visual-pill" data-role="active-visual-pill" data-action="toggle-active-visual" type="button" hidden></button><button class="ss-active-visual-pill" data-role="active-persona-visual-pill" data-action="toggle-active-persona-visual" type="button" hidden></button><span class="ss-active-preset-pill" data-role="active-preset-pill" hidden></span><button class="ss-lore-provenance-button" data-action="lore-provenance" type="button" aria-label="Lore provenance, 0 selected" aria-expanded="false" title="Lore provenance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zm0 0v14"/></svg><span data-role="lore-provenance-count">0</span></button><div class="ss-lore-provenance" data-role="lore-provenance" popover="auto" aria-label="Lore provenance"></div></div>
+              <div class="ss-prompt-context"><button class="ss-active-visual-pill" data-role="active-visual-pill" data-action="toggle-active-visual" type="button" hidden></button><button class="ss-active-visual-pill" data-role="active-persona-visual-pill" data-action="toggle-active-persona-visual" type="button" hidden></button><span class="ss-active-preset-pill" data-role="active-preset-pill" hidden></span><button class="ss-active-visual-pill ss-active-style-pill" data-role="active-style-pill" data-action="style-provenance" type="button" aria-expanded="false" hidden></button><div class="ss-lore-provenance ss-style-provenance" data-role="style-provenance" popover="auto" aria-label="Render Style provenance"></div><button class="ss-lore-provenance-button" data-action="lore-provenance" type="button" aria-label="Lore provenance, 0 selected" aria-expanded="false" title="Lore provenance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zm0 0v14"/></svg><span data-role="lore-provenance-count">0</span></button><div class="ss-lore-provenance" data-role="lore-provenance" popover="auto" aria-label="Lore provenance"></div></div>
               <div class="ss-prompt-grid">
                 <div class="ss-field">
                   <div class="ss-prompt-field-head">
@@ -19761,7 +22866,7 @@ are removed when CSS is applied.</pre>
           <section class="ss-style-column ss-style-editor-column" data-style-column="saved" data-mobile-pane="style">
           <button class="ss-button ss-style-collapse" data-action="style-collapse" aria-expanded="true" aria-label="Collapse Styles editor">Styles ‹</button>
           <div class="ss-saved-style-editor" data-role="style-editor">
-            <header class="ss-style-selection"><button class="ss-button" data-action="style-new" aria-label="New Style">+</button><label>Saved Style<select class="ss-select" data-role="render-style"><option value="">New Style</option></select></label><p class="ss-muted" data-role="style-summary">Choose a Style or create one.</p></header>
+            <header class="ss-style-selection"><button class="ss-button" data-action="style-new" aria-label="New Style">+</button><label>Saved Style<select class="ss-select" data-role="render-style"><option value="">New Style</option></select></label><p class="ss-muted" data-role="style-summary">Choose a Style or create one.</p><p class="ss-style-active-status" data-role="style-active-status" aria-live="polite">No workspace Style applied.</p></header>
             <div class="ss-style-columns">
               <section class="ss-style-composition"><h3>Identity &amp; prompts</h3>
                 <label>Name<input class="ss-input" data-role="style-name" placeholder="Soft painterly render"></label>
@@ -19904,94 +23009,17 @@ are removed when CSS is applied.</pre>
           <button class="ss-button ss-button-primary ss-generate ss-mobile-generate" data-action="generate" disabled>Generate image</button>
         </div>
 
-        <div class="ss-workflow-modal" data-role="workflow-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-workflow-modal-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title">
-                <span class="ss-eyebrow">ComfyUI · Saved workflow</span>
-                <strong id="ss-workflow-modal-title" data-role="workflow-modal-title">Workflow setup</strong>
-              </div>
-              <button class="ss-icon-button" data-action="close-workflow-setup" aria-label="Close workflow setup">×</button>
-            </header>
-            <div class="ss-workflow-modal-description" data-role="workflow-modal-description">Exposed workflow parameters appear here.</div>
-            <div class="ss-workflow-fields" data-role="workflow-fields"></div>
-            <footer class="ss-workflow-modal-actions">
-              <button class="ss-button" data-action="use-standard-workflow">Use standard generation</button>
-              <button class="ss-button ss-button-primary" data-action="close-workflow-setup">Done</button>
-            </footer>
-          </section>
-        </div>
+        <div data-deferred-surface="workflow-modal" hidden></div>
 
-        <div class="ss-missing-lora-modal" data-role="missing-lora-modal" hidden>
-          <section class="ss-missing-lora-card" role="dialog" aria-modal="true" aria-labelledby="ss-missing-lora-title">
-            <header><div><span class="ss-eyebrow">SHARED STACK</span><h3 id="ss-missing-lora-title">Missing LoRAs</h3></div><button class="ss-icon-button" data-action="close-missing-loras" aria-label="Close missing LoRA popup">×</button></header>
-            <p class="ss-muted">Choose LoRAs with direct Civitai or Hugging Face download links. SwarmUI handles credentials, paths, metadata, and duplicate protection.</p>
-            <div class="ss-missing-lora-list" data-role="missing-lora-list"></div>
-            <footer><span class="ss-muted ss-tiny" data-role="missing-lora-download-status"></span><button class="ss-button" data-action="copy-missing-loras">Copy list</button><button class="ss-button ss-button-primary" data-action="download-missing-loras">Download selected</button><button class="ss-button" data-action="close-missing-loras">Done</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="missing-lora-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="save-preset-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-save-preset-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESET</span><strong id="ss-save-preset-title">Choose what to save</strong></div>
-              <button class="ss-icon-button" data-action="close-save-preset" aria-label="Close save preset popup">×</button>
-            </header>
-            <div class="ss-save-preset-fields">
-              <div class="ss-save-preset-basics">
-                <label class="ss-field"><span>Name</span><input class="ss-input" data-role="save-preset-name" maxlength="120" placeholder="Preset name" /></label>
-                <label class="ss-field"><span>Description</span><input class="ss-input" data-role="save-preset-description" maxlength="500" placeholder="Optional description" /></label>
-              </div>
-              <div class="ss-save-preset-toolbar">
-                <div class="ss-save-preset-toolbar-copy"><strong>Parameters</strong><span data-role="save-preset-selected-count" aria-live="polite">0 selected</span></div>
-                <div class="ss-save-preset-bulk"><button type="button" class="ss-button" data-role="save-preset-select-all">Select all</button><button type="button" class="ss-button" data-role="save-preset-clear">Clear</button></div>
-              </div>
-              <div class="ss-save-param-list" data-role="save-preset-fields"></div>
-              <p class="ss-save-preset-note">Only checked values are saved to SwarmUI. Seed starts unchecked so a preset won't lock every render to the same composition.</p>
-            </div>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-save-preset">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-save-preset">Save preset</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="save-preset-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="preset-manager-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-preset-manager-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESETS</span><strong id="ss-preset-manager-title">Manage presets</strong></div>
-              <button class="ss-icon-button" data-action="close-preset-manager" aria-label="Close preset manager">×</button>
-            </header>
-            <div class="ss-workflow-modal-description">These are stored by SwarmUI. Deleting one removes it from this Swarm account and from Studio’s active preset stack.</div>
-            <div class="ss-preset-manager-list" data-role="preset-manager-list"></div>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button ss-button-primary" data-action="close-preset-manager">Done</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="preset-manager-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="move-folder-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-move-folder-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-move-folder-title">Move outputs</strong></div>
-              <button class="ss-icon-button" data-action="close-move-folder" aria-label="Close move popup">×</button>
-            </header>
-            <div class="ss-workflow-modal-description" data-role="move-folder-description">Choose a destination.</div>
-            <div class="ss-move-folder-list" data-role="move-folder-list"></div>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-move-folder">Cancel</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="move-folder-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="new-folder-modal" hidden>
-          <section class="ss-workflow-modal-card ss-new-folder-card" role="dialog" aria-modal="true" aria-labelledby="ss-new-folder-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-new-folder-title">Create folder</strong></div>
-              <button class="ss-icon-button" data-action="close-new-folder" aria-label="Close new folder popup">×</button>
-            </header>
-            <label class="ss-field"><span>Name</span><input class="ss-input" data-role="new-folder-name" maxlength="80" placeholder="Folder name" /></label>
-            <div class="ss-new-folder-types">
-              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="unbound" checked /><span><strong>Unbound</strong><small>A simple library folder.</small></span></label>
-              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="character" /><span><strong>Character folder</strong><small>Reuse prompts and a LoRA stack anywhere this character is active.</small></span></label>
-            </div>
-            <p class="ss-muted ss-tiny" data-role="new-folder-chat-hint">Character folders follow the active character across conversations.</p>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-new-folder">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-new-folder">Create folder</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="new-folder-modal" hidden></div>
 
         <div class="ss-inspector" data-role="inspector" data-inspector-tab="overview" hidden>
           <div class="ss-inspector-stage" data-role="inspector-stage">
@@ -20106,7 +23134,7 @@ are removed when CSS is applied.</pre>
           <header class="ss-library-head">
             <div class="ss-library-head-copy">
               <strong data-role="library-heading">Output library</strong>
-              <span class="ss-muted ss-tiny">Lumiverse-owned Swarm Studio images and virtual folders</span>
+              <span class="ss-muted ss-tiny" data-role="library-inventory-status" role="status">Lumiverse-owned Swarm Studio images and virtual folders</span>
             </div>
             <label class="ss-library-folder-search">
               ${SEARCH_ICON}
@@ -20123,6 +23151,10 @@ are removed when CSS is applied.</pre>
           </div>
           <section class="ss-library-landing" data-role="library-folders">
             <div class="ss-library-landing-inner">
+              <nav class="ss-library-breadcrumb" data-role="library-expression-breadcrumb" aria-label="Library location" hidden>
+                <button type="button" class="ss-library-back" data-action="library-expression-back">${BACK_ICON}<span>Folders</span></button>
+                <span aria-hidden="true">/</span><strong>Expressions</strong>
+              </nav>
               <div class="ss-library-folder-grid" data-role="library-folder-grid">
                 <div class="ss-empty">Loading folders…</div>
               </div>
@@ -20132,7 +23164,7 @@ are removed when CSS is applied.</pre>
           <main class="ss-library-folder-view" data-role="library-folder-view">
             <header class="ss-library-folder-header">
               <nav class="ss-library-breadcrumb" aria-label="Library location">
-                <button class="ss-library-back" data-action="library-back">${BACK_ICON}<span>Folders</span></button>
+                <button type="button" class="ss-library-back" data-action="library-back">${BACK_ICON}<span data-role="library-folder-back-label">Folders</span></button>
                 <span aria-hidden="true">/</span>
                 <strong data-role="library-breadcrumb-title">All outputs</strong>
               </nav>
@@ -20158,6 +23190,11 @@ are removed when CSS is applied.</pre>
                   <button class="ss-icon-button" data-action="library-next" disabled aria-label="Next page">›</button>
                 </div>
               </div>
+              <label class="ss-library-usage-filter" data-role="library-usage-wrap" hidden>
+                <span>Usage</span><select class="ss-input" data-role="library-usage" aria-label="Filter expression usage">
+                  <option value="all">All images</option><option value="cast">Cast asset</option><option value="original">Original</option><option value="unused">Unused</option><option value="unchecked">Unchecked</option>
+                </select><span class="ss-muted ss-tiny" data-role="library-usage-hint">Across all saved Casts</span>
+              </label>
               <label class="ss-library-folder-query" data-role="library-search-wrap" hidden>
                 ${SEARCH_ICON}
                 <input class="ss-input" data-role="library-search" type="search" placeholder="Search prompts, model, LoRAs, presets…" aria-label="Search output metadata" />
@@ -20166,6 +23203,7 @@ are removed when CSS is applied.</pre>
             <div class="ss-library-selectbar" data-role="library-selectbar" hidden>
               <span class="ss-library-selection-count" data-role="library-selection-count">Select</span>
               <button class="ss-button ss-library-select-page" data-action="select-library-page" data-role="library-select-page" hidden>Select page</button>
+              <button type="button" class="ss-button" data-action="select-library-matching" data-role="library-select-matching" hidden>Select matching</button>
               <label class="ss-library-nonstarred" data-role="library-nonstarred" hidden>
                 <input type="checkbox" data-role="library-select-nonstarred" />
                 <span>Select only non-starred</span>
@@ -20181,7 +23219,128 @@ are removed when CSS is applied.</pre>
               <div class="ss-empty">Loading outputs…</div>
             </div>
           </main>
-          <div class="ss-library-modal-layer" data-role="library-visual-profile" hidden>
+          <div data-deferred-surface="library-visual-profile" hidden></div>
+        </div>
+      </div>
+    `;
+        const settingsLayer = this.root.querySelector('[data-role="config-popover"]');
+        const shell = this.root.querySelector(".ss-shell");
+        if (settingsLayer && shell) shell.appendChild(settingsLayer);
+    }
+    mountDeferredSurface(role) {
+        const placeholder = this.root.querySelector(`[data-deferred-surface="${role}"]`);
+        if (!placeholder) return;
+        switch(role){
+            case "workflow-modal":
+                placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="workflow-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-workflow-modal-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title">
+                <span class="ss-eyebrow">ComfyUI · Saved workflow</span>
+                <strong id="ss-workflow-modal-title" data-role="workflow-modal-title">Workflow setup</strong>
+              </div>
+              <button class="ss-icon-button" data-action="close-workflow-setup" aria-label="Close workflow setup">×</button>
+            </header>
+            <div class="ss-workflow-modal-description" data-role="workflow-modal-description">Exposed workflow parameters appear here.</div>
+            <div class="ss-workflow-fields" data-role="workflow-fields"></div>
+            <footer class="ss-workflow-modal-actions">
+              <button class="ss-button" data-action="use-standard-workflow">Use standard generation</button>
+              <button class="ss-button ss-button-primary" data-action="close-workflow-setup">Done</button>
+            </footer>
+          </section>
+        </div>
+`;
+                break;
+            case "missing-lora-modal":
+                placeholder.outerHTML = `
+<div class="ss-missing-lora-modal" data-role="missing-lora-modal" hidden>
+          <section class="ss-missing-lora-card" role="dialog" aria-modal="true" aria-labelledby="ss-missing-lora-title">
+            <header><div><span class="ss-eyebrow">SHARED STACK</span><h3 id="ss-missing-lora-title">Missing LoRAs</h3></div><button class="ss-icon-button" data-action="close-missing-loras" aria-label="Close missing LoRA popup">×</button></header>
+            <p class="ss-muted">Choose LoRAs with direct Civitai or Hugging Face download links. SwarmUI handles credentials, paths, metadata, and duplicate protection.</p>
+            <div class="ss-missing-lora-list" data-role="missing-lora-list"></div>
+            <footer><span class="ss-muted ss-tiny" data-role="missing-lora-download-status"></span><button class="ss-button" data-action="copy-missing-loras">Copy list</button><button class="ss-button ss-button-primary" data-action="download-missing-loras">Download selected</button><button class="ss-button" data-action="close-missing-loras">Done</button></footer>
+          </section>
+        </div>
+`;
+                break;
+            case "save-preset-modal":
+                placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="save-preset-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-save-preset-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESET</span><strong id="ss-save-preset-title">Choose what to save</strong></div>
+              <button class="ss-icon-button" data-action="close-save-preset" aria-label="Close save preset popup">×</button>
+            </header>
+            <div class="ss-save-preset-fields">
+              <div class="ss-save-preset-basics">
+                <label class="ss-field"><span>Name</span><input class="ss-input" data-role="save-preset-name" maxlength="120" placeholder="Preset name" /></label>
+                <label class="ss-field"><span>Description</span><input class="ss-input" data-role="save-preset-description" maxlength="500" placeholder="Optional description" /></label>
+              </div>
+              <div class="ss-save-preset-toolbar">
+                <div class="ss-save-preset-toolbar-copy"><strong>Parameters</strong><span data-role="save-preset-selected-count" aria-live="polite">0 selected</span></div>
+                <div class="ss-save-preset-bulk"><button type="button" class="ss-button" data-role="save-preset-select-all">Select all</button><button type="button" class="ss-button" data-role="save-preset-clear">Clear</button></div>
+              </div>
+              <div class="ss-save-param-list" data-role="save-preset-fields"></div>
+              <p class="ss-save-preset-note">Only checked values are saved to SwarmUI. Seed starts unchecked so a preset won't lock every render to the same composition.</p>
+            </div>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-save-preset">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-save-preset">Save preset</button></footer>
+          </section>
+        </div>
+`;
+                break;
+            case "preset-manager-modal":
+                placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="preset-manager-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-preset-manager-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESETS</span><strong id="ss-preset-manager-title">Manage presets</strong></div>
+              <button class="ss-icon-button" data-action="close-preset-manager" aria-label="Close preset manager">×</button>
+            </header>
+            <div class="ss-workflow-modal-description">These are stored by SwarmUI. Deleting one removes it from this Swarm account and from Studio’s active preset stack.</div>
+            <div class="ss-preset-manager-list" data-role="preset-manager-list"></div>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button ss-button-primary" data-action="close-preset-manager">Done</button></footer>
+          </section>
+        </div>
+`;
+                break;
+            case "move-folder-modal":
+                placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="move-folder-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-move-folder-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-move-folder-title">Move outputs</strong></div>
+              <button class="ss-icon-button" data-action="close-move-folder" aria-label="Close move popup">×</button>
+            </header>
+            <div class="ss-workflow-modal-description" data-role="move-folder-description">Choose a destination.</div>
+            <div class="ss-move-folder-list" data-role="move-folder-list"></div>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-move-folder">Cancel</button></footer>
+          </section>
+        </div>
+`;
+                break;
+            case "new-folder-modal":
+                placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="new-folder-modal" hidden>
+          <section class="ss-workflow-modal-card ss-new-folder-card" role="dialog" aria-modal="true" aria-labelledby="ss-new-folder-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-new-folder-title">Create folder</strong></div>
+              <button class="ss-icon-button" data-action="close-new-folder" aria-label="Close new folder popup">×</button>
+            </header>
+            <label class="ss-field"><span>Name</span><input class="ss-input" data-role="new-folder-name" maxlength="80" placeholder="Folder name" /></label>
+            <div class="ss-new-folder-types">
+              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="unbound" checked /><span><strong>Unbound</strong><small>A simple library folder.</small></span></label>
+              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="character" /><span><strong>Character folder</strong><small>Reuse prompts and a LoRA stack anywhere this character is active.</small></span></label>
+            </div>
+            <p class="ss-muted ss-tiny" data-role="new-folder-chat-hint">Character folders follow the active character across conversations.</p>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-new-folder">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-new-folder">Create folder</button></footer>
+          </section>
+        </div>
+`;
+                break;
+            case "library-visual-profile":
+                placeholder.outerHTML = `
+<div class="ss-library-modal-layer" data-role="library-visual-profile" hidden>
             <section class="ss-library-visual-dialog" role="dialog" aria-modal="true" aria-labelledby="ss-library-visual-title">
               <header class="ss-library-visual-head">
                 <div>
@@ -20261,28 +23420,32 @@ are removed when CSS is applied.</pre>
               </footer>
             </section>
           </div>
-        </div>
-      </div>
-    `;
-        const settingsLayer = this.root.querySelector('[data-role="config-popover"]');
-        const shell = this.root.querySelector(".ss-shell");
-        if (settingsLayer && shell) shell.appendChild(settingsLayer);
+`;
+                break;
+        }
     }
     bind() {
-        this.get('[data-role="skip-swarm-save"]').addEventListener('change', ()=>{
-            const field = this.get('[data-role="raw-override"]');
-            try {
-                const raw = field.value.trim() ? JSON.parse(field.value) : {};
-                if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Raw request override must be a JSON object.");
-                const target = raw.param_map && typeof raw.param_map === 'object' ? raw.param_map : raw;
-                if (this.get('[data-role="skip-swarm-save"]').checked) target.donotsave = true;
-                else delete target.donotsave;
-                field.value = Object.keys(raw).length ? JSON.stringify(raw) : '';
-                this.scheduleStudioProfileSync();
-            } catch (error) {
-                this.get('[data-role="skip-swarm-save"]').checked = false;
-                this.setRunStatus(String(error), true);
+        this.get('[data-role="skip-swarm-save"]').addEventListener('change', (event)=>{
+            this.onBehaviorChange({
+                ...this.behavior,
+                skipSwarmSave: event.currentTarget.checked
+            });
+        });
+        this.get('[data-role="auto-optimize"]').addEventListener("change", (event)=>this.onBehaviorChange({
+                ...this.behavior,
+                autoOptimize: event.currentTarget.checked
+            }));
+        this.get('[data-role="webp-quality"]').addEventListener("change", (event)=>{
+            const el = event.currentTarget;
+            const value = el.valueAsNumber;
+            if (!Number.isInteger(value) || value < 70 || value > 100) {
+                el.value = String(this.behavior.webpQuality ?? 95);
+                return;
             }
+            this.onBehaviorChange({
+                ...this.behavior,
+                webpQuality: value
+            });
         });
         this.get('[data-role="connection"]').addEventListener("change", (event)=>{
             const connectionId = event.currentTarget.value;
@@ -20313,9 +23476,17 @@ are removed when CSS is applied.</pre>
             details.addEventListener("toggle", ()=>this.persistWorkspaceState());
         }
         this.get('[data-role="library-folder-search"]').addEventListener("input", ()=>{
-            if (this.libraryFolderId === "__landing__") this.renderLibraryFolderLanding();
+            if (isLibraryFolderLanding(this.libraryFolderId)) this.renderLibraryFolderLanding();
         });
         this.get('[data-role="library-search"]').addEventListener("input", ()=>{
+            this.libraryPage = 0;
+            this.renderOutputLibrary();
+        });
+        this.get('[data-role="library-usage"]').addEventListener("change", (event)=>{
+            const value = event.currentTarget.value;
+            this.libraryUsageFilter = Object.hasOwn(LIBRARY_CAST_USAGE, value) ? value : "all";
+            this.librarySelection.clear();
+            this.librarySelectionAnchorId = "";
             this.libraryPage = 0;
             this.renderOutputLibrary();
         });
@@ -20411,10 +23582,22 @@ are removed when CSS is applied.</pre>
                 deleteExpressionDrafts: event.currentTarget.checked
             });
         });
+        this.get('[data-role="live-inline-previews"]').addEventListener("change", (event)=>{
+            this.onBehaviorChange({
+                ...this.behavior,
+                liveInlinePreviews: event.currentTarget.checked
+            });
+        });
         this.get('[data-role="auto-finalize-inline"]').addEventListener("change", (event)=>{
             this.onBehaviorChange({
                 ...this.behavior,
                 autoFinalizeInline: event.currentTarget.checked
+            });
+        });
+        this.get('[data-role="inline-finalize-recipe"]').addEventListener("change", (event)=>{
+            this.onBehaviorChange({
+                ...this.behavior,
+                inlineFinalizeRecipe: inlineFinalizeRecipeName(event.currentTarget.value)
             });
         });
         this.get('[data-role="tag-prompt-mode"]').addEventListener("change", (event)=>{
@@ -20476,8 +23659,15 @@ are removed when CSS is applied.</pre>
             select.value = "";
         });
         this.get('[data-role="workflow-select"]').addEventListener("change", (event)=>{
-            this.selectWorkflow(event.currentTarget.value);
+            const select = event.currentTarget;
+            if (this.workflowCatalogDeferred && select.value === "__studio_load_workflows__") {
+                this.ensureWorkflowCatalog();
+                this.populateWorkflowSelect();
+                return;
+            }
+            this.selectWorkflow(select.value);
         });
+        this.get('[data-role="workflow-select"]').addEventListener("focus", ()=>this.ensureWorkflowCatalog());
         const updateRequestedAspect = ()=>this.updatePreviewAspect(numberValue(this.get('[data-role="width"]'), 1024), numberValue(this.get('[data-role="height"]'), 1024));
         this.get('[data-role="width"]').addEventListener("input", (event)=>{
             this.updateLinkedCustomDimension("width", Number(event.currentTarget.value));
@@ -20559,6 +23749,21 @@ are removed when CSS is applied.</pre>
             }
             if (action === "save-native-main" || action === "save-native-character") {
                 void this.saveNativePrompts(action === "save-native-character");
+                return;
+            }
+            if (action === "retry-background-activity") {
+                this.retryBackgroundActivity();
+                return;
+            }
+            if (action === "dismiss-background-ready") {
+                if (this.backgroundActivity.dismissReady()) {
+                    this.renderBackgroundActivity();
+                    this.activity?.refreshBackgroundActivity();
+                }
+                return;
+            }
+            if (action === "style-provenance") {
+                this.toggleStyleProvenance(button);
                 return;
             }
             if (action && (action.startsWith("style-") || [
@@ -20803,10 +24008,12 @@ are removed when CSS is applied.</pre>
             if (action === "library-save-look") this.saveLibraryLook();
             if (action === "library-set-active-look") this.activateLibraryLook(this.libraryLookId);
             if (action === "library-delete-look") this.deleteLibraryLook();
-            if (action === "library-back" && !this.libraryPicker?.folderId) {
+            if ((action === "library-back" || action === "library-expression-back") && !this.libraryPicker?.folderId) {
                 this.closeVisualProfile();
-                this.libraryFolderId = "__landing__";
+                this.resetLibraryUsageFilter();
+                this.libraryFolderId = isManagedExpressionFolder(this.libraryFolderId) ? LIBRARY_EXPRESSIONS_GROUP : "__landing__";
                 this.libraryPage = 0;
+                this.librarySelectionAnchorId = "";
                 this.renderOutputLibrary();
             }
             if (action === "toggle-active-visual") this.toggleActiveVisualBinding();
@@ -20814,6 +24021,7 @@ are removed when CSS is applied.</pre>
             if (action === "library-prev") this.changeLibraryPage(-1);
             if (action === "library-next") this.changeLibraryPage(1);
             if (action === "select-library-page") this.toggleLibraryPageSelection();
+            if (action === "select-library-matching") this.selectMatchingExpressionOutputs();
             if (action === "bulk-move-outputs") this.bulkMoveOutputs();
             if (action === "bulk-favorite-outputs") this.bulkFavoriteOutputs();
             if (action === "bulk-delete-outputs") this.bulkDeleteOutputs();
@@ -20827,6 +24035,7 @@ are removed when CSS is applied.</pre>
                 button.dataset.imageId
             ]);
             if (action === "library-folder" && !this.libraryPicker?.folderId) {
+                if (isManagedExpressionFolder(this.libraryFolderId) || isManagedExpressionFolder(button.dataset.folderId || "")) this.resetLibraryUsageFilter();
                 this.libraryFolderId = button.dataset.folderId || "";
                 this.libraryPage = 0;
                 this.librarySelectionAnchorId = "";
@@ -20898,6 +24107,15 @@ are removed when CSS is applied.</pre>
     }
     openFolderExpressions(cast) {
         if (this.expressionDialog?.open) return;
+        if (!this.connectionHydrated && this.state.connection) {
+            this.setRunStatus("Renderer discovery is still loading. Open expressions when ready.", true);
+            return;
+        }
+        if (this.workflowCatalogDeferred) {
+            this.ensureWorkflowCatalog();
+            this.setRunStatus("Loading saved workflows. Open expressions when ready.", true);
+            return;
+        }
         const activeConnection = this.state.connection;
         const connection = cast?.recipe?.connectionId && cast.recipe.connectionId !== activeConnection?.id ? this.state.connections.find((item)=>item.id === cast.recipe.connectionId) || null : activeConnection;
         const sameConnection = connection?.id === activeConnection?.id;
@@ -20941,6 +24159,35 @@ are removed when CSS is applied.</pre>
             presets: sameConnection ? this.state.swarmPresets : [],
             deleteDrafts: this.behavior.deleteExpressionDrafts,
             pickImage: (kind, initialId, choose)=>this.openExpressionImagePicker(kind, cast ? "" : folder.id, initialId, choose),
+            optimize: async (image, force, signal)=>{
+                if (!force && !this.behavior.autoOptimize) return {
+                    ...image,
+                    optimized: false,
+                    reason: "disabled"
+                };
+                signal.throwIfAborted();
+                const result = await this.editRequest("optimize_delivery_image", {
+                    imageId: image.id,
+                    force
+                });
+                signal.throwIfAborted();
+                if (result.optimized) this.send("list_library_outputs");
+                return result;
+            },
+            saveLocalPNG: (png, sourceId, label, progress, signal)=>this.saveEditPNG(png, sourceId, label, progress, {
+                    signal
+                }),
+            finalize: {
+                connectionId: connection?.id || "",
+                services: this.finalizeProcessingServices(createRequestId(), false),
+                refresh: ()=>{
+                    if (!this.disposed) this.send("list_library_outputs");
+                },
+                workingSource: (id)=>this.editRequest("postproduction_source", {
+                        imageId: id,
+                        workingSource: true
+                    })
+            },
             request: (type, data, progress, signal)=>new Promise((resolve, reject)=>{
                     if (signal?.aborted) {
                         reject(signal.reason);
@@ -21027,6 +24274,24 @@ are removed when CSS is applied.</pre>
             connectionId: String(data.connectionId || ""),
             name: String(data.name || "")
         });
+        if (type === "list_library_outputs") {
+            this.libraryInventoryRequestId = requestId;
+            this.libraryInventoryPending = {
+                outputs: [],
+                folders: [],
+                total: 0,
+                started: false
+            };
+            this.libraryInventoryNotice = this.libraryLoaded ? "Refreshing inventory…" : "Loading inventory…";
+            window.cancelAnimationFrame(this.libraryInventoryFrame);
+            this.libraryInventoryFrame = 0;
+            this.updateLibraryInventoryStatus();
+            if (isManagedExpressionFolder(this.libraryFolderId) && !this.get('[data-role="output-library"]').hidden) this.updateLibrarySelectionControls();
+            data = {
+                ...data,
+                incremental: true
+            };
+        }
         this.ctx.sendToBackend({
             type,
             requestId,
@@ -21124,16 +24389,69 @@ are removed when CSS is applied.</pre>
         this.setGenerating(false);
         return true;
     }
+    retryBackgroundActivity() {
+        const { job } = this.backgroundActivity.current();
+        if (!job?.retryable || job.status !== "error" || !job.runId || this.backgroundRetryRequest) return;
+        this.backgroundRetryIdentity = JSON.stringify([
+            job.kind || "background",
+            job.groupId,
+            job.key,
+            job.runId
+        ]);
+        this.backgroundRetryError = "";
+        const requestId = createRequestId();
+        this.backgroundRetryRequest = requestId;
+        this.backgroundRetryTimer = window.setTimeout(()=>{
+            if (this.backgroundRetryRequest !== requestId) return;
+            this.backgroundRetryRequest = "";
+            this.backgroundRetryError = "No retry acknowledgement. Refresh Cast before trying again.";
+            this.renderBackgroundActivity();
+            this.send("list_cast_background_jobs");
+            this.send("list_cast_genesis_activity");
+        }, 15000);
+        this.renderBackgroundActivity();
+        try {
+            this.ctx.sendToBackend(job.kind === "genesis" ? {
+                type: "control_cast_genesis_job",
+                requestId,
+                id: job.runId,
+                action: "retry"
+            } : {
+                type: "retry_cast_background",
+                requestId,
+                groupId: job.groupId,
+                key: job.key,
+                runId: job.runId
+            });
+        } catch (error) {
+            window.clearTimeout(this.backgroundRetryTimer);
+            this.backgroundRetryRequest = "";
+            this.backgroundRetryError = String(error);
+            this.renderBackgroundActivity();
+        }
+    }
     renderBackgroundActivity() {
         const surface = this.get('[data-role="background-activity"]');
         const { job, label, detail, progress } = this.backgroundActivity.current();
         surface.hidden = !job;
         if (!job) return;
         surface.dataset.state = job.status;
+        const retry = this.get('[data-action="retry-background-activity"]');
+        retry.hidden = job.status !== "error" || !job.retryable || !job.runId;
+        retry.disabled = Boolean(this.backgroundRetryRequest);
+        retry.textContent = retry.disabled ? "Retrying…" : "Retry";
+        this.get('[data-action="dismiss-background-ready"]').hidden = job.status !== "ready";
         this.get('[data-role="background-label"]').textContent = label;
         const caption = this.get('[data-role="background-detail"]');
-        caption.textContent = detail;
-        caption.title = detail;
+        const identity = JSON.stringify([
+            job.kind || "background",
+            job.groupId,
+            job.key,
+            job.runId
+        ]);
+        const text = job.status === "error" && identity === this.backgroundRetryIdentity && this.backgroundRetryError ? `${detail} · ${this.backgroundRetryError}` : detail;
+        caption.textContent = text;
+        caption.title = text;
         const image = this.get('[data-role="background-preview"]');
         const source = job.imageId ? `/api/v1/images/${encodeURIComponent(job.imageId)}` : job.preview;
         image.hidden = !source;
@@ -21190,6 +24508,16 @@ are removed when CSS is applied.</pre>
             this.stageDirectionStatus('Settings loaded. Changes apply on the next generation.');
             return;
         }
+        if (this.backgroundRetryRequest && payload?.requestId === this.backgroundRetryRequest && [
+            "cast_result",
+            "studio_error"
+        ].includes(payload.type)) {
+            window.clearTimeout(this.backgroundRetryTimer);
+            this.backgroundRetryRequest = "";
+            this.backgroundRetryError = payload.type === "studio_error" ? String(payload.error || "Retry failed.") : "";
+            this.renderBackgroundActivity();
+            return;
+        }
         if (this.backgroundActivity.accept(payload)) {
             this.renderBackgroundActivity();
             return;
@@ -21231,22 +24559,40 @@ are removed when CSS is applied.</pre>
             return;
         }
         const data = payload?.data || {};
+        if (this.libraryInventoryPending && [
+            "output_folders_result",
+            "output_favorites_result",
+            "output_deleted",
+            "outputs_bulk_deleted",
+            "character_visual_canon_result",
+            "generation_result",
+            "tagged_generation_result",
+            "upscale_output_result",
+            "inline_finalize_completed"
+        ].includes(payload?.type)) {
+            this.send("list_library_outputs");
+        }
         switch(payload?.type){
             case "render_settings_result":
                 this.studioDefaults = sanitizeStudioDefaults(data?.defaults);
                 this.renderStyles = sanitizeRenderStyles(data?.styles);
-                if (!this.renderStyles.some((item)=>item.id === this.activeRenderStyleId)) this.activeRenderStyleId = "";
+                if (this.activeRenderStyleId && !this.renderStyles.some((item)=>item.id === this.activeRenderStyleId)) {
+                    this.activeRenderStyleId = "";
+                    this.scheduleStudioProfileSync();
+                }
                 this.renderStyleOptions();
                 this.setRunStatus("Render settings saved.");
                 break;
             case "bootstrap_result":
+                if (payload.requestId !== this.bootstrapRequestId) break;
                 this.studioDefaults = sanitizeStudioDefaults(data?.renderSettings?.defaults);
                 this.renderStyles = sanitizeRenderStyles(data?.renderSettings?.styles);
+                if (typeof data.activeRenderStyleId === "string") this.activeRenderStyleId = data.activeRenderStyleId;
                 this.state.connections = Array.isArray(data.connections) ? data.connections : [];
                 this.state.parserConnections = Array.isArray(data.parserConnections) ? data.parserConnections : [];
                 this.acceptOutputPage(data);
                 this.state.stackPresets = Array.isArray(data.stackPresets) ? data.stackPresets : [];
-                this.state.outputFolders = Array.isArray(data.outputFolders) ? data.outputFolders : [];
+                if (!this.libraryLoaded && !this.libraryInventoryPending?.started) this.state.outputFolders = Array.isArray(data.outputFolders) ? data.outputFolders : [];
                 this.state.activeChat = data.activeChat || null;
                 this.state.permissions = data.permissions || {};
                 this.state.chatVisuals = data.chatVisuals || null;
@@ -21258,10 +24604,15 @@ are removed when CSS is applied.</pre>
                 this.tryOpenInlineInpaint();
                 this.renderOutputs();
                 this.renderStackPresets();
+                if (this.renderStyles.some((item)=>item.id === this.activeRenderStyleId)) {
+                    this.get('[data-role="render-style"]').value = this.activeRenderStyleId;
+                    this.editRenderStyle();
+                }
                 this.hydrateActiveVisualStack();
                 this.updateActiveVisualPill();
                 this.updateActivePersonaVisualPill();
                 this.syncFavoriteControls();
+                if (!this.get('[data-role="output-library"]').hidden && this.libraryLoaded) this.updateLibrarySelectionControls();
                 break;
             case "parser_models_result":
                 if (payload.requestId !== this.parserModelRequestId) break;
@@ -21294,21 +24645,44 @@ are removed when CSS is applied.</pre>
             case "connection_result":
                 if (payload.requestId !== this.connectionRequestId) return;
                 this.acceptConnectionData(data);
+                this.connectionHydrated = true;
+                this.updateAppendControls();
+                if (this.studioView !== "generate") this.ensureWorkflowCatalog();
+                const expressionButton = this.root.querySelector('[data-role="library-expression-button"]');
+                if (expressionButton) expressionButton.disabled = !this.state.permissions.imageGen || !this.state.permissions.images || !this.libraryLoaded;
+                const visualButton = this.root.querySelector('[data-role="library-visual-button"]');
+                if (visualButton) visualButton.disabled = !this.libraryLoaded;
                 this.send("get_lora_download_status");
                 this.applyPendingTaggedPrompt();
-                this.setRunStatus(data.metadataError ? "Ready — LoRA metadata needs attention." : "Ready.");
+                this.setRunStatus(data.metadataError ? "Ready — LoRA metadata needs attention." : data.cachedCatalog ? "Ready · Recent renderer catalog (refresh metadata for changes)." : "Ready.");
                 this.scheduleStudioProfileSync();
                 this.tryOpenToolkitUpscale();
                 this.tryOpenInlineInpaint();
+                const action = this.pendingConnectionAction;
+                this.pendingConnectionAction = null;
+                action?.();
                 break;
             case "inline_edit_source_result":
                 {
                     const pending = this.inlineInpaint;
                     if (!pending || payload.requestId !== pending.requestId) break;
+                    if (data.id !== pending.target.imageId || !(data.src || data.url)) {
+                        this.failInlineEditSource("The inline illustration changed or its source is unavailable. Reopen its image actions.");
+                        break;
+                    }
                     pending.image = data;
                     this.tryOpenInlineInpaint();
                     break;
                 }
+            case "connection_workflows_result":
+                if (payload.requestId !== this.workflowCatalogRequestId || data.connectionId !== this.state.connection?.id) break;
+                this.workflowCatalogRequestId = "";
+                this.workflowCatalogDeferred = false;
+                this.state.swarmWorkflows = Array.isArray(data.workflows) ? data.workflows : [];
+                this.state.workflowError = "";
+                this.populateWorkflowSelect();
+                this.resumeCatalogWorkflow();
+                break;
             case "metadata_result":
                 this.state.loras = Array.isArray(data.loras) ? data.loras : [];
                 this.state.stack = this.state.stack.map((item)=>({
@@ -21322,7 +24696,7 @@ are removed when CSS is applied.</pre>
                 this.updateFamilyChip();
                 this.renderLoras();
                 this.renderStack();
-                if (!this.get('[data-role="missing-lora-modal"]').hidden) {
+                if (this.root.querySelector('[data-role="missing-lora-modal"]')?.hidden === false) {
                     if (this.missingLoras.length) this.showMissingLoras();
                     else this.closeMissingLoras();
                 }
@@ -21440,6 +24814,7 @@ are removed when CSS is applied.</pre>
                 if (this.workflowOpenOnLoad) this.openWorkflowSetup();
                 this.workflowOpenOnLoad = true;
                 this.setRunStatus(`Loaded workflow “${this.state.selectedWorkflow.name}”.`);
+                this.scheduleStudioProfileSync();
                 break;
             case "tagged_image_jobs_result":
                 {
@@ -21618,8 +24993,9 @@ are removed when CSS is applied.</pre>
                     } else if (typeof progress.preview === "string" && progress.preview) {
                         this.showLivePreview(progress.preview, step, totalSteps);
                     }
-                    this.updateGenerationProgress(step, totalSteps);
-                    this.setRunStatus("Rendering in SwarmUI…");
+                    const phase = typeof progress.phase === "string" ? progress.phase : "";
+                    this.updateGenerationProgress(step, totalSteps, phase);
+                    this.setRunStatus(phase || "Rendering in SwarmUI…");
                     break;
                 }
             case "generation_interrupt_requested":
@@ -21685,23 +25061,65 @@ are removed when CSS is applied.</pre>
                         ];
                         if (this.libraryVisualMode === "look") this.libraryLookId = String(data.activeLookId || folder.binding?.activeLookId || "");
                         this.renderOutputLibrary();
-                        if (!this.get('[data-role="library-visual-profile"]').hidden) this.renderVisualProfile();
+                        if (this.root.querySelector('[data-role="library-visual-profile"]')?.hidden === false) this.renderVisualProfile();
                         this.updateActiveVisualPill();
                         this.setRunStatus("Character look updated.");
                     }
                     break;
                 }
-            case "library_outputs_result":
-                this.state.libraryOutputs = Array.isArray(data.outputs) ? data.outputs : [];
-                this.state.outputFolders = Array.isArray(data.folders) ? data.folders : this.state.outputFolders;
+            case "library_outputs_page":
                 {
+                    const pending = this.libraryInventoryPending;
+                    if (!pending || payload.requestId !== this.libraryInventoryRequestId) break;
+                    if (!Array.isArray(data.outputs) || data.offset !== pending.outputs.length || !pending.started && !Array.isArray(data.folders)) {
+                        this.failLibraryInventory("Inventory pages were incomplete or out of order. Reopen Library to retry.");
+                        break;
+                    }
+                    if (!pending.started) pending.folders = data.folders;
+                    pending.outputs.push(...data.outputs);
+                    pending.total = Math.max(pending.total, Number(data.total) || 0, pending.outputs.length);
+                    const first = !pending.started;
+                    pending.started = true;
+                    this.libraryInventoryNotice = `${this.libraryLoaded ? "Refreshing" : "Loading"} inventory · ${pending.outputs.length}/${pending.total} loaded${this.libraryLoaded ? " · showing previous results" : " · partial results"}`;
+                    this.updateLibraryInventoryStatus();
+                    if (!this.libraryLoaded) {
+                        this.state.libraryOutputs = pending.outputs.slice();
+                        this.state.outputFolders = pending.folders;
+                        if (first) this.renderOutputLibrary();
+                        else if (!this.libraryInventoryFrame) this.libraryInventoryFrame = window.requestAnimationFrame(()=>{
+                            this.libraryInventoryFrame = 0;
+                            this.renderOutputLibrary();
+                        });
+                    }
+                    break;
+                }
+            case "library_outputs_result":
+                {
+                    if (payload.requestId && payload.requestId !== this.libraryInventoryRequestId) break;
+                    const pending = this.libraryInventoryPending;
+                    if (data.incremental === true && (!pending?.started || data.received !== pending.outputs.length)) {
+                        this.failLibraryInventory("Inventory transfer was incomplete. Reopen Library to retry.");
+                        break;
+                    }
+                    window.cancelAnimationFrame(this.libraryInventoryFrame);
+                    this.libraryInventoryFrame = 0;
+                    this.state.libraryOutputs = data.incremental === true ? pending.outputs : Array.isArray(data.outputs) ? data.outputs : [];
+                    this.state.outputFolders = Array.isArray(data.folders) ? data.folders : this.state.outputFolders;
+                    this.libraryLoaded = true;
+                    this.libraryInventoryPending = null;
+                    const total = Number(data.total) || this.state.libraryOutputs.length;
+                    this.libraryInventoryNotice = total > this.state.libraryOutputs.length ? `Inventory limited · ${this.state.libraryOutputs.length}/${total} loaded` : "";
+                    this.updateLibraryInventoryStatus();
                     const available = new Set(this.state.libraryOutputs.map((output)=>String(output.id)));
                     for (const imageId of this.librarySelection){
                         if (!available.has(imageId)) this.librarySelection.delete(imageId);
                     }
+                    this.updateActiveVisualPill();
+                    this.renderOutputLibrary();
+                    break;
                 }
-                this.updateActiveVisualPill();
-                this.renderOutputLibrary();
+            case "cast_library_changed":
+                if (!this.get('[data-role="output-library"]').hidden && isManagedExpressionFolder(this.libraryFolderId)) this.send("list_library_outputs");
                 break;
             case "cast_background_assets_changed":
                 this.send("list_library_outputs");
@@ -21737,6 +25155,35 @@ are removed when CSS is applied.</pre>
             case "output_appended_to_chat":
                 this.setRunStatus(`Appended “${data.label || "output"}” to the active Lumiverse chat.`);
                 break;
+            case "inline_finalize_completed":
+                {
+                    const deleted = new Set(Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : []);
+                    this.state.outputs = this.state.outputs.filter((output)=>!deleted.has(String(output.id)));
+                    this.state.libraryOutputs = this.state.libraryOutputs.filter((output)=>!deleted.has(String(output.id)));
+                    for (const id of deleted)this.librarySelection.delete(id);
+                    if (deleted.has(this.librarySelectionAnchorId)) this.librarySelectionAnchorId = "";
+                    if (this.preGenerationImage?.id && deleted.has(this.preGenerationImage.id) && data.finalId && data.finalUrl) this.preGenerationImage = {
+                        id: String(data.finalId),
+                        src: String(data.finalUrl),
+                        url: String(data.finalUrl),
+                        label: "Finalized illustration",
+                        details: data.record || null
+                    };
+                    if (this.state.currentImage?.id && deleted.has(this.state.currentImage.id) && !this.generating && data.finalId && data.finalUrl) {
+                        this.setCurrentImage({
+                            id: String(data.finalId),
+                            src: String(data.finalUrl),
+                            url: String(data.finalUrl),
+                            label: "Finalized illustration",
+                            details: data.record || null
+                        });
+                    }
+                    this.renderOutputs();
+                    this.renderOutputLibrary();
+                    this.refreshOutputs();
+                    if (!this.get('[data-role="output-library"]').hidden) this.send("list_library_outputs");
+                    break;
+                }
             case "output_deleted":
                 this.acceptOutputPage(data);
                 this.state.outputFolders = Array.isArray(data.folders) ? data.folders : this.state.outputFolders;
@@ -21750,6 +25197,7 @@ are removed when CSS is applied.</pre>
                 break;
             case "outputs_bulk_deleted":
                 {
+                    if (payload.requestId === this.libraryExpressionDeleteRequestId) this.libraryExpressionDeleteRequestId = "";
                     this.acceptOutputPage(data);
                     const deleted = new Set(Array.isArray(data.deletedIds) ? data.deletedIds : []);
                     this.state.outputFolders = Array.isArray(data.folders) ? data.folders : this.state.outputFolders;
@@ -21760,7 +25208,9 @@ are removed when CSS is applied.</pre>
                     this.renderOutputs();
                     this.renderOutputLibrary();
                     const failedCount = Array.isArray(data.failedIds) ? data.failedIds.length : 0;
-                    this.setRunStatus(failedCount ? `Deleted ${deleted.size} outputs; ${failedCount} could not be deleted.` : `Deleted ${deleted.size} outputs from Lumiverse.`, failedCount > 0);
+                    const protectedCount = Array.isArray(data.protectedIds) ? data.protectedIds.length : 0;
+                    this.setRunStatus(failedCount ? protectedCount ? `Deleted ${deleted.size} outputs; ${protectedCount} protected or changed${failedCount > protectedCount ? `; ${failedCount - protectedCount} other failures` : ""}.` : `Deleted ${deleted.size} outputs; ${failedCount} could not be deleted.` : `Deleted ${deleted.size} outputs from Lumiverse.`, failedCount > 0);
+                    if (data.expressionCleanup) this.send("list_library_outputs");
                     break;
                 }
             case "stack_presets_result":
@@ -21771,15 +25221,31 @@ are removed when CSS is applied.</pre>
                 this.setRunStatus("Saved LoRA stacks updated.");
                 break;
             case "studio_error":
+                if (payload.operation === "bulk_delete_outputs" && payload.requestId === this.libraryExpressionDeleteRequestId) {
+                    this.libraryExpressionDeleteRequestId = "";
+                    this.updateLibrarySelectionControls();
+                    this.send("list_library_outputs");
+                }
                 if (payload.operation === "select_inline_variant") break;
                 if (payload.operation === "load_inline_edit_source" && payload.requestId === this.inlineInpaint?.requestId) {
-                    this.inlineInpaint = null;
-                    this.setRunStatus(payload.error || "Could not load the inline illustration.", true);
+                    this.failInlineEditSource(String(payload.error || "Could not load the inline illustration."));
                     break;
                 }
-                if (payload.operation === "list_library_outputs" && this.libraryPicker) {
-                    this.get('[data-role="library-replace-status"]').textContent = payload.error || "Could not load the Output Library.";
+                if (payload.operation === "list_library_outputs") {
+                    if (payload.requestId === this.libraryInventoryRequestId) this.failLibraryInventory(String(payload.error || "Could not load the Output Library."));
                     break;
+                }
+                if (payload.operation === "list_connection_workflows") {
+                    if (payload.requestId === this.workflowCatalogRequestId) {
+                        this.workflowCatalogRequestId = "";
+                        this.state.workflowError = String(payload.error || "Workflow discovery failed.");
+                        this.populateWorkflowSelect();
+                    }
+                    break;
+                }
+                if (payload.operation === "load_connection") {
+                    if (payload.requestId !== this.connectionRequestId) break;
+                    this.pendingConnectionAction = null;
                 }
                 if (payload.operation === "upscale_output" && payload.requestId === this.upscaleRequestId) {
                     this.upscaleRequestId = "";
@@ -21824,13 +25290,19 @@ are removed when CSS is applied.</pre>
                 }
                 if (payload.operation === "create_output_folder") this.pendingCreatedFolder = null;
                 if (payload.operation === "load_swarm_workflow") {
+                    if (payload.requestId !== this.workflowRequestId) break;
                     this.workflowRequestId = "";
+                    const name = this.get('[data-role="workflow-select"]').value;
+                    this.pendingCatalogWorkflow = name ? {
+                        name,
+                        open: this.workflowOpenOnLoad,
+                        restore: this.pendingWorkflowRestore
+                    } : null;
                     this.state.selectedWorkflow = null;
                     this.workflowValues.clear();
                     this.workflowEnabled.clear();
                     this.workflowImageValues.clear();
-                    this.get('[data-role="workflow-select"]').value = "";
-                    this.renderWorkflowControls();
+                    this.populateWorkflowSelect();
                 }
                 if (payload.operation === "generate") {
                     if (this.inpaintJobId && payload.clientJobId === this.inpaintJobId) {
@@ -21942,9 +25414,25 @@ are removed when CSS is applied.</pre>
         }
         const preferred = this.state.connections.find((item)=>item.id === this.pendingDraftRestore?.connectionId) || this.state.connections.find((item)=>item.is_default) || this.state.connections[0];
         select.value = preferred.id;
-        this.loadConnection(preferred.id);
+        if (this.deferConnectionDiscovery) {
+            this.setRunStatus("Renderer discovery deferred while browsing Library.");
+            return;
+        }
+        this.loadConnection(preferred.id, true);
     }
-    loadConnection(connectionId) {
+    ensureConnectionDiscovery() {
+        if (!this.deferConnectionDiscovery || this.disposed) return;
+        this.deferConnectionDiscovery = false;
+        const id = this.get('[data-role="connection"]').value;
+        if (id && this.state.connections.some((connection)=>connection.id === id)) this.loadConnection(id, true);
+    }
+    loadConnection(connectionId, reuseCatalog = false) {
+        this.deferConnectionDiscovery = false;
+        this.connectionHydrated = false;
+        this.pendingConnectionAction = null;
+        this.workflowCatalogDeferred = false;
+        this.workflowCatalogRequestId = "";
+        this.pendingCatalogWorkflow = null;
         const connection = this.state.connections.find((item)=>item.id === connectionId) || null;
         this.state.connection = connection;
         this.state.models = [];
@@ -21978,7 +25466,9 @@ are removed when CSS is applied.</pre>
         this.populateWorkflowSelect();
         this.renderWorkflowControls();
         this.connectionRequestId = this.send("load_connection", {
-            connectionId
+            connectionId,
+            reuseCatalog,
+            deferWorkflows: this.studioView === "generate" && !this.pendingDraftRestore?.workflow?.name && !this.pendingDraftRestore?.details.workflow
         });
     }
     acceptConnectionData(data) {
@@ -22041,6 +25531,8 @@ are removed when CSS is applied.</pre>
         this.state.schedulers = Array.isArray(value?.schedulers) && value.schedulers.length ? value.schedulers : fallbackSchedulers;
         this.state.swarmPresets = Array.isArray(value?.presets) ? value.presets : [];
         this.state.swarmParameters = Array.isArray(value?.parameters) ? value.parameters : [];
+        this.workflowCatalogRequestId = "";
+        this.workflowCatalogDeferred = value?.workflowCatalogDeferred === true;
         this.state.swarmWorkflows = Array.isArray(value?.workflows) ? value.workflows : [];
         this.state.workflowError = String(value?.workflowError || "");
         this.state.canManagePresets = Boolean(value?.canManagePresets);
@@ -22066,22 +25558,56 @@ are removed when CSS is applied.</pre>
         managePresets.disabled = !this.state.swarmPresets.length;
         managePresets.title = !this.state.canManagePresets ? "Your SwarmUI account cannot manage presets." : this.state.swarmPresets.length ? "Rename or delete SwarmUI presets" : "No SwarmUI presets to manage yet";
         this.populateWorkflowSelect();
+        this.resumeCatalogWorkflow();
         this.renderPresetStack();
+    }
+    ensureWorkflowCatalog() {
+        if (!this.workflowCatalogDeferred || this.workflowCatalogRequestId || !this.state.connection || this.disposed) return;
+        this.workflowCatalogRequestId = this.send("list_connection_workflows", {
+            connectionId: this.state.connection.id
+        });
+        this.populateWorkflowSelect();
+    }
+    resumeCatalogWorkflow() {
+        const pending = this.pendingCatalogWorkflow;
+        if (!pending || this.workflowCatalogDeferred) return;
+        if (!this.state.swarmWorkflows.some((workflow)=>workflow.name === pending.name)) {
+            this.setRunStatus(`Saved workflow “${pending.name}” is unavailable. Choose an installed workflow or Standard explicitly.`, true);
+            return;
+        }
+        this.pendingCatalogWorkflow = null;
+        this.get('[data-role="workflow-select"]').value = pending.name;
+        this.selectWorkflow(pending.name, pending.open, pending.restore);
     }
     populateWorkflowSelect() {
         const select = this.get('[data-role="workflow-select"]');
-        const selectedName = this.state.selectedWorkflow?.name || "";
+        const selectedName = this.state.selectedWorkflow?.name || (this.workflowRequestId ? select.value : "");
         select.replaceChildren();
         const standard = element("option", "", "Standard Swarm generation");
         standard.value = "";
         select.appendChild(standard);
+        if (this.workflowCatalogDeferred) {
+            const load = element("option", "", this.workflowCatalogRequestId ? "Loading saved workflows…" : "Load saved workflows…");
+            load.value = "__studio_load_workflows__";
+            select.appendChild(load);
+        }
         for (const workflow of this.state.swarmWorkflows){
             const option = element("option", "", workflow.name);
             option.value = workflow.name;
             option.title = workflow.description || "Saved Swarm Comfy workflow";
             select.appendChild(option);
         }
-        if (selectedName && this.state.swarmWorkflows.some((workflow)=>workflow.name === selectedName)) {
+        if (this.pendingCatalogWorkflow) {
+            const name = this.pendingCatalogWorkflow.name;
+            if (![
+                ...select.options
+            ].some((option)=>option.value === name)) {
+                const pending = element("option", "", `${name} · ${this.workflowCatalogDeferred ? "pending discovery" : "unavailable"}`);
+                pending.value = name;
+                select.appendChild(pending);
+            }
+            select.value = name;
+        } else if (selectedName && this.state.swarmWorkflows.some((workflow)=>workflow.name === selectedName)) {
             select.value = selectedName;
         } else {
             if (selectedName) {
@@ -22096,6 +25622,7 @@ are removed when CSS is applied.</pre>
     }
     selectWorkflow(name, openOnLoad = true, restore = null) {
         this.workflowRequestId = "";
+        this.pendingCatalogWorkflow = null;
         this.workflowOpenOnLoad = openOnLoad;
         this.pendingWorkflowRestore = restore;
         this.state.selectedWorkflow = null;
@@ -22111,10 +25638,17 @@ are removed when CSS is applied.</pre>
             return;
         }
         if (!this.state.connection || !this.state.swarmWorkflows.some((workflow)=>workflow.name === name)) {
-            this.get('[data-role="workflow-select"]').value = "";
-            this.renderWorkflowControls();
+            this.pendingCatalogWorkflow = {
+                name,
+                open: openOnLoad,
+                restore
+            };
+            this.ensureWorkflowCatalog();
+            this.populateWorkflowSelect();
+            if (!this.workflowCatalogDeferred) this.setRunStatus(`Saved workflow “${name}” is unavailable. Choose an installed workflow or Standard explicitly.`, true);
             return;
         }
+        this.mountDeferredSurface("workflow-modal");
         const summary = this.state.swarmWorkflows.find((workflow)=>workflow.name === name);
         const badge = this.get('[data-role="workflow-badge"]');
         badge.dataset.active = "true";
@@ -22145,19 +25679,24 @@ are removed when CSS is applied.</pre>
         const badge = this.get('[data-role="workflow-badge"]');
         const description = this.get('[data-role="workflow-description"]');
         const configure = this.get('[data-action="open-workflow-setup"]');
-        const modalTitle = this.get('[data-role="workflow-modal-title"]');
-        const modalDescription = this.get('[data-role="workflow-modal-description"]');
-        const root = this.get('[data-role="workflow-fields"]');
-        root.replaceChildren();
         if (!workflow) {
             configure.disabled = true;
-            modalTitle.textContent = "Workflow setup";
-            modalDescription.textContent = "Select a saved SwarmUI workflow to edit the controls its author exposed.";
+            const modal = this.root.querySelector('[data-role="workflow-modal"]');
+            if (modal) {
+                this.get('[data-role="workflow-fields"]').replaceChildren();
+                this.get('[data-role="workflow-modal-title"]').textContent = "Workflow setup";
+                this.get('[data-role="workflow-modal-description"]').textContent = "Select a saved SwarmUI workflow to edit the controls its author exposed.";
+            }
             badge.dataset.active = "false";
             badge.textContent = "Native";
             description.textContent = this.state.workflowError ? `Standard generation. Saved workflows unavailable: ${this.state.workflowError}` : "Use Swarm’s normal parameter pipeline, or select a saved Comfy workflow exposed to its Generate tab.";
             return;
         }
+        this.mountDeferredSurface("workflow-modal");
+        const modalTitle = this.get('[data-role="workflow-modal-title"]');
+        const modalDescription = this.get('[data-role="workflow-modal-description"]');
+        const root = this.get('[data-role="workflow-fields"]');
+        root.replaceChildren();
         configure.disabled = false;
         modalTitle.textContent = workflow.name;
         badge.dataset.active = "true";
@@ -22387,6 +25926,7 @@ are removed when CSS is applied.</pre>
             this.setRunStatus("SwarmUI's schema did not expose any of Studio's current controls.", true);
             return;
         }
+        this.mountDeferredSurface("save-preset-modal");
         this.get('[data-role="save-preset-name"]').value = "";
         this.get('[data-role="save-preset-description"]').value = "";
         const fields = this.get('[data-role="save-preset-fields"]');
@@ -22449,19 +25989,23 @@ are removed when CSS is applied.</pre>
         this.get('[data-role="save-preset-name"]').focus();
     }
     closeSavePresetModal() {
-        this.get('[data-role="save-preset-modal"]').hidden = true;
+        const modal = this.root.querySelector('[data-role="save-preset-modal"]');
+        if (modal) modal.hidden = true;
         this.pendingPresetParamMap = {};
     }
     openPresetManager() {
         if (!this.state.connection || !this.state.canManagePresets) return;
+        this.mountDeferredSurface("preset-manager-modal");
         this.renderPresetManager();
         this.get('[data-role="preset-manager-modal"]').hidden = false;
     }
     closePresetManager() {
-        this.get('[data-role="preset-manager-modal"]').hidden = true;
+        const modal = this.root.querySelector('[data-role="preset-manager-modal"]');
+        if (modal) modal.hidden = true;
     }
     renderPresetManager() {
-        const list = this.get('[data-role="preset-manager-list"]');
+        const list = this.root.querySelector('[data-role="preset-manager-list"]');
+        if (!list) return;
         list.replaceChildren();
         if (!this.state.swarmPresets.length) {
             list.appendChild(element("div", "ss-empty", "No SwarmUI presets on this connection."));
@@ -22883,12 +26427,45 @@ are removed when CSS is applied.</pre>
         for (const panel of this.root.querySelectorAll("[data-settings-panel]")){
             panel.hidden = panel.dataset.settingsPanel !== selected;
         }
+        if (selected === "generation") void this.loadInlineRecipeChoices();
         if (selected === "diagnostics") this.startDiagnosticPolling();
         else this.stopDiagnosticPolling();
         if (selected === 'stage-direction') {
             const reload = this.root.querySelector('[data-stage-direction-reload]');
             if (reload) reload.onclick = ()=>this.loadStageDirectionSettings();
             if (!this.stageDirectionRequest) this.loadStageDirectionSettings();
+        }
+    }
+    renderInlineRecipeChoices() {
+        const select = this.root.querySelector('[data-role="inline-finalize-recipe"]'), summary = this.root.querySelector('[data-role="inline-finalize-recipe-summary"]');
+        if (!select || !summary) return;
+        const chosen = this.behavior.inlineFinalizeRecipe || "", recipes = this.inlineRecipeChoices || [];
+        const issue = (recipe)=>{
+            try {
+                automaticFinalizeStages(recipe);
+                return "";
+            } catch (error) {
+                return error instanceof Error ? error.message : String(error);
+            }
+        };
+        select.innerHTML = `<option value="">Saved AI Upscale setup</option>${recipes.map((recipe)=>`<option value="${finalizeEscape(recipe.name)}" ${issue(recipe) ? "disabled" : ""}>${finalizeEscape(recipe.name)}${issue(recipe) ? " · manual only" : ""}</option>`).join("")}${chosen && !recipes.some((recipe)=>recipe.name === chosen) ? `<option value="${finalizeEscape(chosen)}" disabled>${finalizeEscape(chosen)} · ${this.inlineRecipeChoices ? "missing" : "not loaded"}</option>` : ""}`;
+        select.value = chosen;
+        select.disabled = this.inlineRecipeLoading;
+        const recipe = recipes.find((item)=>item.name === chosen);
+        summary.textContent = this.inlineRecipeLoading ? "Loading saved recipes…" : chosen ? recipe ? issue(recipe) || recipe.stages.filter((stage)=>stage.enabled).map((stage)=>FINALIZE_LABELS[stage.kind]).join(" → ") + ". Draft stays visible until the chain succeeds." : "Selected recipe unavailable. The draft stays in chat; choose another recipe or saved AI Upscale." : "Uses the connection’s saved AI Upscale setup. Select a saved recipe to run refinement and other provider-side stages.";
+    }
+    async loadInlineRecipeChoices() {
+        if (this.inlineRecipeLoading) return;
+        this.inlineRecipeLoading = true;
+        this.renderInlineRecipeChoices();
+        try {
+            const data = await this.editRequest("finalize_recipes", {});
+            this.inlineRecipeChoices = Array.isArray(data) ? data.map(finalizeRecipe) : [];
+        } catch  {
+            this.inlineRecipeChoices = null;
+        } finally{
+            this.inlineRecipeLoading = false;
+            if (!this.disposed) this.renderInlineRecipeChoices();
         }
     }
     diagnosticStatus(text) {
@@ -22989,9 +26566,42 @@ are removed when CSS is applied.</pre>
                 if (event.action === "provider-summary") {
                     if (Number.isFinite(event.firstProgressMs)) row.first = event.firstProgressMs;
                     if (Number.isFinite(event.sinceDispatchMs)) row.total = event.sinceDispatchMs;
-                    if (Number.isFinite(event.lastProgressToResultMs)) row.tail = event.lastProgressToResultMs;
+                    if (Number.isFinite(event.nativeLastProgressToSavedMs)) {
+                        row.tail = event.nativeLastProgressToSavedMs;
+                        row.tailSource = "Native";
+                    } else if (Number.isFinite(event.lastProgressToResultMs)) {
+                        row.tail = event.lastProgressToResultMs;
+                        row.tailSource = "Received";
+                    }
                 }
-                row.latest = event.action + (event.action === "provider-summary" && typeof event.outcome === "string" ? ` · ${event.outcome}` : "");
+                if (event.action === "native-provider-trace") {
+                    const starts = row.starts ||= {};
+                    const elapsed = Number.isFinite(event.providerElapsedMs) ? event.providerElapsedMs : event.hostElapsedMs;
+                    const action = event.nativeAction;
+                    if (Number.isFinite(elapsed)) {
+                        for (const [begin, end, column] of [
+                            [
+                                "socket-cleanup-start",
+                                "socket-cleanup-complete",
+                                "socket"
+                            ],
+                            [
+                                "image-fetch-start",
+                                "image-fetch-complete",
+                                "fetch"
+                            ],
+                            [
+                                "host-persist-start",
+                                "host-persist-complete",
+                                "save"
+                            ]
+                        ]){
+                            if (action === begin) starts[begin] = elapsed;
+                            if (action === end && starts[begin] !== undefined) row[column] = Math.max(0, elapsed - starts[begin]);
+                        }
+                    }
+                }
+                row.latest = (event.action === "native-provider-trace" ? event.nativeAction : event.action) + (event.action === "provider-summary" && typeof event.outcome === "string" ? ` · ${event.outcome}` : "");
                 row.at = Number(event.atMs) || row.at;
                 attempts.set(attemptId, row);
             } catch  {}
@@ -23007,7 +26617,10 @@ are removed when CSS is applied.</pre>
                 `${row.stage || "attempt"} · ${id.slice(0, 8)}`,
                 duration(row.first),
                 duration(row.total),
-                duration(row.tail),
+                row.tail === undefined ? "—" : `${row.tailSource} · ${duration(row.tail)}`,
+                duration(row.socket),
+                duration(row.fetch),
+                duration(row.save),
                 row.latest
             ]){
                 const td = document.createElement("td");
@@ -23018,7 +26631,7 @@ are removed when CSS is applied.</pre>
         }
         if (!attempts.size) {
             const tr = document.createElement("tr"), td = document.createElement("td");
-            td.colSpan = 5;
+            td.colSpan = 8;
             td.textContent = "No provider attempts captured yet.";
             tr.appendChild(td);
             table.appendChild(tr);
@@ -23804,9 +27417,10 @@ are removed when CSS is applied.</pre>
             modalStatus.textContent = message;
             modalStatus.style.color = error ? "#ff8b96" : "";
         }
-        const adapterStatus = this.get('[data-role="anima-download-status"]');
-        adapterStatus.textContent = message;
-        this.get('[data-action="download-anima-reference"]').disabled = this.loraDownloadActive;
+        const adapterStatus = this.root.querySelector('[data-role="anima-download-status"]');
+        if (adapterStatus) adapterStatus.textContent = message;
+        const adapterButton = this.root.querySelector('[data-action="download-anima-reference"]');
+        if (adapterButton) adapterButton.disabled = this.loraDownloadActive;
         if (message) this.setRunStatus(message, error);
     }
     renderStack() {
@@ -24412,6 +28026,7 @@ are removed when CSS is applied.</pre>
         return bestScore > 0 && best.length === 1 ? best[0] : null;
     }
     showMissingLoras() {
+        this.mountDeferredSurface("missing-lora-modal");
         const list = this.get('[data-role="missing-lora-list"]');
         list.replaceChildren();
         this.missingLoras.forEach((item, index)=>{
@@ -24441,7 +28056,8 @@ are removed when CSS is applied.</pre>
         this.get('[data-role="missing-lora-modal"]').hidden = false;
     }
     closeMissingLoras() {
-        this.get('[data-role="missing-lora-modal"]').hidden = true;
+        const modal = this.root.querySelector('[data-role="missing-lora-modal"]');
+        if (modal) modal.hidden = true;
     }
     async copyMissingLoras() {
         if (!this.missingLoras.length) return;
@@ -24613,11 +28229,98 @@ are removed when CSS is applied.</pre>
         this.updateFamilyChip();
         this.scheduleStudioProfileSync();
     }
-    selectedRenderStyle() {
+    renderStyleSelection() {
         const binding = this.activeVisualFolder()?.binding;
         const look = binding?.enabled ? binding.looks.find((item)=>item.id === binding.activeLookId) : undefined;
         const id = look?.styleId || (binding?.enabled ? binding.styleId : "") || this.activeRenderStyleId;
-        return this.renderStyles.find((item)=>item.id === id);
+        const source = look?.styleId ? "look" : binding?.enabled && binding.styleId ? "character" : "workspace";
+        return {
+            id,
+            source,
+            style: this.renderStyles.find((item)=>item.id === id)
+        };
+    }
+    selectedRenderStyle() {
+        return this.renderStyleSelection().style;
+    }
+    currentStyleReceipt() {
+        const { style, source } = this.renderStyleSelection();
+        return renderStyleReceipt(style, source);
+    }
+    renderActiveStyle() {
+        const status = this.root.querySelector('[data-role="style-active-status"]');
+        const pill = this.root.querySelector('[data-role="active-style-pill"]');
+        const panel = this.root.querySelector('[data-role="style-provenance"]');
+        if (!status || !pill || !panel) return;
+        const { id, source, style } = this.renderStyleSelection();
+        const workspace = this.renderStyles.find((item)=>item.id === this.activeRenderStyleId);
+        const workspaceLabel = workspace?.name || (this.activeRenderStyleId ? "Missing reference" : "None");
+        status.textContent = `Workspace Style: ${workspaceLabel}${source !== "workspace" ? ` · Effective: ${style?.name || "Missing reference"} (${source} override)` : ""}`;
+        status.dataset.active = String(Boolean(style));
+        const apply = this.get('[data-action="style-apply"]');
+        const selected = this.get('[data-role="render-style"]').value;
+        apply.dataset.applied = String(Boolean(selected && selected === this.activeRenderStyleId));
+        apply.setAttribute("aria-pressed", apply.dataset.applied);
+        const applied = apply.dataset.applied === "true";
+        apply.querySelector(".ss-desktop-label").textContent = applied ? "✓ Applied" : "Apply Style";
+        apply.querySelector(".ss-mobile-label").textContent = applied ? "✓ Applied" : "Apply";
+        this.get('[data-action="style-clear"]').disabled = !this.activeRenderStyleId;
+        pill.hidden = !id;
+        pill.textContent = `Style: ${style?.name || "Missing reference"}`;
+        pill.title = `Effective Generate style (${source}); click for additions and overrides.`;
+        pill.dataset.enabled = String(Boolean(style));
+        panel.replaceChildren(element("strong", "ss-lore-provenance-title", style?.name || "No resolved Style"), element("p", "ss-muted", `Source: ${source} · Workspace: ${workspaceLabel}`));
+        if (style) {
+            const stack = this.state.stackPresets.find((item)=>item.id === style.loraStackId);
+            for (const [label, value] of [
+                [
+                    "Positive addition",
+                    style.positiveAppend
+                ],
+                [
+                    "Negative addition",
+                    style.negativeAppend
+                ],
+                [
+                    "LoRA stack",
+                    stack?.name || (style.loraStackId ? "Missing reference" : "None")
+                ],
+                [
+                    "Render overrides",
+                    [
+                        style.checkpoint,
+                        ...Object.entries(style.recipe || {}).map(([key, value])=>`${key}: ${value}`)
+                    ].filter(Boolean).join(" · ")
+                ]
+            ]){
+                panel.append(element("strong", "ss-lore-provenance-book", label || ""), element("p", "ss-style-provenance-value", value || "None"));
+            }
+            panel.append(element("p", "ss-muted", "Inline requests inherit the workspace Style unless a character or requested look supplies its own. The actual saved image records the resolved inline Style."));
+        } else panel.append(element("p", "ss-muted", "The referenced Style is unavailable."));
+        const manage = element("button", "ss-button", "Manage Styles");
+        manage.type = "button";
+        manage.onclick = ()=>{
+            panel.hidePopover();
+            this.setStudioView("styles");
+            if (id && style) {
+                this.get('[data-role="render-style"]').value = id;
+                this.editRenderStyle();
+            }
+        };
+        panel.append(manage);
+    }
+    toggleStyleProvenance(trigger) {
+        const panel = this.get('[data-role="style-provenance"]');
+        if (panel.matches(":popover-open")) {
+            panel.hidePopover();
+            return;
+        }
+        this.renderActiveStyle();
+        panel.ontoggle = ()=>trigger.setAttribute("aria-expanded", String(panel.matches(":popover-open")));
+        panel.showPopover();
+        const rect = trigger.getBoundingClientRect();
+        panel.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8))}px`;
+        panel.style.top = `${rect.bottom + panel.offsetHeight + 8 <= window.innerHeight ? rect.bottom + 5 : Math.max(8, rect.top - panel.offsetHeight - 5)}px`;
     }
     effectiveRecipe() {
         const binding = this.activeVisualFolder()?.binding;
@@ -24674,6 +28377,7 @@ are removed when CSS is applied.</pre>
         this.get('[data-action="save-look-recipe"] span').textContent = look ? `Save current recipe to ${look.name}` : "Save current recipe to active look";
         this.get('[data-action="save-base-recipe"]').hidden = !binding;
         this.get('[data-action="save-look-recipe"]').hidden = !binding?.looks.some((item)=>item.id === binding.activeLookId);
+        this.renderActiveStyle();
     }
     editRenderStyle() {
         const style = this.renderStyles.find((item)=>item.id === this.get('[data-role="render-style"]').value);
@@ -24697,6 +28401,7 @@ are removed when CSS is applied.</pre>
         this.fillStyleRecipe(style?.recipe || {});
         const stack = this.state.stackPresets.find((item)=>item.id === style?.loraStackId);
         this.get('[data-role="style-summary"]').textContent = style ? `${style.name} · ${stack?.items.length || 0} LoRAs · ${style.recipe?.width || "inherit"} × ${style.recipe?.height || "inherit"} · ${style.recipe?.steps ?? "inherit"} steps · CFG ${style.recipe?.cfg ?? "inherit"}${style.loraStackId && !stack ? " · Stack reference missing" : ""}` : "Create a reusable Style; raw LoRA stacks remain separate.";
+        this.renderActiveStyle();
     }
     updateRecipeSummary() {
         const parts = [
@@ -24800,7 +28505,10 @@ are removed when CSS is applied.</pre>
         });
         if (action === "style-clear") {
             this.activeRenderStyleId = "";
+            this.renderActiveStyle();
+            this.updateTriggerSummary();
             this.scheduleStudioProfileSync();
+            this.setRunStatus("Workspace Style cleared. Character and look overrides remain.");
         }
         if (action === "style-apply") {
             const style = this.renderStyles.find((item)=>item.id === value("render-style"));
@@ -24810,6 +28518,8 @@ are removed when CSS is applied.</pre>
                 ...style.recipe,
                 checkpoint: style.checkpoint
             });
+            this.renderActiveStyle();
+            this.updateTriggerSummary();
             this.setRunStatus(`Applied ${style.name}${style.loraStackId && !this.state.stackPresets.some((item)=>item.id === style.loraStackId) ? " · Stack reference missing" : ""}.`);
         }
     }
@@ -24886,9 +28596,13 @@ are removed when CSS is applied.</pre>
     }
     setStudioView(view, autoSource = true) {
         const previousView = this.studioView;
+        const styleProvenance = this.root.querySelector('[data-role="style-provenance"]');
+        if (styleProvenance?.matches(":popover-open")) styleProvenance.hidePopover();
         const provenance = this.root.querySelector('[data-role="lore-provenance"]');
         if (provenance?.matches(":popover-open")) provenance.hidePopover();
+        if (this.bootstrapRequestId && this.state.connections.length) this.ensureConnectionDiscovery();
         this.studioView = view === "finalize" ? "finalize" : view === "edit" ? "edit" : view === "cast" ? "cast" : view === "styles" ? "styles" : view === "lore" ? "lore" : view === "visuals" ? "visuals" : "generate";
+        if (this.studioView !== "generate") this.ensureWorkflowCatalog();
         if (this.studioView === "edit") this.ensureEditWorkspace();
         if (this.studioView === "finalize") this.ensureFinalizeWorkspace().activate(autoSource);
         if (this.studioView === "visuals" && !this.chatVisualsWorkspace) {
@@ -24920,7 +28634,7 @@ are removed when CSS is applied.</pre>
         for (const button of this.root.querySelectorAll('[data-action="studio-view"]'))button.setAttribute("aria-current", button.dataset.view === this.studioView ? "page" : "false");
         if (this.studioView === "styles" && this.lorasDirty) this.renderLoras();
     }
-    editRequest(type, data, progress, signal) {
+    editRequest(type, data, progress, signal, idleMs = 240_000) {
         return new Promise((resolve, reject)=>{
             if (this.disposed || signal?.aborted) {
                 reject(new Error("Editor closed."));
@@ -24938,9 +28652,9 @@ are removed when CSS is applied.</pre>
                 cleanup();
                 reject(error);
             };
-            const deadline = (ms = 240_000)=>{
+            const deadline = (ms = idleMs)=>{
                 window.clearTimeout(timer);
-                timer = window.setTimeout(()=>fail(new Error("No response. Check Output Library before retrying.")), ms);
+                timer = window.setTimeout(()=>fail(new Error("No response from Studio (" + type + "). Check Output Library before retrying.")), ms);
             };
             const stop = ()=>{
                 if (stopping) return;
@@ -24984,6 +28698,130 @@ are removed when CSS is applied.</pre>
             }
         });
     }
+    async saveEditPNG(png, sourceId, label, progress, options = {}) {
+        const format = png.startsWith("data:image/webp;base64,") ? "WebP" : "PNG";
+        if (png.length > EDIT_DATA_LIMIT) throw new Error(`${format} exceeds the local editor upload limit.`);
+        options.signal?.throwIfAborted();
+        const uploadId = createRequestId(), chunkSize = 96 * 1024;
+        let committing = false, phase = `Preparing ${format} transfer`;
+        const status = (message)=>{
+            phase = message;
+            progress(message);
+        };
+        try {
+            for(let offset = 0; offset < png.length; offset += chunkSize){
+                options.signal?.throwIfAborted();
+                const chunk = png.slice(offset, offset + chunkSize);
+                status(`Transferring ${format} · ${Math.floor(offset / png.length * 100)}%`);
+                const ack = await this.editRequest("edit_png_chunk", {
+                    uploadId,
+                    offset,
+                    total: png.length,
+                    chunk
+                }, undefined, undefined, 15_000);
+                if (ack?.received !== offset + chunk.length) throw new Error(`${format} transfer acknowledgement mismatch. Retry or download the image.`);
+            }
+            options.signal?.throwIfAborted();
+            committing = true;
+            status(`Saving ${format} in Lumiverse…`);
+            return await this.editRequest("save_local_edit", {
+                uploadId,
+                sourceId,
+                label,
+                operation: options.operation,
+                workspaceId: options.workspaceId
+            }, (update)=>status(String(update.message || `Saving ${format} in Lumiverse…`)), undefined, 60_000);
+        } catch (error) {
+            if (!committing && !this.disposed) try {
+                this.ctx.sendToBackend({
+                    type: "discard_edit_png",
+                    uploadId
+                });
+            } catch  {}
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new Error(`${phase} — ${reason}`);
+        }
+    }
+    finalizeProcessingServices(workspaceId, refreshOutputs = true) {
+        return {
+            protect: (ids, release)=>this.ctx.sendToBackend({
+                    type: "finalize_protect",
+                    workspaceId,
+                    ids,
+                    release
+                }),
+            source: (id)=>this.editRequest("postproduction_source", {
+                    imageId: id
+                }),
+            capabilities: (connectionId)=>this.editRequest("postproduction_capabilities", {
+                    connectionId
+                }),
+            recipes: ()=>this.editRequest("finalize_recipes", {}),
+            run: async (image, stage, config, connectionId, signal, progress)=>{
+                if (!this.state.permissions.imageGen || !this.state.permissions.images) throw new Error("Grant Images and Image Generation permissions.");
+                const result = await this.editRequest("finalize_stage", {
+                    imageId: image.id,
+                    connectionId,
+                    stage,
+                    config,
+                    workspaceId: workspaceId
+                }, (update)=>progress(update.totalSteps ? `${update.step || 0}/${update.totalSteps}` : "Processing…", update.preview), signal);
+                if (refreshOutputs) this.send("list_library_outputs");
+                return {
+                    id: result.id,
+                    url: result.url,
+                    src: result.url,
+                    label: FINALIZE_LABELS[stage.kind],
+                    details: result.record
+                };
+            },
+            despill: async (image, stage, signal, progress)=>{
+                if (!image.id) throw new Error("Choose a saved source image.");
+                progress("Encoding despill PNG…");
+                const png = await finalizeDespillPixels(image, stage, signal);
+                const result = await this.saveEditPNG(png, image.id, "Finalize despill", progress, {
+                    operation: "finalize-despill",
+                    workspaceId: workspaceId,
+                    signal
+                });
+                if (refreshOutputs) try {
+                    this.send("list_library_outputs");
+                } catch  {}
+                return {
+                    id: result.id,
+                    url: result.url,
+                    src: result.url,
+                    label: "Despill",
+                    details: result.record
+                };
+            },
+            optimize: async (image, force, signal)=>{
+                if (!force && !this.behavior.autoOptimize) return {
+                    image,
+                    optimized: false,
+                    reason: "disabled"
+                };
+                signal.throwIfAborted();
+                const result = await this.editRequest("optimize_delivery_image", {
+                    imageId: image.id,
+                    force,
+                    workspaceId: workspaceId
+                });
+                signal.throwIfAborted();
+                if (refreshOutputs && result.optimized) this.send("list_library_outputs");
+                return {
+                    ...result,
+                    image: result.optimized ? {
+                        id: result.id,
+                        url: result.url,
+                        src: result.url,
+                        label: "Optimized WebP",
+                        details: result.record
+                    } : image
+                };
+            }
+        };
+    }
     ensureFinalizeWorkspace() {
         if (!this.finalizeWorkspace) {
             this.finalizeWorkspaceId = createRequestId();
@@ -24991,71 +28829,26 @@ are removed when CSS is applied.</pre>
                 connection: ()=>this.state.connection?.id || "",
                 current: ()=>this.state.currentImage || null,
                 draft: ()=>this.exportDraft()?.details || null,
-                protect: (ids, release)=>this.ctx.sendToBackend({
-                        type: "finalize_protect",
-                        workspaceId: this.finalizeWorkspaceId,
-                        ids,
-                        release
-                    }),
                 pick: (choose)=>this.openExpressionImagePicker("reference", "", "", choose),
-                source: (id)=>this.editRequest("postproduction_source", {
-                        imageId: id
-                    }),
-                capabilities: (connectionId)=>this.editRequest("postproduction_capabilities", {
-                        connectionId
-                    }),
-                recipes: ()=>this.editRequest("finalize_recipes", {}),
+                ...this.finalizeProcessingServices(this.finalizeWorkspaceId),
                 saveRecipe: (recipe)=>this.editRequest("save_finalize_recipe", {
                         recipe
                     }),
                 removeRecipe: (name)=>this.editRequest("delete_finalize_recipe", {
                         name
                     }),
-                run: async (image, stage, config, connectionId, signal, progress)=>{
-                    if (!this.state.permissions.imageGen || !this.state.permissions.images) throw new Error("Grant Images and Image Generation permissions.");
-                    const result = await this.editRequest("finalize_stage", {
-                        imageId: image.id,
-                        connectionId,
-                        stage,
-                        config,
-                        workspaceId: this.finalizeWorkspaceId
-                    }, (update)=>progress(update.totalSteps ? `${update.step || 0}/${update.totalSteps}` : "Processing…"), signal);
-                    this.send("list_library_outputs");
-                    return {
-                        id: result.id,
-                        url: result.url,
-                        src: result.url,
-                        label: FINALIZE_LABELS[stage.kind],
-                        details: result.record
-                    };
-                },
-                despill: async (image, stage, signal)=>{
-                    const png = await finalizeDespillPixels(image, stage, signal);
-                    signal.throwIfAborted();
-                    const result = await this.editRequest("save_local_edit", {
-                        png,
-                        sourceId: image.id,
-                        label: "Finalize despill",
-                        operation: "finalize-despill",
-                        workspaceId: this.finalizeWorkspaceId
-                    });
-                    this.send("list_library_outputs");
-                    return {
-                        id: result.id,
-                        url: result.url,
-                        src: result.url,
-                        label: "Despill",
-                        details: result.record
-                    };
-                },
                 edit: (image)=>this.openArtworkEditor(image)
             });
         }
         return this.finalizeWorkspace;
     }
+    closeOutputNavigationOverlays() {
+        this.closeInspector();
+        if (!this.libraryPicker && !this.get('[data-role="output-library"]').hidden) this.closeOutputLibrary();
+    }
     openFinalize(image) {
         if (this.disposed || !image.id) return;
-        this.closeInspector();
+        this.closeOutputNavigationOverlays();
         this.setStudioView("finalize", false);
         void this.ensureFinalizeWorkspace().open(image);
     }
@@ -25089,13 +28882,15 @@ are removed when CSS is applied.</pre>
                     label: "Selection mask"
                 };
             },
-            save: async (png, sourceId, label)=>{
-                const result = await this.editRequest("save_local_edit", {
-                    png,
-                    sourceId,
-                    label
-                });
-                this.send("list_library_outputs");
+            delivery: ()=>({
+                    enabled: this.behavior.autoOptimize === true,
+                    quality: this.behavior.webpQuality ?? 95
+                }),
+            save: async (png, sourceId, label, progress)=>{
+                const result = await this.saveEditPNG(png, sourceId, label, progress);
+                try {
+                    this.send("list_library_outputs");
+                } catch  {}
                 return result;
             },
             background: async (image, progress, signal)=>{
@@ -25126,8 +28921,7 @@ are removed when CSS is applied.</pre>
     }
     openArtworkEditor(image, target) {
         if (this.disposed) return;
-        this.closeInspector();
-        if (!this.get('[data-role="output-library"]').hidden && !this.libraryPicker) this.closeOutputLibrary();
+        this.closeOutputNavigationOverlays();
         this.setStudioView("edit");
         const sourceId = image.id || "";
         const replacement = target && sourceId ? {
@@ -25139,8 +28933,10 @@ are removed when CSS is applied.</pre>
                     ...target,
                     sourceId: expectedId,
                     imageId: id
-                });
-                this.send("list_library_outputs");
+                }, undefined, undefined, 60_000);
+                try {
+                    this.send("list_library_outputs");
+                } catch  {}
             }
         } : null;
         void this.ensureEditWorkspace().open(image, replacement);
@@ -25409,6 +29205,7 @@ are removed when CSS is applied.</pre>
     openInspector() {
         const image = this.state.currentImage;
         if (!image) return;
+        this.ensureConnectionDiscovery();
         const inspector = this.get('[data-role="inspector"]');
         const opening = inspector.hidden;
         if (opening) this.inspectorReturnFocus = document.activeElement;
@@ -25447,6 +29244,7 @@ are removed when CSS is applied.</pre>
             details?.timing?.prep ? `${details.timing.prep} prep` : "",
             details?.timing?.generation ? `${details.timing.generation} gen` : "",
             !details?.timing?.prep && details?.timing?.totalMs ? `${(details.timing.totalMs / 1000).toFixed(2)} sec total` : "",
+            details?.renderStyle ? `${details.renderStyle.inherited ? "Source style" : "Style"} · ${details.renderStyle.name} (${details.renderStyle.source})` : "",
             details?.presets?.length ? `presets · ${details.presets.join(" → ")}` : "",
             details?.workflow ? `workflow · ${details.workflow}` : "",
             details?.initImageLabel ? `img2img · ${details.initImageLabel}` : ""
@@ -25591,15 +29389,9 @@ are removed when CSS is applied.</pre>
         assign("clip-g", parameters.clipGModel);
         assign("t5", parameters.t5XXLModel);
         assign("raw-override", parameters.rawRequestOverride);
-        try {
-            const raw = JSON.parse(String(parameters.rawRequestOverride || '{}'));
-            this.get('[data-role="skip-swarm-save"]').checked = (raw.param_map || raw).donotsave === true;
-        } catch  {
-            this.get('[data-role="skip-swarm-save"]').checked = false;
-        }
         const workflowDraft = draft?.workflow || null;
         const workflowName = workflowDraft?.name || details.workflow || "";
-        if (workflowName && this.state.swarmWorkflows.some((workflow)=>workflow.name === workflowName)) {
+        if (workflowName) {
             const workflowSelect = this.get('[data-role="workflow-select"]');
             workflowSelect.value = workflowName;
             this.selectWorkflow(workflowName, closeOverlays, workflowDraft);
@@ -25638,14 +29430,25 @@ are removed when CSS is applied.</pre>
         this.updateContextControls();
         this.scheduleStudioProfileSync();
         if (closeOverlays) {
-            this.closeInspector();
-            this.closeOutputLibrary();
+            this.closeOutputNavigationOverlays();
+            this.setStudioView("generate");
             if (window.matchMedia("(max-width: 720px)").matches) this.setMobileTab("create");
         }
     }
     reuseCurrentParameters() {
         const details = this.state.currentImage?.details;
         if (!details) return;
+        if (!this.connectionHydrated) {
+            this.ensureConnectionDiscovery();
+            if (this.state.connection) {
+                const image = this.state.currentImage;
+                this.pendingConnectionAction = ()=>{
+                    if (this.state.currentImage === image) this.reuseCurrentParameters();
+                };
+                this.setRunStatus("Loading renderer settings before reusing parameters…");
+            }
+            return;
+        }
         if (this.requestCurrentOutputMetadata("reuse")) return;
         this.applyGenerationDetails(details);
         const parameters = details.parameters || {};
@@ -25755,6 +29558,7 @@ are removed when CSS is applied.</pre>
         const image = sourceImage || this.state.currentImage;
         const connectionId = this.state.connection?.id;
         if (this.upscaleRequestId || this.upscaleSession?.dialog.open || !image?.id || !connectionId || !this.state.permissions.imageGen || !this.state.permissions.images) return;
+        this.closeOutputNavigationOverlays();
         const mount = this.root.querySelector(".ss-shell") || this.root;
         const selectedImageId = image.id;
         this.editUpscaleAccept = accept || null;
@@ -25765,7 +29569,8 @@ are removed when CSS is applied.</pre>
                 connectionId,
                 settings,
                 remember,
-                studioSurface: surface
+                studioSurface: surface,
+                workingCopy: Boolean(accept)
             });
             this.updateAppendControls();
             this.setRunStatus("Running AI upscale workflow…");
@@ -25787,36 +29592,52 @@ are removed when CSS is applied.</pre>
     }
     requestInlineInpaint(target, workspace = false) {
         if (this.inpaintSession?.dialog.open || this.disposed) return;
+        if (this.libraryPicker) {
+            this.get('[data-role="library-replace-status"]').textContent = "Finish or cancel this image selection before opening another illustration.";
+            return;
+        }
+        this.closeOutputNavigationOverlays();
         const requestId = createRequestId();
         this.inlineInpaint = {
             target,
             requestId,
             workspace
         };
+        if (workspace) {
+            this.setStudioView("edit");
+            this.ensureEditWorkspace().showSourceStatus("Loading the inline illustration…");
+        }
         this.setRunStatus("Loading the inline illustration…");
         try {
             this.ctx.sendToBackend({
                 type: "load_inline_edit_source",
                 requestId,
                 jobId: target.jobId,
-                imageId: target.imageId
+                imageId: target.imageId,
+                workspace
             });
         } catch (error) {
-            this.inlineInpaint = null;
-            this.setRunStatus(error instanceof Error ? error.message : String(error), true);
+            this.failInlineEditSource(error instanceof Error ? error.message : String(error));
         }
+    }
+    failInlineEditSource(message) {
+        const pending = this.inlineInpaint;
+        this.inlineInpaint = null;
+        if (pending?.workspace) this.editWorkspace?.showSourceStatus(message, true);
+        this.setRunStatus(message, true);
     }
     tryOpenInlineInpaint() {
         const pending = this.inlineInpaint;
         if (!pending?.image || this.disposed) return;
         if (pending.workspace) {
             if (this.state.permissions.images === undefined) return;
-            this.inlineInpaint = null;
             if (!this.state.permissions.images) {
-                this.setRunStatus("Grant Images permission to edit artwork.", true);
+                this.failInlineEditSource("Grant Images permission to edit artwork.");
                 return;
             }
-            this.setStudioView("edit");
+            this.inlineInpaint = null;
+            if (this.studioView !== "edit" || this.libraryPicker) return;
+            this.closeOutputNavigationOverlays();
             void this.ensureEditWorkspace().open(pending.image, {
                 label: "Replace chat image",
                 sourceId: pending.target.imageId,
@@ -25839,7 +29660,8 @@ are removed when CSS is applied.</pre>
         if (image) this.openRegionEditor(image);
     }
     openRegionEditor(image, target, accept, selection) {
-        if (this.inpaintSession?.dialog.open || !image?.id || !this.state.connection || !this.state.permissions.imageGen) return;
+        if (this.inpaintSession?.dialog.open || !image?.id || !this.state.connection || !this.state.permissions.imageGen || !this.connectionHydrated) return;
+        this.closeOutputNavigationOverlays();
         const session = openStudioInpaint(this.get(".ss-shell"), {
             ...image,
             id: image.id
@@ -25849,12 +29671,12 @@ are removed when CSS is applied.</pre>
             return true;
         }, ()=>{
             if (this.inpaintJobId && this.inpaintJobId === this.currentJobId) this.interruptGeneration();
-        }, accept ? async (id)=>accept({
+        }, accept ? async (id, submitted)=>accept({
                 id,
                 src: `/api/v1/images/${encodeURIComponent(id)}`,
                 url: `/api/v1/images/${encodeURIComponent(id)}`,
                 label: image.label
-            }) : target?.replace, accept ? "Use variant in Edit" : undefined, selection);
+            }, submitted) : target ? (id)=>target.replace(id) : undefined, accept ? "Use variant in Edit" : undefined, selection);
         this.inpaintSession = session;
         session.dialog.addEventListener("close", ()=>{
             if (this.inpaintSession === session) this.inpaintSession = null;
@@ -25866,6 +29688,16 @@ are removed when CSS is applied.</pre>
     async useCurrentAsInit() {
         const image = this.state.currentImage;
         if (!image?.src) return;
+        if (!this.connectionHydrated) {
+            this.ensureConnectionDiscovery();
+            if (this.state.connection) {
+                this.pendingConnectionAction = ()=>{
+                    if (this.state.currentImage === image) void this.useCurrentAsInit();
+                };
+                this.setRunStatus("Loading renderer settings before preparing init image…");
+            }
+            return;
+        }
         if (this.requestCurrentOutputMetadata("init")) return;
         this.setRunStatus("Preparing the selected output for img2img…");
         try {
@@ -25875,8 +29707,8 @@ are removed when CSS is applied.</pre>
             });
             if (!response.ok) throw new Error(`Image request failed (${response.status}).`);
             await this.setInitFromBlob(await response.blob(), image.label, image.id || "");
-            this.closeInspector();
-            this.closeOutputLibrary();
+            this.closeOutputNavigationOverlays();
+            this.setStudioView("generate");
             if (window.matchMedia("(max-width: 720px)").matches) this.setMobileTab("generation");
             this.setRunStatus(`Init image ready · creativity ${this.get('[data-role="denoise"]').value}.`);
         } catch (error) {
@@ -25985,7 +29817,8 @@ are removed when CSS is applied.</pre>
                 ...this.librarySelection
             ],
             anchor: this.librarySelectionAnchorId,
-            scroll: grid.scrollTop
+            scroll: grid.scrollTop,
+            usage: this.libraryUsageFilter
         };
         const pickerDialog = element("dialog", "ss-expression-picker");
         pickerDialog.setAttribute("aria-label", kind === "reference" ? "Choose reference output" : "Choose saved image");
@@ -26010,6 +29843,7 @@ are removed when CSS is applied.</pre>
                 search.value = previous.query;
                 searchWrap.hidden = previous.searchHidden;
                 this.librarySelectionMode = previous.mode;
+                this.libraryUsageFilter = previous.usage;
                 this.librarySelectionAnchorId = previous.anchor;
                 for (const id of previous.selected)this.librarySelection.add(id);
                 if (this.disposed) return;
@@ -26111,6 +29945,7 @@ are removed when CSS is applied.</pre>
     openOutputLibrary(pick) {
         if (this.libraryPicker) return;
         this.closeInspector();
+        this.resetLibraryUsageFilter();
         this.libraryFolderId = pick ? pick.folderId ?? "" : "__landing__";
         this.libraryPicker = pick ? {
             ...pick,
@@ -26125,24 +29960,29 @@ are removed when CSS is applied.</pre>
             this.libraryPage = 0;
             this.get('[data-role="library-search"]').value = "";
             this.get('[data-role="library-search-wrap"]').hidden = true;
-            this.renderOutputLibrary();
         }
-        this.updateLibrarySelectionControls();
+        if (this.libraryLoaded) {
+            this.renderOutputLibrary();
+        } else {
+            setOutputLibraryView(this.get('[data-role="output-library"]'), this.get('[data-role="library-folders"]'), this.get('[data-role="library-folder-view"]'), pick ? "folder" : "folders");
+            this.get(pick ? '[data-role="library-grid"]' : '[data-role="library-folder-grid"]').replaceChildren(element("div", "ss-empty", "Loading Lumiverse outputs…"));
+            this.updateLibrarySelectionControls();
+        }
         window.requestAnimationFrame(()=>{
             this.root.querySelector('[data-role="library-close"]')?.focus({
                 preventScroll: true
             });
         });
-        if (!pick || !this.state.libraryOutputs.length) {
-            this.get('[data-role="library-grid"]').replaceChildren(element("div", "ss-empty", "Loading Lumiverse outputs…"));
-        }
         this.send("list_library_outputs");
     }
     closeOutputLibrary() {
         const picker = this.libraryPicker;
         if (picker?.pending && !this.disposed) return;
         this.libraryPicker = null;
-        this.get('[data-role="output-library"]').hidden = true;
+        this.resetLibraryUsageFilter();
+        const library = this.get('[data-role="output-library"]');
+        if (!library.hidden && !this.disposed) this.ensureConnectionDiscovery();
+        library.hidden = true;
         this.librarySelection.clear();
         this.librarySelectionMode = false;
         this.updateLibrarySelectionControls();
@@ -26152,7 +29992,7 @@ are removed when CSS is applied.</pre>
     }
     openVisualProfile() {
         const folder = this.state.outputFolders.find((candidate)=>candidate.id === this.libraryFolderId);
-        if (!folder?.binding) return;
+        if (!folder?.binding || !this.libraryLoaded || this.connectionRequestId && !this.connectionHydrated) return;
         this.libraryVisualMode = "profile";
         this.libraryLookId = "";
         this.renderVisualProfile();
@@ -26171,6 +30011,7 @@ are removed when CSS is applied.</pre>
         this.libraryLookId = "";
     }
     openNewFolderModal() {
+        this.mountDeferredSurface("new-folder-modal");
         const name = this.get('[data-role="new-folder-name"]');
         name.value = "";
         const unbound = this.root.querySelector('[data-role="new-folder-type"][value="unbound"]');
@@ -26502,6 +30343,7 @@ are removed when CSS is applied.</pre>
         this.setRunStatus(`${folder.name} visuals ${enabled ? "enabled" : "disabled"}.`);
     }
     updateActiveVisualPill() {
+        this.renderActiveStyle();
         const pill = this.root.querySelector('[data-role="active-visual-pill"]');
         if (!pill) return;
         const folder = this.activeVisualFolder();
@@ -26542,6 +30384,7 @@ are removed when CSS is applied.</pre>
         pill.title = visuals.personaBinding.enabled !== false ? `Using persona visual profile “${preset.name}”. Click to disable it.` : `Persona visual profile “${preset.name}” is disabled. Click to enable.`;
     }
     renderVisualProfile() {
+        this.mountDeferredSurface("library-visual-profile");
         const panel = this.get('[data-role="library-visual-profile"]');
         const folder = this.state.outputFolders.find((candidate)=>candidate.id === this.libraryFolderId);
         if (!folder?.binding) {
@@ -26675,7 +30518,7 @@ are removed when CSS is applied.</pre>
         this.send("delete_output_folder", {
             folderId: folder.id
         });
-        this.libraryFolderId = "__landing__";
+        this.libraryFolderId = isManagedExpressionFolder(folder.id) ? LIBRARY_EXPRESSIONS_GROUP : "__landing__";
         this.libraryPage = 0;
     }
     changeLibraryPage(delta) {
@@ -26736,6 +30579,28 @@ are removed when CSS is applied.</pre>
         const pageSize = this.currentLibraryPageSize();
         return filtered.slice(this.libraryPage * pageSize, (this.libraryPage + 1) * pageSize);
     }
+    resetLibraryUsageFilter() {
+        if (this.libraryUsageFilter !== "all" || isManagedExpressionFolder(this.libraryFolderId)) {
+            this.librarySelection.clear();
+            this.librarySelectionAnchorId = "";
+        }
+        this.libraryUsageFilter = "all";
+    }
+    matchingExpressionOutputs() {
+        if (!isManagedExpressionFolder(this.libraryFolderId) || this.libraryPicker || ![
+            "original",
+            "unused"
+        ].includes(this.libraryUsageFilter)) return [];
+        return this.filteredLibraryOutputs().filter((output)=>!this.librarySelectOnlyNonStarred || !this.isOutputFavorite(String(output.id)));
+    }
+    selectMatchingExpressionOutputs() {
+        if (!this.libraryLoaded || this.libraryInventoryPending || Boolean(this.libraryExpressionDeleteRequestId) || !this.librarySelectionMode) return;
+        const outputs = this.matchingExpressionOutputs();
+        this.librarySelection.clear();
+        for (const output of outputs.slice(0, 200))this.librarySelection.add(String(output.id));
+        this.librarySelectionAnchorId = "";
+        this.syncVisibleLibrarySelection();
+    }
     librarySelectablePageOutputs() {
         const outputs = this.libraryPageOutputs();
         return this.librarySelectOnlyNonStarred ? outputs.filter((output)=>!this.isOutputFavorite(String(output.id))) : outputs;
@@ -26777,7 +30642,20 @@ are removed when CSS is applied.</pre>
     }
     updateLibrarySelectionControls() {
         const selected = this.librarySelection.size;
-        this.get('[data-action="bulk-send-character-gallery"]').disabled = !selected || !this.state.activeChat?.character_id || !this.state.permissions.characters || !this.state.permissions.images || this.characterImageActionPending;
+        const partial = !this.libraryLoaded;
+        for (const action of [
+            "toggle-library-selection",
+            "delete-output-folder",
+            "select-library-page",
+            "bulk-move-outputs",
+            "bulk-favorite-outputs",
+            "bulk-delete-outputs",
+            "upload-library-image"
+        ]){
+            const button = this.root.querySelector(`[data-action="${action}"]`);
+            if (button) button.disabled = partial;
+        }
+        this.get('[data-action="bulk-send-character-gallery"]').disabled = partial || !selected || !this.state.activeChat?.character_id || !this.state.permissions.characters || !this.state.permissions.images || this.characterImageActionPending;
         const library = this.get('[data-role="output-library"]');
         const picker = this.libraryPicker;
         const reference = picker?.kind === "reference";
@@ -26802,11 +30680,11 @@ are removed when CSS is applied.</pre>
         }
         this.get('[data-role="library-selectbar"]').hidden = !this.librarySelectionMode || Boolean(picker);
         this.get('[data-role="library-selection-count"]').textContent = this.librarySelectionMode ? `${selected} selected` : "Select";
-        const pageIds = this.librarySelectablePageOutputs().map((output)=>String(output.id));
+        const pageIds = this.librarySelectionMode ? this.librarySelectablePageOutputs().map((output)=>String(output.id)) : [];
         const allPageSelected = pageIds.length > 0 && pageIds.every((id)=>this.librarySelection.has(id));
         const selectPage = this.get('[data-role="library-select-page"]');
         selectPage.hidden = !this.librarySelectionMode;
-        selectPage.disabled = pageIds.length === 0;
+        selectPage.disabled = partial || pageIds.length === 0;
         selectPage.textContent = allPageSelected ? this.librarySelectOnlyNonStarred ? "Clear non-starred" : "Clear page" : this.librarySelectOnlyNonStarred ? "Select non-starred" : "Select page";
         const nonStarred = this.get('[data-role="library-nonstarred"]');
         nonStarred.hidden = !this.librarySelectionMode;
@@ -26815,6 +30693,29 @@ are removed when CSS is applied.</pre>
         const selectedIds = [
             ...this.librarySelection
         ];
+        const managed = isManagedExpressionFolder(this.libraryFolderId) && !picker;
+        const usageSelect = this.get('[data-role="library-usage"]');
+        usageSelect.disabled = Boolean(this.libraryExpressionDeleteRequestId);
+        const matching = this.get('[data-role="library-select-matching"]');
+        const candidates = managed && this.librarySelectionMode ? this.matchingExpressionOutputs() : [];
+        matching.hidden = !managed || !this.librarySelectionMode || ![
+            "unused",
+            "original"
+        ].includes(this.libraryUsageFilter);
+        matching.disabled = partial || Boolean(this.libraryInventoryPending) || Boolean(this.libraryExpressionDeleteRequestId) || !candidates.length;
+        matching.textContent = `Select ${Math.min(candidates.length, 200)} matching${candidates.length > 200 ? " (first 200)" : ""}`;
+        if (managed) {
+            const selectedSet = new Set(selectedIds);
+            const folderIds = new Set(this.state.outputFolders.find((folder)=>folder.id === this.libraryFolderId)?.imageIds || []);
+            const selectedOutputs = this.state.libraryOutputs.filter((output)=>selectedSet.has(String(output.id)) && folderIds.has(String(output.id)));
+            const safe = selectedOutputs.length === selected && selectedOutputs.every((output)=>[
+                    "unused",
+                    "original"
+                ].includes(libraryCastUsage(output)));
+            const deleteSelected = this.get('[data-action="bulk-delete-outputs"]');
+            deleteSelected.disabled = partial || Boolean(this.libraryInventoryPending) || Boolean(this.libraryExpressionDeleteRequestId) || !safe || selected > 200;
+            deleteSelected.title = safe ? "Recheck current Cast usage before deleting" : "Current Cast assets and unchecked images are protected here";
+        }
         const allFavorite = selectedIds.length > 0 && selectedIds.every((id)=>this.isOutputFavorite(id));
         favoriteButton.dataset.active = String(allFavorite);
         favoriteButton.innerHTML = `${STAR_ICON}<span>${allFavorite ? "Unfavorite" : "Favorite"}</span>`;
@@ -26868,6 +30769,7 @@ are removed when CSS is applied.</pre>
             ...new Set(imageIds.map(String).filter(Boolean))
         ];
         if (!this.pendingMoveImageIds.length) return;
+        this.mountDeferredSurface("move-folder-modal");
         this.get('[data-role="move-folder-description"]').textContent = `Move ${this.pendingMoveImageIds.length} output${this.pendingMoveImageIds.length === 1 ? "" : "s"} to:`;
         const list = this.get('[data-role="move-folder-list"]');
         list.replaceChildren();
@@ -26883,7 +30785,8 @@ are removed when CSS is applied.</pre>
         this.get('[data-role="move-folder-modal"]').hidden = false;
     }
     closeMoveFolderModal() {
-        this.get('[data-role="move-folder-modal"]').hidden = true;
+        const modal = this.root.querySelector('[data-role="move-folder-modal"]');
+        if (modal) modal.hidden = true;
         this.pendingMoveImageIds = [];
     }
     confirmMoveFolder(folderId) {
@@ -26903,23 +30806,54 @@ are removed when CSS is applied.</pre>
             ...this.librarySelection
         ];
         if (!imageIds.length) return;
-        if (!window.confirm(`Delete ${imageIds.length} selected Lumiverse output${imageIds.length === 1 ? "" : "s"}? This cannot be undone.`)) return;
-        this.send("bulk_delete_outputs", {
-            imageIds
-        });
+        const managed = isManagedExpressionFolder(this.libraryFolderId) && !this.libraryPicker;
+        if (managed) {
+            if (!this.libraryLoaded || this.libraryInventoryPending || Boolean(this.libraryExpressionDeleteRequestId) || imageIds.length > 200) return;
+            const folderIds = new Set(this.state.outputFolders.find((folder)=>folder.id === this.libraryFolderId)?.imageIds || []);
+            const selected = new Set(imageIds);
+            const expectedUsage = Object.fromEntries(this.state.libraryOutputs.filter((output)=>selected.has(String(output.id)) && folderIds.has(String(output.id))).map((output)=>[
+                    String(output.id),
+                    libraryCastUsage(output)
+                ]));
+            if (imageIds.some((id)=>![
+                    "unused",
+                    "original"
+                ].includes(expectedUsage[id]))) return;
+            const originals = imageIds.filter((id)=>expectedUsage[id] === "original").length;
+            if (!window.confirm(`Permanently delete ${imageIds.length} selected expression image${imageIds.length === 1 ? "" : "s"}? Current Cast and known Studio references will be rechecked. Unused means unused in Cast, not a host-wide audit.${originals ? `\n\n${originals} retained source image(s) will be removed; source-based refinement and recovery may no longer be possible.` : ""}`)) return;
+            try {
+                this.libraryExpressionDeleteRequestId = this.send("bulk_delete_outputs", {
+                    imageIds,
+                    expressionFolderId: this.libraryFolderId,
+                    expectedUsage
+                });
+            } catch (error) {
+                this.setRunStatus(error instanceof Error ? error.message : "Could not start cleanup.", true);
+                return;
+            }
+            this.updateLibrarySelectionControls();
+        } else {
+            if (!window.confirm(`Delete ${imageIds.length} selected Lumiverse output${imageIds.length === 1 ? "" : "s"}? This cannot be undone.`)) return;
+            this.send("bulk_delete_outputs", {
+                imageIds
+            });
+        }
         this.setRunStatus(`Deleting ${imageIds.length} selected output${imageIds.length === 1 ? "" : "s"}…`);
     }
     filteredLibraryOutputs() {
         let outputs = this.state.libraryOutputs;
         if (this.libraryFolderId) {
-            const assigned = new Set(this.state.outputFolders.filter((folder)=>folder.id !== FAVORITES_FOLDER_ID).flatMap((folder)=>folder.imageIds));
             if (this.libraryFolderId === "__unfiled__") {
+                const assigned = new Set(this.state.outputFolders.filter((folder)=>folder.id !== FAVORITES_FOLDER_ID).flatMap((folder)=>folder.imageIds));
                 outputs = outputs.filter((output)=>!assigned.has(String(output.id)));
             } else {
                 const folder = this.state.outputFolders.find((item)=>item.id === this.libraryFolderId);
                 const ids = new Set(folder?.imageIds || []);
                 outputs = outputs.filter((output)=>ids.has(String(output.id)));
             }
+        }
+        if (isManagedExpressionFolder(this.libraryFolderId) && !this.libraryPicker && this.libraryUsageFilter !== "all") {
+            outputs = outputs.filter((output)=>libraryCastUsage(output) === this.libraryUsageFilter);
         }
         const query = this.root.querySelector('[data-role="library-search"]')?.value || "";
         if (!query.trim()) return outputs;
@@ -26954,29 +30888,35 @@ are removed when CSS is applied.</pre>
         const grid = this.get('[data-role="library-folder-grid"]');
         grid.replaceChildren();
         const query = this.get('[data-role="library-folder-search"]').value.trim().toLowerCase();
+        const nested = this.libraryFolderId === LIBRARY_EXPRESSIONS_GROUP;
+        this.get('[data-role="library-expression-breadcrumb"]').hidden = !nested;
         const create = element("button", "ss-library-new-folder-card");
         create.type = "button";
+        create.disabled = !this.libraryLoaded;
         create.dataset.action = "create-output-folder";
         create.title = "Create output folder";
         create.setAttribute("aria-label", "Create output folder");
         const createPreview = element("span", "ss-library-new-folder-icon");
         createPreview.innerHTML = NEW_FOLDER_ICON;
         create.append(createPreview, element("strong", "", "New folder"), element("span", "ss-muted", "Create a virtual folder to organize your outputs"));
-        if (!this.libraryPicker) grid.appendChild(create);
+        if (!this.libraryPicker && !nested) grid.appendChild(create);
         let matchCount = 0;
-        const appendFolder = (id, name, outputs, badge = "")=>{
-            if (query && !`${name} ${badge}`.toLowerCase().includes(query)) return;
+        const matches = (name, badge = "")=>!query || `${name} ${badge}`.toLowerCase().includes(query);
+        const appendFolder = (id, name, outputs, badge = "", summary, match = matches(name, badge))=>{
+            if (!match) return;
             matchCount += 1;
             const button = element("button", "ss-library-folder-card");
             button.type = "button";
             button.dataset.action = "library-folder";
             button.dataset.folderId = id;
             const preview = element("span", "ss-library-folder-preview");
-            const previewOutputs = id === "" ? outputs.slice(0, 4) : outputs.slice(0, 1);
+            const previewOutputs = id === "" || id === LIBRARY_EXPRESSIONS_GROUP ? outputs.slice(0, 4) : outputs.slice(0, 1);
             preview.dataset.collage = String(previewOutputs.length > 1);
             for (const output of previewOutputs){
                 if (!output?.url) continue;
                 const image = element("img");
+                image.loading = "lazy";
+                image.decoding = "async";
                 image.src = output.url;
                 image.alt = "";
                 preview.appendChild(image);
@@ -26984,27 +30924,62 @@ are removed when CSS is applied.</pre>
             if (!preview.childElementCount) preview.innerHTML = FOLDER_ICON;
             if (badge) preview.appendChild(element("span", "ss-library-folder-badge", badge));
             const copy = element("span", "ss-library-folder-copy");
-            copy.append(element("strong", "", name), element("span", "ss-muted", `${outputs.length} image${outputs.length === 1 ? "" : "s"}`));
+            copy.append(element("strong", "", name), element("span", "ss-muted", summary ?? `${outputs.length} image${outputs.length === 1 ? "" : "s"}`));
             button.append(preview, copy);
             grid.appendChild(button);
         };
-        appendFolder("", "All outputs", this.state.libraryOutputs, "All");
-        const assigned = new Set(this.state.outputFolders.filter((folder)=>folder.id !== FAVORITES_FOLDER_ID).flatMap((folder)=>folder.imageIds));
-        appendFolder("__unfiled__", "Unfiled", this.state.libraryOutputs.filter((output)=>!assigned.has(String(output.id))), "Unfiled");
-        for (const folder of this.state.outputFolders){
-            const outputs = folder.imageIds.flatMap((id)=>{
-                const output = this.state.libraryOutputs.find((candidate)=>String(candidate.id) === id);
+        if (!nested) {
+            appendFolder("", "All outputs", this.state.libraryOutputs, "All");
+            const assigned = new Set(this.state.outputFolders.filter((folder)=>folder.id !== FAVORITES_FOLDER_ID).flatMap((folder)=>folder.imageIds));
+            appendFolder("__unfiled__", "Unfiled", this.state.libraryOutputs.filter((output)=>!assigned.has(String(output.id))), "Unfiled");
+        }
+        const outputById = new Map();
+        for (const output of this.state.libraryOutputs){
+            const id = String(output.id);
+            if (!outputById.has(id)) outputById.set(id, output);
+        }
+        const expressionFolders = this.state.outputFolders.filter((folder)=>isManagedExpressionFolder(folder.id));
+        const outputsFor = (folder)=>folder.imageIds.flatMap((id)=>{
+                const output = outputById.get(id);
                 return output ? [
                     output
                 ] : [];
             });
-            const badge = folder.id === FAVORITES_FOLDER_ID ? "★ Favorites" : folder.binding ? "Character visuals" : "";
-            appendFolder(folder.id, folder.name, outputs, badge);
+        if (!nested && expressionFolders.length && (matches("Expressions", "Cast") || expressionFolders.some((folder)=>matches(folder.name, "Expressions")))) {
+            const ids = new Set(expressionFolders.flatMap((folder)=>folder.imageIds));
+            const outputs = [
+                ...ids
+            ].flatMap((id)=>outputById.has(id) ? [
+                    outputById.get(id)
+                ] : []);
+            appendFolder(LIBRARY_EXPRESSIONS_GROUP, "Expressions", outputs, "Cast", `${expressionFolders.length} folder${expressionFolders.length === 1 ? "" : "s"} · ${outputs.length} image${outputs.length === 1 ? "" : "s"}`, true);
+        }
+        for (const folder of nested ? expressionFolders : this.state.outputFolders){
+            if (!nested && isManagedExpressionFolder(folder.id)) continue;
+            const badge = nested ? "Expressions" : folder.id === FAVORITES_FOLDER_ID ? "★ Favorites" : folder.binding ? "Character visuals" : "";
+            if (!matches(folder.name, badge) && !(nested && matches("Expressions", "Cast"))) continue;
+            appendFolder(folder.id, folder.name, outputsFor(folder), badge, undefined, true);
         }
         if (query && matchCount === 0) grid.appendChild(element("div", "ss-empty ss-library-folder-empty", `No folders match “${query}”.`));
+        else if (nested && !matchCount) grid.appendChild(element("div", "ss-empty ss-library-folder-empty", "No expression folders yet."));
+    }
+    updateLibraryInventoryStatus() {
+        const status = this.root.querySelector('[data-role="library-inventory-status"]');
+        if (status) status.textContent = this.libraryInventoryNotice || "Lumiverse-owned Swarm Studio images and virtual folders";
+    }
+    failLibraryInventory(message) {
+        window.cancelAnimationFrame(this.libraryInventoryFrame);
+        this.libraryInventoryFrame = 0;
+        this.libraryInventoryRequestId = "";
+        this.libraryInventoryPending = null;
+        this.libraryInventoryNotice = `${message}${this.libraryLoaded ? " Showing previous inventory." : " Reopen Library to retry."}`;
+        if (!this.libraryLoaded) this.state.libraryOutputs = [];
+        this.updateLibraryInventoryStatus();
+        this.renderOutputLibrary();
     }
     renderOutputLibrary() {
-        const landing = this.libraryFolderId === "__landing__";
+        if (this.get('[data-role="output-library"]').hidden) return;
+        const landing = isLibraryFolderLanding(this.libraryFolderId);
         const library = this.get('[data-role="output-library"]');
         const landingSurface = this.get('[data-role="library-folders"]');
         const folderSurface = this.get('[data-role="library-folder-view"]');
@@ -27015,22 +30990,31 @@ are removed when CSS is applied.</pre>
             this.updateLibrarySelectionControls();
             return;
         }
-        this.renderVisualProfile();
+        if (this.root.querySelector('[data-role="library-visual-profile"]')?.hidden === false) this.renderVisualProfile();
         library.dataset.selectionMode = String(this.librarySelectionMode);
         const filtered = this.filteredLibraryOutputs();
+        const managed = isManagedExpressionFolder(this.libraryFolderId) && !this.libraryPicker;
+        const usageWrap = this.get('[data-role="library-usage-wrap"]');
+        usageWrap.hidden = !managed;
+        const usageSelect = this.get('[data-role="library-usage"]');
+        usageSelect.value = this.libraryUsageFilter;
+        this.get('[data-role="library-usage-hint"]').textContent = this.libraryUsageFilter === "all" ? "All saved Casts · known lineage" : this.libraryUsageFilter === "unused" ? "Unused in Cast, not a host-wide audit" : this.libraryUsageFilter === "original" ? "Retained sources and ancestors" : this.libraryUsageFilter === "cast" ? "Protected current references" : "Usage unavailable";
         const selectedFolder = this.state.outputFolders.find((folder)=>folder.id === this.libraryFolderId);
+        if (selectedFolder?.binding && !this.libraryPicker) this.ensureConnectionDiscovery();
         const title = selectedFolder?.name || (this.libraryFolderId === "__unfiled__" ? "Unfiled" : "All outputs");
         const visualButton = this.get('[data-role="library-visual-button"]');
         visualButton.hidden = !selectedFolder?.binding;
+        visualButton.disabled = !this.libraryLoaded || Boolean(this.connectionRequestId && !this.connectionHydrated);
         const expressionButton = this.get('[data-role="library-expression-button"]');
         expressionButton.hidden = !selectedFolder?.binding;
-        expressionButton.disabled = !this.state.connection || !this.state.permissions.imageGen || !this.state.permissions.images;
+        expressionButton.disabled = !this.libraryLoaded || !this.state.connection || Boolean(this.connectionRequestId) && !this.connectionHydrated || !this.state.permissions.imageGen || !this.state.permissions.images;
         const deleteButton = this.get('[data-role="library-delete-folder"]');
         deleteButton.hidden = !selectedFolder || selectedFolder.id === FAVORITES_FOLDER_ID;
         deleteButton.title = selectedFolder ? `Delete ${selectedFolder.name}` : "Delete folder";
         deleteButton.setAttribute("aria-label", deleteButton.title);
         this.get('[data-role="library-title"]').textContent = title;
         this.get('[data-role="library-breadcrumb-title"]').textContent = title;
+        this.get('[data-role="library-folder-back-label"]').textContent = isManagedExpressionFolder(this.libraryFolderId) ? "Expressions" : "Folders";
         this.get('[data-role="library-count"]').textContent = `${filtered.length} image${filtered.length === 1 ? "" : "s"}`;
         const kind = this.get('[data-role="library-folder-kind"]');
         kind.hidden = !selectedFolder?.binding && selectedFolder?.id !== FAVORITES_FOLDER_ID;
@@ -27054,10 +31038,11 @@ are removed when CSS is applied.</pre>
         this.get('[data-action="library-next"]').disabled = this.libraryPage >= displayedPages - 1;
         const grid = this.get('[data-role="library-grid"]');
         grid.replaceChildren();
-        const page = this.libraryPageOutputs();
+        const pageSize = this.currentLibraryPageSize();
+        const page = filtered.slice(this.libraryPage * pageSize, (this.libraryPage + 1) * pageSize);
         if (!page.length) {
             const query = this.get('[data-role="library-search"]').value.trim();
-            grid.appendChild(element("div", "ss-empty", query ? "No outputs match those keywords." : "No outputs in this folder yet."));
+            grid.appendChild(element("div", "ss-empty", query ? "No outputs match those keywords." : managed && this.libraryUsageFilter !== "all" ? "No images match this usage filter." : "No outputs in this folder yet."));
             this.updateLibrarySelectionControls();
             return;
         }
@@ -27073,6 +31058,8 @@ are removed when CSS is applied.</pre>
             checkLabel.appendChild(check);
             const open = element("button", "ss-library-output-button");
             const image = element("img");
+            image.loading = "lazy";
+            image.decoding = "async";
             image.src = output.url;
             image.alt = output.original_filename || "Generated output";
             open.appendChild(image);
@@ -27093,6 +31080,13 @@ are removed when CSS is applied.</pre>
                 favorite.setAttribute("aria-label", "Favorite");
                 favorite.innerHTML = STAR_ICON;
                 card.appendChild(favorite);
+            }
+            if (managed) {
+                const usage = libraryCastUsage(output);
+                const badge = element("span", "ss-library-usage-tag", LIBRARY_CAST_USAGE[usage].label);
+                badge.dataset.usage = usage;
+                card.title = LIBRARY_CAST_USAGE[usage].hint;
+                card.appendChild(badge);
             }
             grid.appendChild(card);
         }
@@ -27282,7 +31276,7 @@ are removed when CSS is applied.</pre>
         }
     }
     generate(edit, sourceImage, inline = false) {
-        if (this.generating || !this.state.connection) return;
+        if (this.generating || !this.state.connection || this.connectionRequestId && !this.connectionHydrated) return;
         const manualRefs = !edit && !inline ? this.manualAnimaRefs.filter((v)=>Boolean(v)) : [];
         if (manualRefs.length && (this.manualAnimaBusy || manualRefs.length === 2 && !this.manualAnimaPair)) {
             this.setRunStatus("Wait for the reference composite or reselect the images.", true);
@@ -27364,6 +31358,7 @@ are removed when CSS is applied.</pre>
             presets: []
         } : this.resolvedPrompts();
         this.pendingGeneration = {
+            renderStyle: edit ? undefined : this.currentStyleReceipt(),
             prompt,
             negativePrompt,
             resolvedPrompt: resolved.prompt,
@@ -27417,6 +31412,7 @@ are removed when CSS is applied.</pre>
             },
             recordHints: {
                 styleId: this.activeRenderStyleId,
+                renderStyle: edit ? undefined : this.currentStyleReceipt(),
                 resolvedPrompt: resolved.prompt,
                 resolvedNegativePrompt: resolved.negativePrompt,
                 presets: resolved.presets,
@@ -27435,7 +31431,7 @@ are removed when CSS is applied.</pre>
     }
     setGenerating(value) {
         for (const button of this.root.querySelectorAll(".ss-generate")){
-            button.disabled = !value && (!this.state.connection || !this.state.permissions.imageGen);
+            button.disabled = !value && (!this.state.connection || !this.state.permissions.imageGen || Boolean(this.connectionRequestId) && !this.connectionHydrated);
             button.dataset.action = value ? "interrupt-generation" : "generate";
             button.textContent = value ? "Interrupt generation" : "Generate image";
             button.classList.toggle("ss-button-danger", value);
@@ -27449,7 +31445,7 @@ are removed when CSS is applied.</pre>
         }
         this.get('[data-role="preview-loading"]').hidden = !value;
     }
-    updateGenerationProgress(step, totalSteps) {
+    updateGenerationProgress(step, totalSteps, phase = "") {
         const requestedSteps = Number(this.pendingGeneration?.parameters?.steps);
         const resolvedTotal = Number.isFinite(totalSteps) && totalSteps > 0 ? totalSteps : Number.isFinite(requestedSteps) && requestedSteps > 0 ? requestedSteps : 0;
         const hasTotal = resolvedTotal > 0;
@@ -27463,7 +31459,7 @@ are removed when CSS is applied.</pre>
             progress.style.setProperty("--ss-progress", `${percentage}%`);
             const label = progress.querySelector('[data-role="progress-label"]');
             if (label) {
-                label.textContent = hasTotal ? `${percentage}% · ${Math.round(safeStep)} / ${Math.round(resolvedTotal)}` : "Preparing generation…";
+                label.textContent = phase ? `${hasTotal ? `${percentage}% · ` : ""}${phase}` : hasTotal ? `${percentage}% · ${Math.round(safeStep)} / ${Math.round(resolvedTotal)}` : "Preparing generation…";
             }
         }
     }
@@ -27674,7 +31670,7 @@ are removed when CSS is applied.</pre>
         this.syncFavoriteControls();
     }
     updateAppendControls() {
-        const canEditOutput = Boolean(this.state.currentImage?.id && this.state.connection && this.state.permissions.imageGen && this.state.permissions.images);
+        const canEditOutput = Boolean(this.state.currentImage?.id && this.state.connection && this.state.permissions.imageGen && this.state.permissions.images && this.connectionHydrated);
         for (const button of this.root.querySelectorAll('[data-action="edit-artwork"], [data-action="finalize-artwork"]'))button.disabled = !this.state.currentImage?.id || !this.state.permissions.images;
         for (const button of this.root.querySelectorAll('[data-action="edit-region"], [data-action="upscale-output"]')){
             button.disabled = !canEditOutput || button.dataset.action === "upscale-output" && Boolean(this.upscaleRequestId);
@@ -27977,6 +31973,7 @@ function inlinePacketIdentity(tag) {
 function inlineRequestSlot(tag) {
     return String(tag.attrs.slot || "").trim().replace(/[^a-z0-9_-]+/gi, "-").replace(/^-+|-+$/g, "").slice(0, 80) || `image-${widgetKeyHash(inlinePacketIdentity(tag)).slice(0, 6)}`;
 }
+const INLINE_PREVIEW_CHARACTER_BUDGET = 12_000_000;
 class TaggedImageController {
     editInlineImage;
     ctx;
@@ -28005,6 +32002,7 @@ class TaggedImageController {
     recoveredJobs = new Set();
     urlActionObserver = null;
     urlActionJobs = new Set();
+    seenUrlImages = new Set();
     urlActions = new Map();
     urlActionFrame = 0;
     closeImageMenu = null;
@@ -28012,6 +32010,12 @@ class TaggedImageController {
     terminalStreams = new Map();
     hydrationTimers = new Map();
     destroyed = false;
+    previewFrames = new Map();
+    previewObserver = null;
+    previewSelector;
+    previewFrame = 0;
+    previewNodes = new Set();
+    previewSurfaces = new WeakMap();
     promptDiagnostics = null;
     eventClosest(event, selector) {
         for (const node of event.composedPath()){
@@ -28057,6 +32061,9 @@ class TaggedImageController {
     constructor(ctx, behavior, openStudioWithPrompt, openQuickCreateWithPrompt, openLibrary, editInlineImage){
         this.editInlineImage = editInlineImage;
         this.ctx = ctx;
+        const owner = typeof ctx.host?.extensionInstallationId === "string" && ctx.host.extensionInstallationId ? ctx.host.extensionInstallationId : "swarm_studio";
+        const escapedOwner = owner.replace(/[\x00-\x1f\x7f"\\]/g, (char)=>`\\${char.charCodeAt(0).toString(16)} `);
+        this.previewSelector = `[data-spindle-tag-display="${escapedOwner}"]`;
         this.behavior = {
             ...behavior
         };
@@ -28078,6 +32085,32 @@ class TaggedImageController {
                 const cleanup = this.ctx.events?.on?.(name, (payload)=>this.onSelectionEvent(name, payload));
                 if (typeof cleanup === "function") this.selectionCleanups.push(cleanup);
             } catch  {}
+        }
+        if ((this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 && typeof MutationObserver !== "undefined") {
+            this.previewObserver = new MutationObserver((records)=>{
+                const selector = this.previewSelector;
+                const containsSlot = (node)=>node instanceof Element && (node.matches(selector) || !!node.querySelector(selector));
+                if (records.some((record)=>containsSlot(record.target) || [
+                        ...record.addedNodes,
+                        ...record.removedNodes
+                    ].some(containsSlot))) {
+                    this.sourceSnapshot = null;
+                    this.scheduleInlinePreviews();
+                }
+            });
+            this.previewObserver.observe(document.body, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: [
+                    "data-spindle-tag-display-key",
+                    "data-spindle-tag-streaming",
+                    "data-spindle-tag-swipe",
+                    "data-message-id"
+                ]
+            });
+            document.addEventListener("lumiverse:message-content-layout", this.onPreviewLayout);
+            this.scheduleInlinePreviews();
         }
         for (const name of [
             "GENERATION_STARTED",
@@ -28105,6 +32138,7 @@ class TaggedImageController {
             stream.aliases.add(stream.owner);
         }
         stream.requests.set(slot, tag);
+        this.scheduleInlinePreviews();
         try {
             this.ctx.sendToBackend({
                 type: "tag_generate",
@@ -28122,6 +32156,7 @@ class TaggedImageController {
     }
     onStreamEvent(name, payload) {
         if (this.destroyed) return;
+        if (name !== "STREAM_TOKEN_RECEIVED") this.scheduleInlinePreviews();
         const chatId = String(payload?.chatId || payload?.chat_id || "");
         const id = String(payload?.generationId || "");
         if (!id || !chatId || chatId !== this.ctx.getActiveChat?.()?.chatId && !this.streams.has(id) && !this.terminalStreams.has(id)) return;
@@ -28261,10 +32296,259 @@ class TaggedImageController {
         this.behavior = {
             ...behavior
         };
+        if (!behavior.liveInlinePreviews || !behavior.tagAutoGenerate) {
+            this.previewFrames.clear();
+            for (const node of this.previewNodes)this.hidePreviewNode(node);
+        }
+        this.scheduleInlinePreviews();
+    }
+    displaySlot(payload) {
+        if (this.destroyed || !this.behavior.liveInlinePreviews || !this.behavior.tagAutoGenerate || payload?.isUser || payload.chatId !== this.ctx.getActiveChat?.()?.chatId || this.swipeIndex(payload.displaySwipeIndex) === undefined) return null;
+        const tag = inlineStreamTags(String(payload.fullMatch || ""))[0];
+        if (!tag || String(tag.attrs.output || "").toLowerCase().trim() === "url") return null;
+        const slot = inlineRequestSlot(tag), fingerprint = widgetKeyHash(inlinePacketIdentity(tag));
+        const pool = payload.isStreaming ? [
+            ...this.streams.values()
+        ] : [
+            ...this.terminalStreams.values()
+        ];
+        const streams = pool.filter((stream)=>!stream.background && (!stream.stopped || stream.terminalMessageId === payload.messageId) && stream.chatId === payload.chatId && (stream.swipeId === undefined || stream.swipeId === payload.displaySwipeIndex) && (stream.target === payload.messageId || stream.owner === payload.messageId || !!payload.messageId && stream.aliases.has(payload.messageId) || !stream.target && stream.requests.has(slot) && inlinePacketIdentity(stream.requests.get(slot)) === inlinePacketIdentity(tag)));
+        const scope = streams.length === 1 ? widgetKeyHash(streams[0].id) : "";
+        const aspect = /^(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9)$/.test(tag.attrs.aspect || "") ? tag.attrs.aspect : "4:3";
+        const [x, y] = aspect.split(":").map(Number);
+        return {
+            key: `${slot}:${fingerprint}:${scope}`,
+            aspectRatio: x / y
+        };
+    }
+    scheduleInlinePreviews() {
+        if (!this.previewObserver || this.destroyed || this.previewFrame) return;
+        this.previewFrame = window.requestAnimationFrame(()=>{
+            this.previewFrame = 0;
+            this.syncInlinePreviews();
+        });
+    }
+    onPreviewLayout = (event)=>{
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const selector = this.previewSelector;
+        if (target.matches(selector) || target.querySelector(selector) || [
+            ...target.matches('[data-lumiverse-html-island]') ? [
+                target
+            ] : [],
+            ...target.querySelectorAll('[data-lumiverse-html-island]')
+        ].some((island)=>island.shadowRoot?.querySelector(selector))) this.scheduleInlinePreviews();
+    };
+    previewRoots() {
+        return [
+            document,
+            ...Array.from(document.querySelectorAll('[data-lumiverse-html-island]')).flatMap((island)=>island.shadowRoot ? [
+                    island.shadowRoot
+                ] : [])
+        ];
+    }
+    previewAnchors() {
+        return this.previewRoots().flatMap((root)=>Array.from(root.querySelectorAll(this.previewSelector)));
+    }
+    previewNodeScope(node) {
+        const chatId = node.dataset.spindleTagChat, messageId = node.dataset.spindleTagMessage;
+        const swipeText = node.dataset.spindleTagSwipe;
+        if (!chatId || !messageId || swipeText === undefined || !/^\d+$/.test(swipeText) || chatId !== this.ctx.getActiveChat?.()?.chatId) return false;
+        const root = node.getRootNode();
+        const owner = node.closest("[data-message-id]") || (root instanceof ShadowRoot ? root.host.closest("[data-message-id]") : null);
+        if (!owner || owner.dataset.messageId !== messageId) return false;
+        const swipe = Number(swipeText), eventMessage = this.selectedMessages.get(`${chatId}:${messageId}`);
+        if (eventMessage?.content === null || this.swipeIndex(eventMessage?.swipe_id) !== undefined && eventMessage.swipe_id !== swipe) return false;
+        const selected = this.selectedMessage(chatId, messageId);
+        return this.swipeIndex(selected?.swipe_id) === undefined || selected.swipe_id === swipe;
+    }
+    previewJob(node) {
+        const chatId = node.dataset.spindleTagChat, messageId = node.dataset.spindleTagMessage;
+        const swipeText = node.dataset.spindleTagSwipe;
+        if (!chatId || !messageId || !this.previewNodeScope(node)) return;
+        const swipe = Number(swipeText);
+        const [slot, fingerprint, scope] = (node.dataset.spindleTagDisplayKey || "").split(":");
+        if (!slot || !fingerprint) return;
+        const streaming = node.dataset.spindleTagStreaming === "true";
+        const selected = this.selectedMessage(chatId, messageId);
+        if (!streaming && selected?.content === null) return;
+        const candidates = [
+            ...this.jobs.values()
+        ].filter((job)=>{
+            if (this.removedJobs.has(job.id) || job.chatId !== chatId || job.slot !== slot || job.output === "url" || job.swipeId !== undefined && job.swipeId !== swipe || job.packetFingerprint !== fingerprint && job.authoredPacketFingerprint !== fingerprint) return false;
+            if (streaming) {
+                if (!job.generationId) return false;
+                const stream = this.streams.get(job.generationId) || this.terminalStreams.get(job.generationId);
+                if (!stream || stream.background || scope && scope !== widgetKeyHash(stream.id) || stream.chatId !== chatId || stream.swipeId !== undefined && stream.swipeId !== swipe) return false;
+                const packet = stream.requests.get(slot);
+                return !!packet && widgetKeyHash(inlinePacketIdentity(packet)) === fingerprint && (stream.target === messageId || stream.aliases.has(messageId) || stream.owner === messageId) && (job.messageId === messageId || stream.owner === job.messageId || stream.aliases.has(job.messageId)) && (!stream.stopped || stream.terminalMessageId === messageId && ![
+                    ...this.streams.values()
+                ].some((other)=>other.chatId === chatId && !other.background)) && ![
+                    ...this.streams.values()
+                ].some((other)=>other.id !== stream.id && other.chatId === chatId && (other.target === messageId || other.aliases.has(messageId)) && (other.swipeId === undefined || other.swipeId === swipe));
+            }
+            return job.messageId === messageId && !job.awaitingSource && job.swipeId === swipe && !!selected && (this.isSelected(job) || job.inserted && inlineStreamTags(String(selected.content || "")).some((tag)=>inlineRequestSlot(tag) === slot && widgetKeyHash(inlinePacketIdentity(tag)) === fingerprint));
+        });
+        return candidates.length === 1 ? candidates[0] : undefined;
+    }
+    previewSource(job) {
+        if (job.status === "ready" && job.imageUrl) {
+            try {
+                const url = new URL(job.imageUrl, window.location.href);
+                if ([
+                    "http:",
+                    "https:"
+                ].includes(url.protocol)) return url.href;
+            } catch  {}
+        }
+        return this.previewFrames.get(job.clientJobId) || "";
+    }
+    cacheInlinePreview(payload) {
+        if (!this.previewObserver || !this.behavior.liveInlinePreviews || !this.behavior.tagAutoGenerate) return;
+        const id = String(payload.clientJobId || ""), preview = payload.data?.preview;
+        if (!id || typeof preview !== "string" || !preview) return;
+        const report = (accepted, reason)=>{
+            if (payload.data?.phase !== "Image available · processing batch…") return;
+            try {
+                this.ctx.sendToBackend({
+                    type: "inline_preview_status",
+                    clientJobId: id,
+                    accepted,
+                    reason,
+                    previewCharacters: preview.length
+                });
+            } catch  {}
+        };
+        if (preview.length > INLINE_PREVIEW_CHARACTER_BUDGET) {
+            report(false, "size");
+            return;
+        }
+        if (!/^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(preview)) {
+            report(false, "format");
+            return;
+        }
+        if (![
+            ...this.jobs.values()
+        ].some((job)=>job.clientJobId === id && job.output !== "url" && job.chatId === this.ctx.getActiveChat?.()?.chatId && (job.status === "queued" || job.status === "generating"))) {
+            report(false, "scope");
+            return;
+        }
+        if (this.previewFrames.get(id) === preview) {
+            report(true, "unchanged");
+            return;
+        }
+        this.previewFrames.delete(id);
+        this.previewFrames.set(id, preview);
+        let chars = [
+            ...this.previewFrames.values()
+        ].reduce((sum, frame)=>sum + frame.length, 0);
+        while(this.previewFrames.size > 6 || chars > INLINE_PREVIEW_CHARACTER_BUDGET){
+            const first = this.previewFrames.keys().next().value;
+            chars -= this.previewFrames.get(first).length;
+            this.previewFrames.delete(first);
+        }
+        report(true, "cached");
+        this.scheduleInlinePreviews();
+    }
+    onImageGenerationProgress(payload) {
+        if (this.destroyed || payload?.extensionIdentifier && payload.extensionIdentifier !== "swarm_studio") return;
+        this.cacheInlinePreview({
+            clientJobId: payload?.assetId,
+            data: payload
+        });
+    }
+    hidePreviewNode(node) {
+        if (node.dataset.ssPreviewHidden !== "true") node.dataset.ssPreviewHidden = "true";
+        if (node.style.display !== "none") node.style.setProperty("display", "none", "important");
+        const surface = this.previewSurfaces.get(node);
+        if (surface) {
+            surface.image.removeAttribute("src");
+            surface.image.hidden = true;
+            surface.empty.hidden = false;
+        }
+    }
+    syncInlinePreviews() {
+        const nodes = this.previewAnchors();
+        const matched = new Map(nodes.map((node)=>[
+                node,
+                this.previewJob(node)
+            ]));
+        const counts = new Map();
+        for (const job of matched.values())if (job) counts.set(job.id, (counts.get(job.id) || 0) + 1);
+        const current = new Set(nodes);
+        for (const node of this.previewNodes)if (!current.has(node)) {
+            this.hidePreviewNode(node);
+            this.previewNodes.delete(node);
+        }
+        for (const node of nodes){
+            this.previewNodes.add(node);
+            if (node.dataset.ssPreviewOwned !== "true") node.dataset.ssPreviewOwned = "true";
+            if (!this.behavior.liveInlinePreviews || !this.behavior.tagAutoGenerate || !this.previewNodeScope(node)) {
+                this.hidePreviewNode(node);
+                continue;
+            }
+            const job = matched.get(node);
+            const [slot, , scope] = (node.dataset.spindleTagDisplayKey || "").split(":");
+            const pending = !job && !!scope && [
+                ...this.jobs.values()
+            ].some((candidate)=>candidate.slot === slot && candidate.chatId === node.dataset.spindleTagChat && candidate.messageId === node.dataset.spindleTagMessage && candidate.swipeId === Number(node.dataset.spindleTagSwipe) && !!candidate.generationId && widgetKeyHash(candidate.generationId) === scope && !candidate.inserted && [
+                    "queued",
+                    "generating",
+                    "ready"
+                ].includes(candidate.status));
+            if (job && (counts.get(job.id) > 1 || this.shouldRenderPlaceholder(job) || this.inlineFigureForJob(job.id)) || !job && !pending && node.dataset.spindleTagStreaming !== "true") {
+                this.hidePreviewNode(node);
+                continue;
+            }
+            if (node.dataset.ssPreviewHidden === "true") delete node.dataset.ssPreviewHidden;
+            if (node.style.display === "none") node.style.setProperty("display", "block");
+            if (job?.displayRatio && Number.isFinite(job.displayRatio) && job.displayRatio >= .1 && job.displayRatio <= 10) {
+                const ratio = String(job.displayRatio);
+                if (Math.abs(parseFloat(node.style.aspectRatio) - job.displayRatio) > .000001 || !node.style.aspectRatio) node.style.aspectRatio = ratio;
+            }
+            let surface = this.previewSurfaces.get(node);
+            if (!surface) {
+                try {
+                    const root = node.shadowRoot || node.attachShadow({
+                        mode: "open"
+                    });
+                    const style = document.createElement("style");
+                    style.textContent = `:host{display:block;position:relative;overflow:hidden;border-radius:var(--lumiverse-radius,8px);background:var(--lumiverse-fill-subtle,#191820)}img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}img[hidden],div[hidden]{display:none}div{position:absolute;inset:0;display:grid;place-items:center;color:var(--lumiverse-text-muted,#aaa);font:12px system-ui;background:radial-gradient(ellipse at center,color-mix(in srgb,var(--lumiverse-accent,#a795d8) 10%,transparent),transparent 70%)}svg{width:32px;height:32px;opacity:.45}`;
+                    const image = document.createElement("img");
+                    image.hidden = true;
+                    image.alt = "Illustration preview";
+                    image.draggable = false;
+                    const empty = document.createElement("div");
+                    empty.setAttribute("role", "img");
+                    empty.setAttribute("aria-label", "Illustration pending");
+                    empty.innerHTML = FRAME_WALL_ICON;
+                    root.replaceChildren(style, empty, image);
+                    surface = {
+                        image,
+                        empty
+                    };
+                    this.previewSurfaces.set(node, surface);
+                } catch  {
+                    continue;
+                }
+            }
+            const src = job ? this.previewSource(job) : "";
+            if (src) {
+                if (surface.image.getAttribute("src") !== src) surface.image.setAttribute("src", src);
+                surface.image.hidden = false;
+                surface.empty.hidden = true;
+            } else {
+                surface.image.removeAttribute("src");
+                surface.image.hidden = true;
+                surface.empty.hidden = false;
+            }
+            if (job) this.removeWidget(job);
+        }
     }
     handleTag(payload) {
         if (this.destroyed || !payload?.chatId || !payload?.messageId || payload?.isUser) return;
         this.sourceSnapshot = null;
+        this.scheduleInlinePreviews();
         const match = String(payload.fullMatch || "");
         const chatId = String(payload.chatId), messageId = String(payload.messageId);
         const selected = this.selectedMessage(chatId, messageId);
@@ -28460,7 +32744,19 @@ class TaggedImageController {
     }
     onMessage(payload) {
         if (this.destroyed) return;
+        if (payload?.type === "generation_progress") {
+            this.cacheInlinePreview(payload);
+            return;
+        }
         this.sourceSnapshot = null;
+        if ([
+            "tagged_image_job",
+            "tagged_image_jobs_result",
+            "tagged_message_reconciled",
+            "tagged_image_removed",
+            "tagged_request_deferred",
+            "studio_error"
+        ].includes(payload?.type)) this.scheduleInlinePreviews();
         if (payload?.type === "inline_variant_result" || payload?.type === "studio_error") {
             const requestId = String(payload.requestId);
             this.variantRequests.delete(requestId);
@@ -28534,6 +32830,8 @@ class TaggedImageController {
                 }
                 const previous = this.jobs.get(job.id);
                 if (previous && previous.messageId !== job.messageId) this.remove(previous);
+                if (previous?.clientJobId && previous.clientJobId !== job.clientJobId) this.previewFrames.delete(previous.clientJobId);
+                if (job.status !== "generating" && job.status !== "queued") this.previewFrames.delete(job.clientJobId);
                 this.jobs.set(job.id, job);
                 this.acknowledgeJob(job.id);
                 this.settledAttachmentRequests.delete(job.id);
@@ -28561,6 +32859,8 @@ class TaggedImageController {
                 ...this.latestJobState(job)
             };
             if (previous && previous.messageId !== next.messageId) this.remove(previous);
+            if (previous?.clientJobId && previous.clientJobId !== next.clientJobId) this.previewFrames.delete(previous.clientJobId);
+            if (next.status !== "generating" && next.status !== "queued") this.previewFrames.delete(next.clientJobId);
             this.jobs.set(job.id, next);
             if (next.inserted) {
                 this.settledAttachmentRequests.delete(next.id);
@@ -28575,6 +32875,14 @@ class TaggedImageController {
     }
     destroy() {
         this.destroyed = true;
+        this.previewObserver?.disconnect();
+        this.previewObserver = null;
+        document.removeEventListener("lumiverse:message-content-layout", this.onPreviewLayout);
+        if (this.previewFrame) window.cancelAnimationFrame(this.previewFrame);
+        this.previewFrame = 0;
+        for (const node of this.previewNodes)this.hidePreviewNode(node);
+        this.previewNodes.clear();
+        this.previewFrames.clear();
         this.streams.clear();
         this.terminalStreams.clear();
         this.clearHydrationTimers();
@@ -28582,6 +32890,7 @@ class TaggedImageController {
         this.promptDiagnostics = null;
         this.closeImageMenu?.();
         this.urlActionJobs.clear();
+        this.seenUrlImages.clear();
         for (const id of this.urlActions.keys())this.removeUrlAction(id);
         this.stopUrlActionObserver();
         this.recoveredObserver?.disconnect();
@@ -28633,7 +32942,9 @@ class TaggedImageController {
         return `swarm-studio-image-${widgetKeyHash(`${job.chatId}:${job.messageId}:${job.id}`)}`;
     }
     inlineFigureForJob(jobId) {
-        for (const figure of document.querySelectorAll('figure[data-swarm-studio-image="true"]')){
+        for (const figure of (this.previewObserver ? this.previewRoots() : [
+            document
+        ]).flatMap((root)=>Array.from(root.querySelectorAll('figure[data-swarm-studio-image="true"]')))){
             if (figure.dataset.swarmStudioJobId === jobId) return figure;
         }
         return null;
@@ -28707,6 +33018,7 @@ class TaggedImageController {
         this.urlActionObserver = null;
         window.removeEventListener("lumiverse:message-content-layout", this.scheduleUrlActions);
         window.removeEventListener("resize", this.scheduleUrlActions);
+        window.removeEventListener("click", this.scheduleUrlActions, true);
         if (this.urlActionFrame) window.cancelAnimationFrame(this.urlActionFrame);
         this.urlActionFrame = 0;
     }
@@ -28714,6 +33026,7 @@ class TaggedImageController {
         const action = this.urlActions.get(id);
         action?.events.abort();
         action?.resize?.disconnect();
+        action?.visibilityObserver?.disconnect();
         action?.button.remove();
         this.urlActions.delete(id);
     }
@@ -28734,18 +33047,27 @@ class TaggedImageController {
             ];
             for (const root of roots){
                 for (const image of root?.querySelectorAll("img[src]") || []){
-                    if (image.src === expectedUrl && image.getClientRects().length) matches.add(image);
+                    if (image.src === expectedUrl) matches.add(image);
                 }
             }
         }
-        if (matches.size !== 1) return false;
-        const image = matches.values().next().value;
+        if (matches.size) this.seenUrlImages.add(job.id);
+        const visible = [
+            ...matches
+        ].filter((image)=>{
+            const bounds = image.getBoundingClientRect();
+            return bounds.width >= 36 && bounds.height >= 36 && image.getClientRects().length > 0 && getComputedStyle(image).visibility === "visible" && (typeof image.checkVisibility !== "function" || image.checkVisibility({
+                checkOpacity: true,
+                checkVisibilityCSS: true
+            }));
+        });
+        if (visible.length > 1 || !visible.length && matches.size !== 1) return false;
+        const image = visible[0] || matches.values().next().value;
         const imageRoot = image.getRootNode();
         let host = (imageRoot instanceof window.ShadowRoot ? imageRoot.host : image).closest(selector);
         while(host && getComputedStyle(host).position === "static")host = host.parentElement?.closest(selector) ?? null;
-        if (!host?.offsetWidth) return false;
+        if (!host) return false;
         const bounds = image.getBoundingClientRect();
-        if (bounds.width < 36 || bounds.height < 36) return false;
         let action = this.urlActions.get(job.id);
         if (action?.image !== image || action.button.parentElement !== host) {
             this.removeUrlAction(job.id);
@@ -28769,15 +33091,32 @@ class TaggedImageController {
             const resize = typeof ResizeObserver === "function" ? new ResizeObserver(this.scheduleUrlActions) : undefined;
             resize?.observe(image);
             resize?.observe(host);
+            const visibilityObserver = imageRoot instanceof window.ShadowRoot ? new MutationObserver(this.scheduleUrlActions) : undefined;
+            visibilityObserver?.observe(imageRoot, {
+                subtree: true,
+                childList: true,
+                attributes: true,
+                attributeFilter: [
+                    "src",
+                    "class",
+                    "style",
+                    "hidden",
+                    "open",
+                    "aria-hidden"
+                ]
+            });
             host.append(button);
             action = {
                 image,
                 button,
                 events,
-                resize
+                resize,
+                visibilityObserver
             };
             this.urlActions.set(job.id, action);
         }
+        action.button.hidden = !visible.length || !host.offsetWidth;
+        if (action.button.hidden) return true;
         const name = job.alt || job.slot || "Illustration";
         action.button.setAttribute("aria-label", `Illustration actions for ${name}`);
         action.button.title = "Image actions";
@@ -28794,19 +33133,34 @@ class TaggedImageController {
         }
         this.urlActionJobs.add(job.id);
         if (!this.urlActionObserver) {
-            this.urlActionObserver = new MutationObserver(this.scheduleUrlActions);
+            this.urlActionObserver = new MutationObserver((records)=>{
+                if (records.some((record)=>record.type !== "attributes" || !(record.target instanceof Element) || !record.target.matches(".ss-url-image-action") && !!record.target.closest("[data-message-id]"))) this.scheduleUrlActions();
+            });
             this.urlActionObserver.observe(document.body, {
                 childList: true,
                 subtree: true,
                 attributes: true,
                 attributeFilter: [
-                    "src"
+                    "src",
+                    "class",
+                    "style",
+                    "hidden",
+                    "open",
+                    "aria-hidden"
                 ]
             });
             window.addEventListener("lumiverse:message-content-layout", this.scheduleUrlActions);
             window.addEventListener("resize", this.scheduleUrlActions);
+            window.addEventListener("click", this.scheduleUrlActions, true);
         }
         if (this.mountUrlAction(job)) {
+            this.removeWidget(job);
+            return;
+        }
+        if (this.seenUrlImages.has(job.id)) {
+            const action = this.urlActions.get(job.id);
+            if (action?.button.isConnected) action.button.hidden = true;
+            else this.removeUrlAction(job.id);
             this.removeWidget(job);
             return;
         }
@@ -28846,30 +33200,6 @@ class TaggedImageController {
             }
         });
     }
-    renderRecoveredImage(job) {
-        if (!this.isSelected(job)) {
-            this.remove(job);
-            return;
-        }
-        if (job.output === "url") {
-            this.renderUrlImageActions(job);
-            return;
-        }
-        let url;
-        try {
-            url = new URL(job.imageUrl, window.location.href);
-        } catch  {
-            return;
-        }
-        if (![
-            "http:",
-            "https:"
-        ].includes(url.protocol)) return;
-        const html = `<style>:root{color-scheme:dark;font-family:system-ui,sans-serif}body{margin:0;background:transparent;color:var(--lumiverse-text,#eee)}button{min-height:40px;margin-top:8px;padding:8px 12px;border:1px solid var(--lumiverse-border,#454550);border-radius:8px;background:var(--lumiverse-fill-subtle,#191820);color:inherit;font:inherit}</style><div><img src="${widgetEscape(url.href)}" alt="${widgetEscape(job.alt || "Generated illustration")}" style="display:block;max-width:100%;height:auto;border-radius:8px"><button type="button" id="image-options">Image options</button></div><script>document.getElementById('image-options').addEventListener('click',()=>window.spindleSandbox.postMessage({type:'menu'}))</script>`;
-        this.upsertWidget(job, html, ()=>{
-            void this.showJobMenu(this.jobs.get(job.id) || job, Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2));
-        });
-    }
     watchNativeImage(job) {
         this.recoveredJobs.add(job.id);
         if (!this.recoveredObserver) {
@@ -28889,6 +33219,7 @@ class TaggedImageController {
     }
     remove(job) {
         if (this.urlActionJobs.delete(job.id)) {
+            this.seenUrlImages.delete(job.id);
             this.removeUrlAction(job.id);
             if (!this.urlActionJobs.size) this.stopUrlActionObserver();
         }
@@ -29033,6 +33364,11 @@ class TaggedImageController {
     onSelectionEvent(name, payload) {
         if (this.destroyed) return;
         this.sourceSnapshot = null;
+        if (name === "CHAT_SWITCHED" || name === "MESSAGE_SWIPED" || name === "MESSAGE_DELETED") {
+            for (const node of this.previewNodes)if (name === "CHAT_SWITCHED" || node.dataset.spindleTagMessage === String(payload?.messageId || payload?.message?.id || "")) this.hidePreviewNode(node);
+            if (name === "CHAT_SWITCHED") this.previewFrames.clear();
+        }
+        this.scheduleInlinePreviews();
         if (name === "CHAT_SWITCHED" || name === "MESSAGE_SWIPED") this.closeImageMenu?.();
         if (name === "CHAT_SWITCHED") {
             this.selectedChatId = typeof payload?.chatId === "string" ? payload.chatId : null;
@@ -29060,8 +33396,10 @@ class TaggedImageController {
         if (figure) {
             figure.dataset.state = job.inserted ? "ready" : job.status;
             this.remove(job);
-        } else if (job.inserted && job.status === "ready" && job.imageUrl) this.renderRecoveredImage(job);
-        else if (this.shouldRenderPlaceholder(job)) this.render(job);
+        } else if (job.inserted && job.status === "ready" && job.imageUrl) {
+            if (job.output === "url") this.renderUrlImageActions(job);
+            else this.remove(job);
+        } else if (this.shouldRenderPlaceholder(job)) this.render(job);
         else this.remove(job);
     }
     upsertWidget(job, html, handler) {
@@ -29328,10 +33666,10 @@ class TaggedImageController {
                     disabled: variantBusy
                 } : variantBusy ? {
                     key: "cancel-upscale",
-                    label: "Cancel upscale"
+                    label: this.behavior.inlineFinalizeRecipe ? "Cancel Finalize" : "Cancel upscale"
                 } : {
                     key: "finalize",
-                    label: "Finalize · upscale 2×"
+                    label: this.behavior.inlineFinalizeRecipe ? `Finalize · ${this.behavior.inlineFinalizeRecipe}` : "Finalize · upscale 2×"
                 }
             ] : [],
             {
@@ -29797,7 +34135,7 @@ class StudioCastNarrative {
                 } : item)
         };
         const packet = `<swarm-cast=${key}${wardrobe && !selected ? ` wardrobe=${wardrobe}` : ""}${effectiveBackground ? ` background=${effectiveBackground}` : ""}${atmosphere ? ` atmosphere=${atmosphere}` : ""}>${body}</swarm-cast>`;
-        const html = renderCastTags(packet, scoped, castEscapeIsland);
+        const html = renderCastTags(packet, scoped, castEscapeIsland, direction?.weather || "");
         return html === packet ? "" : html;
     }
     paintCardGeometry(content, override) {
@@ -30243,10 +34581,11 @@ class StudioCastNarrative {
             outline.dataset.anchor = "left";
         };
         const fit = ()=>{
-            const available = Math.max(1, viewport.clientWidth - 32), height = Math.max(1, viewport.clientHeight - 32), w = originalWidth;
+            const inset = mobile() ? 12 : 32;
+            const available = Math.max(1, viewport.clientWidth - inset), height = Math.max(1, viewport.clientHeight - inset), w = mobile() ? Math.min(originalWidth, available) : originalWidth;
             stageHost.style.width = `${w}px`;
             const naturalHeight = Math.max(1, stageHost.offsetHeight);
-            const zoom = Math.min(1, available / w, Math.max(.40, height / naturalHeight));
+            const zoom = Math.min(1, available / w, Math.max(mobile() ? .72 : .40, height / naturalHeight));
             stage.style.width = `${w * zoom}px`;
             stageHost.style.zoom = String(zoom);
             positionOutline();
@@ -31196,14 +35535,26 @@ class StudioCastNarrative {
         }
         this.observer = new MutationObserver((records)=>{
             const selector = "[data-ss-cast-slot],[data-ss-stage-cue]";
-            if (records.some((record)=>[
+            if (records.some((record)=>record.type === "attributes" || [
                     ...record.addedNodes,
                     ...record.removedNodes
                 ].some((node)=>node.nodeType === 1 && (node.matches?.(selector) || node.querySelector?.(selector))))) this.schedule();
         });
         this.observer.observe(document.body, {
             subtree: true,
-            childList: true
+            childList: true,
+            attributes: true,
+            attributeFilter: [
+                "data-ss-cast-slot",
+                "data-ss-cast-key",
+                "data-ss-cast-packet",
+                "data-ss-cast-index",
+                "data-ss-cast-wardrobe",
+                "data-ss-cast-background",
+                "data-ss-cast-atmosphere",
+                "data-ss-cast-requested-expression",
+                "data-ss-stage-cue"
+            ]
         });
         document.addEventListener("contextmenu", this.onQuickContext, true);
         document.addEventListener("pointerdown", this.closeQuickOnPointer, true);
@@ -31228,22 +35579,27 @@ class StudioCastNarrative {
         this.cardOverrides = Object.create(null);
         this.memberPreferences = Object.create(null);
         this.chatId = String(this.ctx.getActiveChat?.()?.chatId || "");
-        this.library = cleanCastLibrary(null);
-        this.librarySignature = "";
+        if (!Object.prototype.hasOwnProperty.call(this.library.chatGroups, this.chatId)) {
+            this.library = cleanCastLibrary(null);
+            this.librarySignature = "";
+        }
+        this.libraryRevision++;
         this.loadId = createRequestId();
         this.ctx.sendToBackend({
             type: "load_cast_library",
-            requestId: this.loadId
+            requestId: this.loadId,
+            presentationOnly: true
         });
         if (castKey(this.chatId)) this.requestCardOverrides(0);
         this.schedule();
     }
     theaterScene(chatId, key) {
-        const library = castLibraryForChat(this.library, chatId), bg = library.groups.find((g)=>g.id === library.activeGroupId)?.backgrounds.find((b)=>b.key === key || b.aliases.includes(key));
+        const library = castLibraryForChat(this.library, chatId), rows = library.groups.find((g)=>g.id === library.activeGroupId)?.backgrounds || [], bg = rows.find((b)=>b.key === key || b.aliases.includes(key)) || rows.find((b)=>b.id === key) || rows.find((b)=>castLocationImageIds(b).includes(key));
         return bg ? {
             id: bg.id,
             key: bg.key,
             name: bg.name,
+            variants: bg.variants,
             url: `/api/v1/images/${encodeURIComponent(bg.id)}`
         } : undefined;
     }
@@ -31269,6 +35625,10 @@ class StudioCastNarrative {
         });
     };
     hydrate() {
+        if (String(this.ctx.getActiveChat?.()?.chatId || "") !== this.chatId) {
+            this.reload();
+            return;
+        }
         const group = castLibraryForChat(this.library, this.chatId);
         const recent = this.recentCardMessages();
         const localRecent = recent.filter((m)=>!m.chat_id || m.chat_id === this.chatId);
@@ -31291,6 +35651,7 @@ class StudioCastNarrative {
                 else if (!message || message.is_user !== true) direction = stageSceneState();
                 continue;
             }
+            if (!element.querySelector("[data-ss-cast-slot='1'],span[data-ss-stage-cue]")) continue;
             const swipe = message?.swipe_id;
             const source = theaterContentRoot(element) || element;
             for (const host of source.querySelectorAll("[data-ss-cast-slot='1'],span[data-ss-stage-cue]")){
@@ -31307,19 +35668,35 @@ class StudioCastNarrative {
                 });
                 const key = host.dataset.ssCastKey || "", data = host.dataset.ssCastPacket || "";
                 if (!/^[\p{L}\p{N}_-]{1,130}$/u.test(key) || !data) continue;
-                const body = castDecodeIsland(data);
-                if (!body) continue;
                 const explicitBackground = castKey(host.dataset.ssCastBackground) || "";
                 const background = explicitBackground || (direction.sceneDirected ? direction.scene : "");
+                const signature = JSON.stringify([
+                    this.chatId,
+                    messageId,
+                    swipe,
+                    host.dataset.ssCastIndex,
+                    key,
+                    data,
+                    explicitBackground,
+                    background,
+                    host.dataset.ssCastWardrobe,
+                    host.dataset.ssCastRequestedExpression,
+                    host.dataset.ssCastAtmosphere,
+                    direction.lightingDirected ? direction.lighting : "",
+                    direction.weather,
+                    direction.sceneDirected,
+                    this.libraryRevision,
+                    group.activeGroupId
+                ]);
+                const previous = this.mounts.get(host);
+                if (previous?.signature === signature) continue;
+                if (!castDecodeIsland(data)) continue;
                 const identity = this.cardIdentity(host, messageId, swipe), candidate = this.cardOverrides[identity];
                 const member = this.cardMember(key.toLowerCase(), group, castKey(host.dataset.ssCastWardrobe));
                 const local = candidate?.memberId === member?.id ? candidate : undefined;
                 const preference = member ? this.memberPreferences[member.id] : undefined;
                 const override = member && preference ? castMemberCardGeometry(member.id, preference, local?.expression) : local;
                 const scoped = member ? this.preferredLibrary(group, member.id, preference) : group;
-                const signature = key + "|" + data + "|" + background + "|" + (host.dataset.ssCastAtmosphere || "") + "|" + (direction.lightingDirected ? direction.lighting : "") + "|" + direction.sceneDirected + "|" + this.libraryRevision + "|" + group.activeGroupId + "|" + identity;
-                const previous = this.mounts.get(host);
-                if (previous?.signature === signature) continue;
                 const html = this.renderCard(host, scoped, override);
                 if (!html) {
                     if (host.shadowRoot) {
@@ -31347,12 +35724,12 @@ class StudioCastNarrative {
                     else delete hydratedCard.dataset.castStageInheritedMood;
                     if (!explicitBackground && direction.sceneDirected) hydratedCard.dataset.castStageInheritedScene = direction.scene;
                     else delete hydratedCard.dataset.castStageInheritedScene;
-                    if (background && background !== "none") {
-                        const castGroup = scoped.groups.find((item)=>item.id === member.groupId);
-                        const bg = castGroup?.backgrounds.find((item)=>item.key === background || item.aliases.includes(background)) || (explicitBackground ? castGroup?.backgrounds.find((item)=>item.key === castGroup.defaultBackground) : undefined);
-                        if (bg) {
+                    if (background !== "none") {
+                        const castGroup = scoped.groups.find((item)=>item.id === member.groupId), bg = castGroup?.backgrounds.find((item)=>item.key === background || item.aliases.includes(background)) || (explicitBackground || !background ? castGroup?.backgrounds.find((item)=>item.key === castGroup.defaultBackground) : undefined);
+                        if (bg && (background || bg.variants && hydratedCard.style.getPropertyValue("--cast-world"))) {
                             hydratedCard.dataset.castSceneId = bg.id;
                             hydratedCard.dataset.castSceneUrl = `/api/v1/images/${encodeURIComponent(bg.id)}`;
+                            if (bg.variants) hydratedCard.dataset.castLocationBase = hydratedCard.dataset.castSceneUrl;
                         }
                     }
                 }
@@ -33716,7 +38093,7 @@ async function verifyStudioReferenceCopies(snapshot, outerSignal) {
     return result;
 }
 const THEATER_CAST = '[data-ss-cast-slot="1"], [data-swarm-cast]';
-const THEATER_SKIP = 'script,style,link,meta,template,noscript,button,input,select,textarea,iframe,object,embed,video,audio,canvas,[hidden],[aria-hidden="true"],[data-swarm-studio-inline-action],[data-regex-action], [data-spindle-mount], [data-long-message-toggle]';
+const THEATER_SKIP = 'script,style,link,meta,template,noscript,button,input,select,textarea,iframe,object,embed,video,audio,canvas,[hidden],[aria-hidden="true"],[data-swarm-studio-inline-action],[data-regex-action], [data-spindle-mount], [data-long-message-toggle], [data-spindle-tag-display]';
 const THEATER_INLINE = new Set([
     'a',
     'abbr',
@@ -34105,11 +38482,31 @@ const THEATER_HTML_SVG_ATTRS = new Set([
     'exponent',
     'tableValues'
 ]);
-function theaterHtmlCopy(node) {
+const THEATER_POCKET_VISUAL_ATTRS = new Set([
+    'data-pocket-ui',
+    'data-appearance',
+    'data-wallpaper',
+    'data-direction',
+    'data-continuation',
+    'data-screen',
+    'data-reduced-motion',
+    'data-playback',
+    'data-kind',
+    'data-layout',
+    'data-platform',
+    'data-status',
+    'data-call-state',
+    'data-call-kind',
+    'data-group',
+    'data-compact',
+    'data-format',
+    'data-variant'
+]);
+function theaterHtmlCopy(node, pocketVisual = false) {
     if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.textContent || '');
     if (!(node instanceof Element)) return null;
     const tag = node.localName.toLowerCase();
-    if (node.matches('[data-swarm-studio-inline-action],[data-spindle-mount],[data-long-message-toggle]')) return null;
+    if (node.matches('[data-swarm-studio-inline-action],[data-spindle-mount],[data-long-message-toggle],[data-spindle-tag-display]')) return null;
     if (tag === 'style') {
         const style = document.createElement('style');
         style.textContent = (node.textContent || '').replace(/@import\b[^;]*;/gi, '');
@@ -34132,7 +38529,7 @@ function theaterHtmlCopy(node) {
         for (const child of [
             ...node.childNodes
         ]){
-            const copy = theaterHtmlCopy(child);
+            const copy = theaterHtmlCopy(child, pocketVisual);
             if (copy) svg.appendChild(copy);
         }
         return svg;
@@ -34141,7 +38538,8 @@ function theaterHtmlCopy(node) {
     const out = document.createElement(tag);
     for (const attr of [
         ...node.attributes
-    ])if (THEATER_HTML_ATTRS.has(attr.name) || attr.name.startsWith('aria-')) out.setAttribute(attr.name, attr.value);
+    ])if (THEATER_HTML_ATTRS.has(attr.name) || attr.name.startsWith('aria-') || pocketVisual && THEATER_POCKET_VISUAL_ATTRS.has(attr.name)) out.setAttribute(attr.name, attr.value);
+    if (pocketVisual && out.hasAttribute('data-playback')) out.setAttribute('data-playback', 'complete');
     if (tag === 'img') {
         const src = theaterImageUrl(node.currentSrc || node.getAttribute('src') || '');
         if (!src) return null;
@@ -34187,7 +38585,7 @@ function theaterHtmlCopy(node) {
     for (const child of [
         ...node.childNodes
     ]){
-        const copy = theaterHtmlCopy(child);
+        const copy = theaterHtmlCopy(child, pocketVisual);
         if (copy) out.appendChild(copy);
     }
     if (out instanceof HTMLTextAreaElement) out.value = node.value;
@@ -34246,7 +38644,7 @@ function theaterContentRoot(bubble) {
 function theaterScene(card) {
     const style = card.style?.getPropertyValue('--cast-world') || '';
     const value = style.match(/^\s*url\(["']?([^"')]+)["']?\)\s*$/i)?.[1] || '';
-    return theaterImageUrl(value || card.dataset.castSceneUrl || '');
+    return theaterImageUrl(card.dataset.castLocationBase || value || card.dataset.castSceneUrl || '');
 }
 function theaterSnapshot(messageId, root, allowDirection = true) {
     const frames = [];
@@ -34339,13 +38737,14 @@ function theaterSnapshot(messageId, root, allowDirection = true) {
             const shadow = el.shadowRoot;
             htmlContext = theaterHtmlContext(shadow ? el : el.parentElement || el);
             if (shadow) {
+                const pocketVisual = el.matches('pocket-inline-ui[data-pocket-shadow="true"]');
                 sheets = [
                     ...shadow.adoptedStyleSheets
                 ];
                 for (const child of [
                     ...shadow.childNodes
                 ]){
-                    const copy = theaterHtmlCopy(child);
+                    const copy = theaterHtmlCopy(child, pocketVisual);
                     if (copy) content.append(copy);
                 }
             } else {
@@ -35625,7 +40024,7 @@ function theaterMoodVisual(frame, art, settings) {
         enabled: manual || frame?.moodDirected ? true : prefs.enabled,
         intensity: art.moodIntensity ?? prefs.intensity,
         actor: art.moodActor ?? prefs.actor
-    });
+    }, frame?.nativeLighting);
 }
 function theaterMoodPaint(node, visual, card = false) {
     const values = document.createElement('span').style;
@@ -37771,7 +42170,10 @@ class StoryTheaterController {
         }
         if (f.kind === 'cast') {
             const card = sr.querySelector('[data-swarm-cast]');
-            if (card) theaterMoodPaint(card, this.mood(f, art), true);
+            if (card) {
+                theaterMoodPaint(card, this.mood(f, art), true);
+                if (f.locationVariant && f.scene && CAST_PRESENTATION_INDEX.get(card.dataset.castPreset || '')?.composition === 'scene') card.style.setProperty('--cast-world', `url(${JSON.stringify(f.scene)})`);
+            }
             const preset = card?.dataset.castPreset || '';
             outer.dataset.composition = CAST_PRESENTATION_INDEX.get(preset)?.composition || 'other';
             projection.dataset.density = outer.dataset.composition === 'scene' ? 'scene' : 'graphic';
@@ -38685,12 +43087,31 @@ class StoryTheaterController {
         }
     }
     sceneryFrame(f) {
-        if (!f || !this.sceneryOverride()) return f;
-        return {
+        if (!f) return f;
+        if (this.sceneryOverride()) return {
             ...f,
             scene: this.scenerySource === 'library' && this.scenerySelection ? theaterLibraryImage(this.scenerySelection.id) : '',
-            manualSceneName: this.scenerySource === 'library' ? this.scenerySelection?.name : undefined
+            manualSceneName: this.scenerySource === 'library' ? this.scenerySelection?.name : undefined,
+            nativeLighting: false
         };
+        if (f.sceneKey === 'none') return f;
+        const id = f.scene.match(/\/api\/v1\/images\/([\w-]+)(?:$|[?#])/)?.[1] || '';
+        const fromKey = this.resolveStoryScene(this.chatId, f.sceneKey || id), known = fromKey && (!id || fromKey.id === id || Object.values(fromKey.variants || {}).includes(id)) ? fromKey : this.resolveStoryScene(this.chatId, id);
+        if (!known?.variants || !known.key) return f;
+        const art = this.sceneryArt(this.activeArt()), mood = this.mood(f, art), weather = art.fxMode === 'manual' ? '' : f.fx?.weather?.effect || '';
+        const resolved = castLocationImage({
+            key: known.key,
+            id: known.id,
+            name: known.name || known.key,
+            aliases: [],
+            variants: known.variants
+        }, mood?.key, weather);
+        return resolved ? {
+            ...f,
+            scene: theaterLibraryImage(resolved.id),
+            nativeLighting: resolved.nativeLighting,
+            locationVariant: true
+        } : f;
     }
     sceneryArt(art) {
         if (this.scenerySource === 'none') return {
@@ -40167,10 +44588,24 @@ function setup(ctx) {
     }
 }
 function setupStudio(ctx) {
+    const backgroundActivity = new CastBackgroundActivityTracker();
     const removeStyle = ctx.dom.addStyle(STYLES + "\n" + CAST_PRESENTATION_CSS);
     let currentTheme = storedStudioTheme();
     let appearance = storedStudioAppearance();
-    let behavior = storedStudioBehavior();
+    let behavior = {
+        ...storedStudioBehavior(),
+        autoOptimize: false,
+        webpQuality: 95
+    };
+    let retentionRequestId = "";
+    let confirmedRetention = behavior.skipSwarmSave;
+    let optimizationRequestId = "";
+    let optimizationSequence = 0, confirmedOptimizationSequence = 0;
+    const optimizationPending = new Map();
+    let confirmedOptimization = {
+        autoOptimize: behavior.autoOptimize,
+        webpQuality: behavior.webpQuality
+    };
     appearance.customCss = sanitizeCustomCss(appearance.customCss);
     if (studioAppearanceIsCustom(appearance)) currentTheme = "custom";
     let drawerCards = null;
@@ -40232,6 +44667,7 @@ function setupStudio(ctx) {
             stripUserOnlyLoraStack: value?.stripUserOnlyLoraStack === true,
             autoPrintCharacterPositive: value?.autoPrintCharacterPositive === true,
             autoFinalizeInline: value?.autoFinalizeInline === true,
+            inlineFinalizeRecipe: inlineFinalizeRecipeName(value?.inlineFinalizeRecipe),
             deleteExpressionDrafts: value?.deleteDrafts ?? behavior.deleteExpressionDrafts,
             requiredImageMin: range.min,
             requiredImageMax: range.max,
@@ -40241,7 +44677,32 @@ function setupStudio(ctx) {
         };
     };
     const updateBehavior = (next)=>{
+        const previous = behavior;
         applyBehaviorState(next);
+        if (next.skipSwarmSave !== previous.skipSwarmSave) {
+            retentionRequestId = createRequestId();
+            ctx.sendToBackend({
+                type: "set_output_retention",
+                requestId: retentionRequestId,
+                skipSwarmSave: next.skipSwarmSave
+            });
+        }
+        const optimizationChanged = next.autoOptimize !== previous.autoOptimize || next.webpQuality !== previous.webpQuality;
+        if (optimizationChanged) {
+            optimizationRequestId = createRequestId();
+            optimizationPending.set(optimizationRequestId, ++optimizationSequence);
+            ctx.sendToBackend({
+                type: "set_output_optimization",
+                requestId: optimizationRequestId,
+                autoOptimize: next.autoOptimize,
+                webpQuality: next.webpQuality
+            });
+        }
+        if ((next.skipSwarmSave !== previous.skipSwarmSave || optimizationChanged) && Object.keys(next).every((key)=>[
+                "skipSwarmSave",
+                "autoOptimize",
+                "webpQuality"
+            ].includes(key) || next[key] === previous[key])) return;
         ctx.sendToBackend({
             type: "set_tag_automation",
             requestId: createRequestId(),
@@ -40257,6 +44718,7 @@ function setupStudio(ctx) {
                 stripUserOnlyLoraStack: behavior.stripUserOnlyLoraStack,
                 autoPrintCharacterPositive: behavior.autoPrintCharacterPositive,
                 autoFinalizeInline: behavior.autoFinalizeInline,
+                inlineFinalizeRecipe: behavior.inlineFinalizeRecipe,
                 deleteDrafts: behavior.deleteExpressionDrafts,
                 requiredImageMin: behavior.requiredImageMin,
                 requiredImageMax: behavior.requiredImageMax,
@@ -40290,7 +44752,7 @@ function setupStudio(ctx) {
             throw error;
         }
         activeModal = modal;
-        activeStudio = new StudioController(ctx, modal, selectTheme, updateAppearance, behavior, updateBehavior, miniplayer);
+        activeStudio = new StudioController(ctx, modal, selectTheme, updateAppearance, behavior, updateBehavior, miniplayer, backgroundActivity, initialView === "library");
         activeStudio.setAppearance(appearance);
         activeStudio.setTheme(currentTheme);
         activeStudio.setBehavior(behavior);
@@ -40359,7 +44821,10 @@ function setupStudio(ctx) {
                 attrs: {
                     request: "generate"
                 },
-                removeFromMessage: true
+                removeFromMessage: true,
+                ...(ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? {
+                    displaySlot: (payload)=>taggedImages?.displaySlot(payload)
+                } : {}
             }, (payload)=>taggedImages?.handleTag(payload));
             unregisterParserTagInterceptor = registerTagInterceptor.call(ctx.messages, {
                 tagName: "swarm-image",
@@ -40389,7 +44854,7 @@ function setupStudio(ctx) {
             miniplayer = new MiniPlayerController(ctx, widget, ()=>openStudio("studio"), ()=>openStudio("library"), (image)=>{
                 openStudio("studio");
                 activeStudio?.requestUpscaleFromToolkit(image);
-            }, ()=>activeStudio?.exportDraft() || null, behavior, updateBehavior, ()=>theater.open());
+            }, ()=>activeStudio?.exportDraft() || null, behavior, updateBehavior, ()=>theater.open(), backgroundActivity);
             miniplayer.setAppearance(appearance);
         } catch  {
             miniplayer = null;
@@ -40439,7 +44904,7 @@ function setupStudio(ctx) {
         });
     };
     visualsButton.addEventListener("click", ()=>showDrawerVisuals(true));
-    const theaterButton = element("button", "ss-button");
+    const theaterButton = element("button", "ss-button ss-launcher-theater-button");
     theaterButton.innerHTML = `<span class="ss-launcher-action-content">${THEATER_ICON}<span>Story Theater</span></span>`;
     theaterButton.addEventListener("click", ()=>theater.open());
     launcherActions.append(launchButton, libraryButton, visualsButton, theaterButton);
@@ -40479,6 +44944,57 @@ function setupStudio(ctx) {
         if (backendError) {
             reportStudioError(`Backend ${String(payload?.type || "message")}`, backendError, payload);
         }
+        if (payload?.type === "bootstrap_result" && typeof payload?.data?.skipSwarmSave === "boolean" && !retentionRequestId) {
+            confirmedRetention = payload.data.skipSwarmSave;
+            applyBehaviorState({
+                ...behavior,
+                skipSwarmSave: confirmedRetention
+            });
+        }
+        if (payload?.type === "output_retention_result" && typeof payload?.data?.skipSwarmSave === "boolean") {
+            confirmedRetention = payload.data.skipSwarmSave;
+            if (!retentionRequestId || payload.requestId === retentionRequestId) {
+                retentionRequestId = "";
+                applyBehaviorState({
+                    ...behavior,
+                    skipSwarmSave: confirmedRetention
+                });
+            }
+        }
+        if (payload?.type === "studio_error" && retentionRequestId && payload.requestId === retentionRequestId) {
+            retentionRequestId = "";
+            applyBehaviorState({
+                ...behavior,
+                skipSwarmSave: confirmedRetention
+            });
+        }
+        const optimization = payload?.type === "bootstrap_result" ? payload.data?.outputOptimization : payload?.type === "output_optimization_result" ? payload.data : null;
+        if (optimization && typeof optimization.autoOptimize === "boolean" && Number.isInteger(optimization.webpQuality) && optimization.webpQuality >= 70 && optimization.webpQuality <= 100) {
+            const bootstrap = payload.type === "bootstrap_result", sequence = bootstrap ? 0 : optimizationPending.get(payload.requestId);
+            if (!bootstrap) optimizationPending.delete(payload.requestId);
+            if (sequence !== undefined && sequence >= confirmedOptimizationSequence) {
+                confirmedOptimizationSequence = sequence;
+                confirmedOptimization = {
+                    autoOptimize: optimization.autoOptimize,
+                    webpQuality: optimization.webpQuality
+                };
+            }
+            if (payload.requestId === optimizationRequestId) optimizationRequestId = "";
+            if (!optimizationRequestId && (bootstrap || sequence !== undefined)) applyBehaviorState({
+                ...behavior,
+                ...confirmedOptimization
+            });
+        }
+        if (payload?.type === "studio_error" && optimizationPending.has(payload.requestId)) {
+            optimizationPending.delete(payload.requestId);
+            if (payload.requestId === optimizationRequestId) {
+                optimizationRequestId = "";
+                applyBehaviorState({
+                    ...behavior,
+                    ...confirmedOptimization
+                });
+            }
+        }
         if (payload?.type === "bootstrap_result" && payload?.data?.tagAutomation) {
             applyBehaviorState(behaviorFromServer(payload.data.tagAutomation));
         }
@@ -40506,6 +45022,7 @@ function setupStudio(ctx) {
     const unsubscribeProgress = subscribeToImageEvent("IMAGE_GEN_PROGRESS", (payload)=>{
         miniplayer?.onImageGenerationEvent("progress", payload);
         activeStudio?.onImageGenerationEvent("progress", payload);
+        taggedImages?.onImageGenerationProgress(payload);
     });
     const unsubscribeComplete = subscribeToImageEvent("IMAGE_GEN_COMPLETE", (payload)=>{
         miniplayer?.onImageGenerationEvent("complete", payload);
@@ -40554,4 +45071,4 @@ function setupStudio(ctx) {
         removeStyle();
     };
 }
-export { defaultStudioBehavior, studioNativePreset, nativeImageGenAvailable, upsertStudioNativePreset, studioCharacterImageAction, studioUploadAvatar, studioAvatarCropRect, sanitizeGenerationRecipe, sanitizeStudioDefaults, sanitizeRenderStyles, resolveGenerationConfig, recipeParameters, normalizeWorkspaceState, StudioFinalizeWorkspace, finalizeStage, finalizeRecipe, finalizeComparison, combineAnimaReferences, StudioEditWorkspace, editWand, editCombineSelection, editMorph, editFeather, editClearPixels, editDespill, editPushPixels, StudioController, StudioRecoveryController, TaggedImageController, MiniPlayerController, StudioCastWorkspace, StudioCastNarrative, castLiteralSource, cleanCastLibrary, castPrompt, renderCastTags, castDialogue, castLibraryForChat, castWardrobes, castActiveWardrobes, castWardrobeLifecycle, castWardrobeView, castMergeWardrobe, castMoveWardrobeAssets, castResolveWardrobe, castRenderIslands, castCreateWardrobe, castRegistryKey, castRegistryEntries, castRegistryReconcile, castRegistryAttach, castRegistryCopyOutfit, castRegistryCompatible, expressionAlternateLabel, stageCueProject, cleanStageDirection, cleanStageDirectionStore, effectiveStageDirection, stageDirectionProtocol, stageDirectionState, stageDirectionInsert, theaterCueParse, theaterLiveUnits, unpackExpressionImages, openCharacterExpressions, CAST_PRESENTATION_ENTRIES, CAST_COMPOSITIONS, CAST_PRESENTATION_CSS, castPresentationTemplate, CAST_ATMOSPHERES, cleanCastAtmosphereSettings, castAtmosphereVisual, applyPresetPrompt, applyPresetStackPrompts, applySwarmPresetTokens, createRequestId, bindRequestUuid, dimensionsForAspect, fitAspectWithin, inferModelFamily, inheritQuickGenerationParameters, isWorkflowCoreParameter, loraFolderPath, lorasFromSwarmPreset, matchesKeywordQuery, modelSignalsCompatible, normalizeRequiredImageRange, outputLibraryPageSize, setOutputLibraryView, quickGenerationParameters, reportStudioError, sanitizeCustomCss, serializeSwarmPresetList, swarmImageProtocolExample, StoryTheaterController, theaterSequence, theaterSnapshot, setup,  };
+export { defaultStudioBehavior, studioNativePreset, nativeImageGenAvailable, upsertStudioNativePreset, studioCharacterImageAction, studioUploadAvatar, studioAvatarCropRect, sanitizeGenerationRecipe, sanitizeStudioDefaults, sanitizeRenderStyles, resolveGenerationConfig, recipeParameters, normalizeWorkspaceState, StudioFinalizeWorkspace, finalizeStage, finalizeRecipe, finalizeComparison, combineAnimaReferences, StudioEditWorkspace, editWand, editCombineSelection, editMorph, editFeather, editClearPixels, editDespill, editPushPixels, editPaintPixel, editBrushCoverage, editTipCoverage, editGradientFraction, editSmudgeRegion, editPenSplit, editPenPath, editClonePixel, editExtensionMask, editOutpaintMask, editCanvasFits, editCanvasOffset, editTransformMask, StudioController, StudioRecoveryController, TaggedImageController, MiniPlayerController, StudioCastWorkspace, StudioCastNarrative, castLiteralSource, cleanCastLibrary, castPrompt, renderCastTags, castDialogue, castLibraryForChat, castWardrobes, castActiveWardrobes, castWardrobeLifecycle, castWardrobeView, castMergeWardrobe, castMoveWardrobeAssets, castResolveWardrobe, castRenderIslands, castCreateWardrobe, castRegistryKey, castRegistryEntries, castRegistryReconcile, castRegistryAttach, castRegistryCopyOutfit, castRegistryCompatible, expressionAlternateLabel, stageCueProject, cleanStageDirection, cleanStageDirectionStore, effectiveStageDirection, stageDirectionProtocol, stageDirectionState, stageDirectionInsert, theaterCueParse, theaterLiveUnits, unpackExpressionImages, openCharacterExpressions, CAST_PRESENTATION_ENTRIES, CAST_COMPOSITIONS, CAST_PRESENTATION_CSS, castPresentationTemplate, CAST_ATMOSPHERES, cleanCastAtmosphereSettings, castAtmosphereVisual, castLocationImage, castLocationImageIds, applyPresetPrompt, applyPresetStackPrompts, applySwarmPresetTokens, createRequestId, bindRequestUuid, dimensionsForAspect, fitAspectWithin, inferModelFamily, inheritQuickGenerationParameters, isWorkflowCoreParameter, loraFolderPath, lorasFromSwarmPreset, matchesKeywordQuery, modelSignalsCompatible, normalizeRequiredImageRange, outputLibraryPageSize, setOutputLibraryView, quickGenerationParameters, reportStudioError, sanitizeCustomCss, serializeSwarmPresetList, swarmImageProtocolExample, StoryTheaterController, theaterSequence, theaterSnapshot, setup,  };

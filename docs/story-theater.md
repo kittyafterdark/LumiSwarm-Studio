@@ -51,4 +51,6 @@ Lumiverse's virtualizer mounts only a subset of the conversation. Theater captur
 
 A late-hydrating Cast card can refresh the projection when the same window remains mounted. A chat switch, edit, swipe or deletion closes playback to avoid stale projections. Live reply streaming and composing inside Theater are not implemented. If a host version exposes a message body that cannot be identified safely, that message is skipped and reported in the header. Custom HTML components requiring scripts, external styles or interactive state may not reproduce faithfully; use the original chat for interaction.
 
+Pocket inline cards: Theater retains the visual data selectors used by the open Pocket shadow renderer, along with its stylesheet, and presents phone arrivals in their complete readable state. It does not copy action identifiers or activate Pocket controls. Other extensions may need their own visual compatibility coverage.
+
 The source nodes remain in the chat. Theater copies permitted markup into its own dialog; it does not mutate message text, run HTML actions, dispatch backend generation, or create assets. No extra manifest permissions are needed. See [validation](story-theater-validation.md).

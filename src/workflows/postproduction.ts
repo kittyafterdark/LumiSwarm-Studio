@@ -8,7 +8,7 @@ function finalizeLease(userId:string|undefined,workspace:unknown,ids:unknown,rel
   if(entries.size>=20&&!entries.has(key))return
   const entry=entries.get(key)||{ids:new Set<string>(),expires:now};if(Array.isArray(ids))for(const id of ids){if(entry.ids.size>=256)break;if(typeof id==="string"&&castKey(id))entry.ids.add(id)}entry.expires=now+30*60_000;entries.set(key,entry)
 }
-function finalizeProtected(userId?:string):Set<string>{const ids=new Set<string>();for(const entry of finalizeLeases.get(userId||"")?.values()||[])if(entry.expires>Date.now())for(const id of entry.ids)ids.add(id);return ids}
+function finalizeProtected(userId?:string,exceptWorkspace=""):Set<string>{const ids=new Set<string>();for(const [workspace,entry] of finalizeLeases.get(userId||"")?.entries()||[])if(workspace!==exceptWorkspace&&entry.expires>Date.now())for(const id of entry.ids)ids.add(id);return ids}
 
 async function postNode(connection:SwarmConnection,name:string,userId?:string):Promise<JsonObject>{
   if(!spindle.permissions.has("cors_proxy"))throw new Error("Grant CORS Proxy permission to discover Comfy nodes.")
@@ -26,13 +26,13 @@ async function postCapabilities(connection:SwarmConnection,userId?:string){
   const [sam,segment,mask,ref,det,detail]=nodes
   return {samModels:postHas(sam,["model","segmentor","device","precision"])&&postHas(segment,["image","sam2_model","coordinates_positive","keep_model_loaded"])&&postHas(mask,["mask"])?postChoices(sam,"model"):[],reference:postHas(ref,["model","vae","image","ref_guidance"]),referenceEnd:postHas(ref,["ref_end"]),detailFields:Object.keys(postFields(detail)),detectors:postHas(detail,["image","bbox_detector","model","clip","vae","positive","negative","denoise"])&&postHas(det,["model_name"])?postChoices(det,"model_name").filter(name=>/^(bbox|segm)[\\/]/i.test(name)||/face|eye|hand/i.test(name)):[],upscalers:stringList(asRecord(upscale).models,500),background:bg}
 }
-async function postSource(id:string,userId?:string){
+async function postSource(id:string,userId?:string,maxSide=4096){
   if(!castKey(id)||!spindle.permissions.has("images")||!spindle.permissions.has("image_gen"))throw new Error("Select an owned Studio image and grant Images / Image Generation permissions.")
   const image=await spindle.images.get(id,{onlyOwned:true,specificity:"full",userId})
   if(!image||typeof spindle.images.readBinary!=="function")throw new Error("The original image is not available.")
   const bytes:Uint8Array=await spindle.images.readBinary(id,userId),mime=visualReferenceMime(image.mime_type)||["image/png","image/jpeg","image/webp"].find(v=>encodedImageDimensions(bytes,v))||""
   const size=encodedImageDimensions(bytes,mime)
-  if(!size||!bytes.length||size.width<1||size.height<1||Math.max(size.width,size.height)>4096||size.width*size.height>16_777_216||bytes.length>5_600_000)throw new Error("Use a readable PNG/JPEG/WebP up to 4096px per side and 5.6 MB for this operation.")
+  if(!size||!bytes.length||size.width<1||size.height<1||Math.max(size.width,size.height)>maxSide||size.width*size.height>16_777_216||bytes.length>5_600_000)throw new Error(`Use a readable PNG/JPEG/WebP up to ${maxSide}px per side, 16 MP and 5.6 MB for this operation.`)
   let binary="";for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192))
   return {image,...size,reference:{data:btoa(binary),mimeType:mime}}
 }
@@ -72,26 +72,26 @@ function postDetailGraph(info:JsonObject,stage:FinalizeStage,input:ReturnType<ty
   const detail=node("FaceDetailer",postDetailInputs(info,{image,model,clip,vae,positive,negative,bbox_detector:detector,guide_size:stage.detailGuide,guide_size_for:true,max_size:stage.detailMax,seed:stage.seed,steps:stage.steps,cfg:stage.cfg,sampler_name:sampler,scheduler,denoise:stage.creativity,feather:stage.detailFeather,noise_mask:true,force_inpaint:true,bbox_threshold:stage.detailThreshold,bbox_dilation:stage.detailDilation,bbox_crop_factor:stage.detailCrop,sam_detection_hint:"none",sam_dilation:0,sam_threshold:.93,sam_bbox_expansion:0,sam_mask_hint_threshold:.7,sam_mask_hint_use_negative:"False",drop_size:10,wildcard:"",cycle:stage.detailCycles,inpaint_model:false,noise_mask_feather:stage.detailFeather,tiled_encode:false,tiled_decode:false}))
   node("SaveImage",{images:detail,filename_prefix:"${prefix}"});return graph
 }
-async function postSave(result:JsonObject,input:JsonObject,sourceId:string,label:string,started:number,userId?:string){
+async function postSave(result:JsonObject,input:JsonObject,sourceId:string,label:string,started:number,userId?:string,sourceStyle?:RenderStyleReceipt){
   const id=asString(result.imageId);if(!castKey(id)||id===sourceId)throw new Error("The provider did not return a new saved output.")
   const url=asString(result.imageUrl)||`/api/v1/images/${encodeURIComponent(id)}`
-  const record=await saveGenerationRecord({...result,imageUrl:url},input,{workflow:label,initImageId:sourceId,initImageLabel:"Postproduction source"},{totalMs:Date.now()-started,prep:"",generation:"",source:"measured",resolvedPrompt:"",resolvedNegativePrompt:"",presets:[],swarmPath:"",swarmPathVerified:false,resolvedSeed:null},userId)
+  const record=await saveGenerationRecord({...result,imageUrl:url},input,{workflow:label,initImageId:sourceId,initImageLabel:"Postproduction source",renderStyle:sourceStyle?{...sourceStyle,inherited:true}:undefined},{totalMs:Date.now()-started,prep:"",generation:"",source:"measured",resolvedPrompt:"",resolvedNegativePrompt:"",presets:[],swarmPath:"",swarmPathVerified:false,resolvedSeed:null},userId)
   return {id,url,record}
 }
-async function runFinalizeStage(payload:JsonObject,controller:AbortController,progress:(p:ImageGenerationProgress)=>void,userId?:string){
+async function runFinalizeStage(payload:JsonObject,controller:AbortController,progress:(p:ImageGenerationProgress)=>void,userId?:string,surface="finalize"){
   const {signal}=controller,stage=finalizeStage(payload.stage),id=asString(payload.imageId),connection=await getConnection(asString(payload.connectionId),userId)
   signal.throwIfAborted();if(!stage.enabled||stage.kind==="despill")throw new Error("Disabled or local-only stage.")
   if(stage.kind==="upscale"||stage.kind==="cutout"){
-    await awaitGenerationTask(signal,()=>postSource(id,userId))
+    await awaitGenerationTask(signal,()=>postSource(id,userId,8192))
     const cutout=stage.kind==="cutout";if(cutout&&await inspectStudioBiRefNet(connection,userId)!=="installed")throw new Error("BiRefNet is not confirmed installed on this backend.")
-    if(!cutout&&(!stage.model||![2,3,4].includes(stage.scale)))throw new Error("Choose an installed upscaler and an integer 2–4× factor.")
-    const output=await upscaleOutput(id,connection,userId,undefined,controller,normalizeStudioUpscaleSettings(cutout?{mode:"custom",graph:JSON.stringify(builtInBackgroundGraph())}:{mode:"model",model:stage.model,factor:stage.scale}),cutout?"remove-background":undefined,progress,"finalize");if(output.id===id)throw new Error("Provider returned the original instead of a derivative.");return output
+    if(!cutout&&(!stage.model||![1,2,3,4].includes(stage.scale)))throw new Error("Choose an installed upscaler and an integer 1–4× factor.")
+    const output=await upscaleOutput(id,connection,userId,undefined,controller,normalizeStudioUpscaleSettings(cutout?{mode:"custom",graph:JSON.stringify(builtInBackgroundGraph())}:{mode:"model",model:stage.model,factor:stage.scale}),cutout?"remove-background":undefined,progress,surface);if(output.id===id)throw new Error("Provider returned the original instead of a derivative.");return output
   }
   const source=await awaitGenerationTask(signal,()=>postSource(id,userId)),original=(await loadGenerationRecords(userId)).find(r=>r.imageId===id),config=postRenderConfig(payload.config,original,connection)
   if(!config.model||!config.prompt.trim())throw new Error("Choose a checkpoint and describe the artwork before refining.")
   const width=Math.max(64,Math.round(source.width*stage.scale/8)*8),height=Math.max(64,Math.round(source.height*stage.scale/8)*8)
   if(stage.kind==="refine"&&(Math.max(width,height)>4096||width*height>16_777_216))throw new Error("Refinement dimensions exceed the 4096px / 16MP limit.")
-  let input:JsonObject={...config,userId,owner_chat_id:source.image.owner_chat_id||undefined,owner_character_id:source.image.owner_character_id||undefined,studioSurface:"finalize",studioStage:stage.kind==="detail"?"detailer_result":"refinement_result",studioParentImageId:id,parameters:{...config.parameters,width:stage.kind==="detail"?source.width:width,height:stage.kind==="detail"?source.height:height,steps:stage.steps,cfgScale:stage.cfg,denoise:stage.creativity,seed:stage.seed,referenceImages:[source.reference]}}
+  let input:JsonObject={...config,userId,owner_chat_id:source.image.owner_chat_id||undefined,owner_character_id:source.image.owner_character_id||undefined,studioSurface:surface,includeDataUrl:surface==="inline"?false:undefined,studioStage:stage.kind==="detail"?"detailer_result":"refinement_result",studioParentImageId:id,parameters:{...config.parameters,width:stage.kind==="detail"?source.width:width,height:stage.kind==="detail"?source.height:height,steps:stage.steps,cfgScale:stage.cfg,denoise:stage.creativity,seed:stage.seed,referenceImages:[source.reference]}}
   const started=Date.now()
   if(stage.kind==="detail"||stage.reference){
     const family=await resolveEffectiveCompiler("auto",config.model,connection,userId),anima=family.family.startsWith("anima")&&family.known
@@ -115,7 +115,65 @@ async function runFinalizeStage(payload:JsonObject,controller:AbortController,pr
   const result=await generateWithProgress(input,controller,await backendUuid(),userId,progress)
   // Save the effective recipe, not a generated graph or image payload.
   const recorded={...input,parameters:{...config.parameters,width:stage.kind==="detail"?source.width:width,height:stage.kind==="detail"?source.height:height,steps:stage.steps,cfgScale:stage.cfg,denoise:stage.creativity,seed:stage.seed,finalizeStage:stage}}
-  return postSave(result,recorded,id,FINALIZE_LABELS[stage.kind],started,userId)
+  return postSave(result,recorded,id,FINALIZE_LABELS[stage.kind],started,userId,original?.renderStyle)
+}
+// Snapshot the named account recipe once. Keep the original render context
+// across all stages, even if an upscale or detailer record changes its prompt.
+// No intermediate image ever becomes the chat attachment.
+async function runAttachedFinalizeRecipe(job:TaggedImageJob,connection:SwarmConnection,name:string,record:GenerationRecord|undefined,userId?:string,controller=new AbortController(),workingSourceId=job.imageId):Promise<{id:string;url:string;supersededIds:string[]}> {
+  const stored=await spindle.userStorage.getJson("finalize-recipes.json",{fallback:[],userId})
+  if(!Array.isArray(stored))throw new Error("Finalize recipe storage is corrupt.")
+  const matches=stored.map(finalizeRecipe).filter(recipe=>recipe.name===name)
+  if(matches.length!==1)throw new Error("The selected Finalize recipe is missing or ambiguous. Choose a saved recipe in Generation settings.")
+  const stages=automaticFinalizeStages(matches[0])
+  const sourceId=job.imageId, workspace=`inline-${job.id}`
+  // Use the owned draft's metadata, not the currently open Studio settings.
+  const originalInput=asRecord(job.generationInput)
+  const config=postRenderConfig({model:record?.model||originalInput.model,prompt:record?.resolvedPrompt||record?.prompt||job.prompt,negativePrompt:record?.resolvedNegativePrompt||record?.negativePrompt||job.negativePrompt,parameters:record?.parameters||originalInput.parameters},record,connection)
+  const assertOwner=async()=>{
+    controller.signal.throwIfAborted()
+    const current=(await loadTaggedImageJobs(userId)).find(item=>item.id===job.id)
+    if(removedTaggedJobs.has(job.id)||!current?.inserted||current.imageId!==sourceId||current.clientJobId!==job.clientJobId||current.messageId!==job.messageId||current.swipeId!==job.swipeId)throw new Error("The attached draft changed before Finalize completed.")
+    const target=findTaggedMessageTarget(await spindle.chat.getMessages(job.chatId),job)
+    if(!target||(cleanTaggedSwipeId(target.studioSwipeId)??0)!==(cleanTaggedSwipeId(target.swipe_id)??0)||asString(taggedImageAttachment(target,job).imageId)!==sourceId||!replaceAttachedTaggedImage(asString(target.content),job,"",asString(taggedImageAttachment(target,job).imageUrl),true).replaced)throw new Error("The original illustration is no longer selected or attached.")
+    controller.signal.throwIfAborted()
+  }
+  let working={id:workingSourceId,url:workingSourceId===sourceId?job.imageUrl:`/api/v1/images/${encodeURIComponent(workingSourceId)}`}
+  const supersededIds:string[]=[]
+  const key=generationKey(userId,job.id), ownsController=!inlineUpscaleControllers.has(key)
+  if(ownsController)inlineUpscaleControllers.set(key,controller)
+  let finished=false
+  try{
+    finalizeLease(userId,workspace,[sourceId,workingSourceId])
+    for(const [index,stage] of stages.entries()){
+      await assertOwner()
+      traceTaggedLifecycle("finalize-stage-start",job,`${index+1}/${stages.length} ${stage.kind}`,userId)
+      const output=await runFinalizeStage({imageId:working.id,connectionId:connection.id,stage,config},controller,()=>{},userId,"inline")
+      if(output.id===working.id||supersededIds.includes(output.id))throw new Error("Finalize returned a previously used image ID.")
+      supersededIds.push(working.id)
+      working={id:output.id,url:output.url}
+      finalizeLease(userId,workspace,[working.id])
+      traceTaggedLifecycle("finalize-stage-complete",job,`${index+1}/${stages.length} ${stage.kind}`,userId)
+      // Refine/detail stages do not automatically inherit library folders.
+      try{const folder=(await loadOutputFolders(userId)).find(item=>item.id!==FAVORITES_FOLDER_ID&&item.imageIds.includes(sourceId));if(folder)await moveOutputToFolder(working.id,folder.id,userId)}catch(error){spindle.log.warn(`Could not file Finalize stage: ${String(error)}`)}
+    }
+    await assertOwner()
+    if(matches[0].optimizeWebp){
+      const delivery=await optimizeDeliveryImage(working.id,userId,true,controller.signal)
+      if(delivery.optimized){working={id:delivery.id,url:delivery.url};finalizeLease(userId,workspace,[working.id])}
+    }
+    await assertOwner()
+    finished=true
+    return {...working,supersededIds}
+  }catch(error){
+    traceTaggedLifecycle(controller.signal.aborted?"finalize-recipe-stopped":"finalize-recipe-failed",job,undefined,userId)
+    throw error
+  }finally{
+    if(ownsController&&inlineUpscaleControllers.get(key)===controller)inlineUpscaleControllers.delete(key)
+    // Keep the successful chain protected until the caller finishes its
+    // attachment compare-and-swap. Failures release their temporary lease.
+    if(!finished)finalizeLease(userId,workspace,[],true)
+  }
 }
 function postSamGraph(model:string,point:{x:number;y:number},device:string):JsonObject{return {
   "1":{class_type:"SwarmLoadImageB64",inputs:{image_base64:"${init_image}"}},

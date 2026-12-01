@@ -18,13 +18,11 @@ Other processing sources have separate opt-ins for upscale, inpaint and backgrou
 
 Metadata-mode grace period defaults to seven days and can be configured from zero to 365 days. Use zero to inspect newly generated fixtures/jobs; it still authorizes no deletion. The stage settings act on saved outputs only and do not alter generation metadata or existing expression donotsave behavior.
 
-## Lumi native no-save option
+## Global Lumi-only output storage (alpha.17.31)
 
-LumiSwarm Settings → Generation → Swarm originals → Generate without saving a Swarm original. Initially off. This merges donotsave=true into the native Swarm raw override and is carried with the existing saved generation profile. Turning it off removes that flag without dropping other raw fields. Restoring a profile restores the toggle from the raw override.
+Settings → Generation → Output storage → Keep Studio outputs only in Lumiverse. Initially off; an enabled legacy profile flag is migrated before profile replacement or on bootstrap. The per-account preference is saved separately from generation profiles, and is applied at the shared provider dispatch boundary to all Studio surfaces, including automatic inline illustrations, Cast, Quick Create, inpaint and every provider-side Finalize stage. Changing it does not alter the saved raw JSON. The explicit off setting overrides old raw no-save flags; local edits and the separate native Genesis draft-retention opt-in remain intact.
 
-Native Swarm returns image data, which the checked Lumiverse provider accepts directly and persists through its ordinary image-generation path. Provenance records mark studio_storage=lumi_only and leave the physical Swarm path empty/unverified. No additional persistent copy is introduced. The option does not mean deleting the Lumi copy, disabling the Lumi library, or retroactively removing prior Swarm files.
-
-Custom Comfy workflows own their save nodes. When donotsave is requested with a custom workflow, the extension reports that limitation before generation instead of claiming that a workflow will skip saving. Disable the native no-save option or change that workflow's save behavior separately. No Lumiverse core files changed.
+Swarm's T2I API returns transient image data when `donotsave` is true, and the Lumiverse provider accepts and persists that data normally. Native no-save records use `studio_storage=lumi_only` and no verified physical Swarm path. The global setting also sends the flag with Swarm raw/saved Comfy workflows. Arbitrary graph nodes can independently save files, so those records use `swarm_no_save_requested`, not `lumi_only`. Direct Comfy workflow transport bypasses the Swarm save callback and remains `workflow_managed`. Graphs are not rewritten. Provider-specific presets or save nodes can still affect retention; this is not a file-system guarantee or a cleanup feature. No previously saved files are deleted. No core files changed.
 
 ## Verification
 

@@ -36,7 +36,7 @@ Requests carry unique IDs and only matching responses update the editor. While l
 
 Open **Model prompt overrides** to customize positive or negative prompts for any of the six concrete compiler families. Blank values inherit the corresponding shared prompt; Anima variants can inherit Anima base. These are optional overrides, not separate identities. Native activation and visual enablement make an entry eligible, but the scene plan must explicitly reference it before it contributes. Check **Inspect request & compiled prompt** on an inline image for selection and rejection diagnostics. See [scope, precedence and migration](prompt-compilers/visual-lore.md).
 
-Manual generation selection is available through **Use in Generate** on a saved, enabled identity. The sticky selection tray spans books, shows the total, and provides Clear and Open Generate. Generate displays a book icon with a grouped provenance popover. See [Manual Lore](prompt-compilers/manual-lore.md). True subject-local LoRA conditioning and MOSS layout transport remain deferred.
+Manual generation selection is available through **Use in Generate** on a saved, enabled identity. The sticky selection tray spans books, shows the total, and provides Clear and Open Generate. Generate displays a book icon with a grouped provenance popover. See [Manual Lore](prompt-compilers/manual-lore.md). True subject-local LoRA conditioning remains deferred. Structured MOSS BBox and native JSON layout transport are implemented for supported inline/Pocket packets; manual and Lore prompts retain their caption-oriented path. See [MOSS compiler](prompt-compilers/moss.md).
 
 ## Verification
 

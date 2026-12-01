@@ -9,6 +9,8 @@ interface TaggedImageJobView {
   key: string
   tagFingerprint?: string
   packetFingerprint?: string
+  authoredPacketFingerprint?: string
+  displayRatio?: number
   chatId: string
   messageId: string
   slot: string
@@ -106,6 +108,8 @@ function inlineRequestSlot(tag: { attrs: Record<string, string>; content: string
     || `image-${widgetKeyHash(inlinePacketIdentity(tag)).slice(0, 6)}`
 }
 
+const INLINE_PREVIEW_CHARACTER_BUDGET = 12_000_000
+
 class TaggedImageController {
   private readonly ctx: FrontendContext
   private readonly openStudioWithPrompt: (prompt: string, negativePrompt: string) => void
@@ -137,13 +141,20 @@ class TaggedImageController {
   private readonly recoveredJobs = new Set<string>()
   private urlActionObserver: MutationObserver | null = null
   private readonly urlActionJobs = new Set<string>()
-  private readonly urlActions = new Map<string, { image: HTMLImageElement; button: HTMLButtonElement; events: AbortController; resize?: ResizeObserver }>()
+  private readonly seenUrlImages = new Set<string>()
+  private readonly urlActions = new Map<string, { image: HTMLImageElement; button: HTMLButtonElement; events: AbortController; resize?: ResizeObserver; visibilityObserver?: MutationObserver }>()
   private urlActionFrame = 0
   private closeImageMenu: (() => void) | null = null
   private readonly streams = new Map<string, InlineTagStream>()
   private readonly terminalStreams = new Map<string, InlineTagStream>()
   private hydrationTimers = new Map<string, number>()
   private destroyed = false
+  private readonly previewFrames = new Map<string, string>()
+  private previewObserver: MutationObserver | null = null
+  private readonly previewSelector: string
+  private previewFrame = 0
+  private readonly previewNodes = new Set<HTMLElement>()
+  private readonly previewSurfaces = new WeakMap<HTMLElement, { image: HTMLImageElement; empty: HTMLElement }>()
   private promptDiagnostics: HTMLDialogElement | null = null
 
   private eventClosest<T extends HTMLElement>(
@@ -226,6 +237,12 @@ class TaggedImageController {
     private readonly editInlineImage?: (action: "inpaint" | "replace" | "artwork", target: StudioInlineImageTarget) => void,
   ) {
     this.ctx = ctx
+    // Lumiverse registers interceptors under the installation ID, not the
+    // manifest identifier. Match only our own anchors, including UUID installs.
+    const owner: string = typeof ctx.host?.extensionInstallationId === "string" && ctx.host.extensionInstallationId
+      ? ctx.host.extensionInstallationId : "swarm_studio"
+    const escapedOwner = owner.replace(/[\x00-\x1f\x7f"\\]/g, char => `\\${char.charCodeAt(0).toString(16)} `)
+    this.previewSelector = `[data-spindle-tag-display="${escapedOwner}"]`
     this.behavior = { ...behavior }
     this.openStudioWithPrompt = openStudioWithPrompt
     this.openQuickCreateWithPrompt = openQuickCreateWithPrompt
@@ -238,6 +255,21 @@ class TaggedImageController {
         const cleanup = this.ctx.events?.on?.(name, (payload: any) => this.onSelectionEvent(name, payload))
         if (typeof cleanup === "function") this.selectionCleanups.push(cleanup)
       } catch { /* Older hosts may not expose all selection events. */ }
+    }
+    if ((this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 && typeof MutationObserver !== "undefined") {
+      this.previewObserver = new MutationObserver(records => {
+        // Ignore changes to Studio panels, Locket and unrelated application UI.
+        const selector = this.previewSelector
+        const containsSlot = (node: Node) => node instanceof Element && (node.matches(selector) || !!node.querySelector(selector))
+        if (records.some(record => containsSlot(record.target) || [...record.addedNodes, ...record.removedNodes].some(containsSlot))) {
+          this.sourceSnapshot = null
+          this.scheduleInlinePreviews()
+        }
+      })
+      this.previewObserver.observe(document.body, { childList: true, subtree: true,
+        attributes: true, attributeFilter: ["data-spindle-tag-display-key", "data-spindle-tag-streaming", "data-spindle-tag-swipe", "data-message-id"] })
+      document.addEventListener("lumiverse:message-content-layout", this.onPreviewLayout)
+      this.scheduleInlinePreviews()
     }
     for (const name of ["GENERATION_STARTED", "GENERATION_IN_PROGRESS", "STREAM_TOKEN_RECEIVED", "GENERATION_ENDED", "GENERATION_STOPPED"]) {
       try {
@@ -262,6 +294,7 @@ class TaggedImageController {
     // Stable generation identity bridges the provisional and committed IDs.
     // No optimistic widget is mounted against a synthetic message ID.
     stream.requests.set(slot, tag)
+    this.scheduleInlinePreviews()
     try {
       this.ctx.sendToBackend({ type: "tag_generate", requestId: createRequestId(), chatId: stream.chatId,
         messageId: stream.owner, generationId: stream.id, swipeId: stream.swipeId, ...tag, isStreaming: true })
@@ -270,6 +303,7 @@ class TaggedImageController {
 
   private onStreamEvent(name: string, payload: any): void {
     if (this.destroyed) return
+    if (name !== "STREAM_TOKEN_RECEIVED") this.scheduleInlinePreviews()
     const chatId = String(payload?.chatId || payload?.chat_id || "")
     const id = String(payload?.generationId || "")
     if (!id || !chatId || (chatId !== this.ctx.getActiveChat?.()?.chatId && !this.streams.has(id) && !this.terminalStreams.has(id))) return
@@ -391,11 +425,215 @@ class TaggedImageController {
 
   setBehavior(behavior: StudioBehavior): void {
     this.behavior = { ...behavior }
+    if (!behavior.liveInlinePreviews || !behavior.tagAutoGenerate) {
+      this.previewFrames.clear()
+      for (const node of this.previewNodes) this.hidePreviewNode(node)
+    }
+    this.scheduleInlinePreviews()
+  }
+
+  // Called synchronously by the host's display transformation. No writes,
+  // dispatch, source mutation or provider interaction may occur here.
+  displaySlot(payload: import("lumiverse-spindle-types").SpindleMessageTagDisplaySlotPayload): import("lumiverse-spindle-types").SpindleMessageTagDisplaySlot | null {
+    if (this.destroyed || !this.behavior.liveInlinePreviews || !this.behavior.tagAutoGenerate || payload?.isUser
+        || payload.chatId !== this.ctx.getActiveChat?.()?.chatId || this.swipeIndex(payload.displaySwipeIndex) === undefined) return null
+    const tag = inlineStreamTags(String(payload.fullMatch || ""))[0]
+    if (!tag || String(tag.attrs.output || "").toLowerCase().trim() === "url") return null
+    const slot = inlineRequestSlot(tag), fingerprint = widgetKeyHash(inlinePacketIdentity(tag))
+    const pool = payload.isStreaming ? [...this.streams.values()] : [...this.terminalStreams.values()]
+    const streams = pool.filter(stream => !stream.background && (!stream.stopped || stream.terminalMessageId === payload.messageId) && stream.chatId === payload.chatId
+      && (stream.swipeId === undefined || stream.swipeId === payload.displaySwipeIndex)
+      && (stream.target === payload.messageId || stream.owner === payload.messageId || (!!payload.messageId && stream.aliases.has(payload.messageId))
+        || (!stream.target && stream.requests.has(slot) && inlinePacketIdentity(stream.requests.get(slot)!) === inlinePacketIdentity(tag))))
+    // Include the live generation when known so even identical re-rolls at
+    // the same message/index cannot inherit an old shadow-root preview.
+    const scope = streams.length === 1 ? widgetKeyHash(streams[0].id) : ""
+    const aspect = /^(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9)$/.test(tag.attrs.aspect || "") ? tag.attrs.aspect : "4:3"
+    const [x,y] = aspect.split(":").map(Number)
+    return { key: `${slot}:${fingerprint}:${scope}`, aspectRatio: x / y }
+  }
+
+  private scheduleInlinePreviews(): void {
+    if (!this.previewObserver || this.destroyed || this.previewFrame) return
+    this.previewFrame = window.requestAnimationFrame(() => {
+      this.previewFrame = 0
+      this.syncInlinePreviews()
+    })
+  }
+
+  private onPreviewLayout = (event: Event): void => {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const selector = this.previewSelector
+    if (target.matches(selector) || target.querySelector(selector)
+        || [...(target.matches('[data-lumiverse-html-island]') ? [target] : []), ...target.querySelectorAll('[data-lumiverse-html-island]')]
+          .some(island => island.shadowRoot?.querySelector(selector))) this.scheduleInlinePreviews()
+  }
+
+  private previewRoots(): (Document | ShadowRoot)[] {
+    return [document, ...Array.from(document.querySelectorAll('[data-lumiverse-html-island]')).flatMap(island => island.shadowRoot ? [island.shadowRoot] : [])]
+  }
+
+  private previewAnchors(): HTMLElement[] {
+    return this.previewRoots().flatMap(root => Array.from(root.querySelectorAll<HTMLElement>(this.previewSelector)))
+  }
+
+  private previewNodeScope(node: HTMLElement): boolean {
+    const chatId = node.dataset.spindleTagChat, messageId = node.dataset.spindleTagMessage
+    const swipeText = node.dataset.spindleTagSwipe
+    if (!chatId || !messageId || swipeText === undefined || !/^\d+$/.test(swipeText)
+        || chatId !== this.ctx.getActiveChat?.()?.chatId) return false
+    const root = node.getRootNode()
+    const owner = node.closest<HTMLElement>("[data-message-id]") || (root instanceof ShadowRoot ? root.host.closest<HTMLElement>("[data-message-id]") : null)
+    if (!owner || owner.dataset.messageId !== messageId) return false
+    const swipe = Number(swipeText), eventMessage = this.selectedMessages.get(`${chatId}:${messageId}`)
+    if (eventMessage?.content === null || (this.swipeIndex(eventMessage?.swipe_id) !== undefined && eventMessage.swipe_id !== swipe)) return false
+    const selected = this.selectedMessage(chatId, messageId)
+    return this.swipeIndex(selected?.swipe_id) === undefined || selected.swipe_id === swipe
+  }
+
+  private previewJob(node: HTMLElement): TaggedImageJobView | undefined {
+    const chatId = node.dataset.spindleTagChat, messageId = node.dataset.spindleTagMessage
+    const swipeText = node.dataset.spindleTagSwipe
+    if (!chatId || !messageId || !this.previewNodeScope(node)) return
+    const swipe = Number(swipeText)
+    const [slot, fingerprint, scope] = (node.dataset.spindleTagDisplayKey || "").split(":")
+    if (!slot || !fingerprint) return
+    const streaming = node.dataset.spindleTagStreaming === "true"
+    const selected = this.selectedMessage(chatId, messageId)
+    if (!streaming && selected?.content === null) return
+    const candidates = [...this.jobs.values()].filter(job => {
+      if (this.removedJobs.has(job.id) || job.chatId !== chatId || job.slot !== slot || job.output === "url"
+          || (job.swipeId !== undefined && job.swipeId !== swipe)
+          || (job.packetFingerprint !== fingerprint && job.authoredPacketFingerprint !== fingerprint)) return false
+      if (streaming) {
+        if (!job.generationId) return false
+        const stream = this.streams.get(job.generationId) || this.terminalStreams.get(job.generationId)
+        if (!stream || stream.background || (scope && scope !== widgetKeyHash(stream.id)) || stream.chatId !== chatId
+            || (stream.swipeId !== undefined && stream.swipeId !== swipe)) return false
+        // Only the current, exact streamed request may paint this anchor.
+        // A synthetic reservation is never permission to paint another row.
+        const packet = stream.requests.get(slot)
+        return !!packet && widgetKeyHash(inlinePacketIdentity(packet)) === fingerprint
+          && (stream.target === messageId || stream.aliases.has(messageId) || stream.owner === messageId)
+          && (job.messageId === messageId || stream.owner === job.messageId || stream.aliases.has(job.messageId))
+          && (!stream.stopped || (stream.terminalMessageId === messageId && ![...this.streams.values()].some(other => other.chatId === chatId && !other.background)))
+          && ![...this.streams.values()].some(other => other.id !== stream.id && other.chatId === chatId
+              && (other.target === messageId || other.aliases.has(messageId)) && (other.swipeId === undefined || other.swipeId === swipe))
+      }
+      // Persisted prose must agree with the exact packet and selected swipe.
+      // Awaiting-source drafts can paint only the live scoped anchor above.
+      return job.messageId === messageId && !job.awaitingSource && job.swipeId === swipe && !!selected
+        && (this.isSelected(job) || (job.inserted && inlineStreamTags(String(selected.content || "")).some(tag =>
+          inlineRequestSlot(tag) === slot && widgetKeyHash(inlinePacketIdentity(tag)) === fingerprint)))
+    })
+    return candidates.length === 1 ? candidates[0] : undefined
+  }
+
+  private previewSource(job: TaggedImageJobView): string {
+    if (job.status === "ready" && job.imageUrl) {
+      try { const url = new URL(job.imageUrl, window.location.href); if (["http:", "https:"].includes(url.protocol)) return url.href } catch { /* keep placeholder */ }
+    }
+    return this.previewFrames.get(job.clientJobId) || ""
+  }
+
+  private cacheInlinePreview(payload: any): void {
+    if (!this.previewObserver || !this.behavior.liveInlinePreviews || !this.behavior.tagAutoGenerate) return
+    const id = String(payload.clientJobId || ""), preview = payload.data?.preview
+    if (!id || typeof preview !== "string" || !preview) return
+    const report = (accepted: boolean, reason: string) => {
+      if (payload.data?.phase !== "Image available · processing batch…") return
+      try { this.ctx.sendToBackend({ type: "inline_preview_status", clientJobId: id, accepted, reason, previewCharacters: preview.length }) } catch { /* Diagnostics must not interrupt rendering. */ }
+    }
+    if (preview.length > INLINE_PREVIEW_CHARACTER_BUDGET) { report(false, "size"); return }
+    if (!/^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(preview)) { report(false, "format"); return }
+    if (![...this.jobs.values()].some(job => job.clientJobId === id && job.output !== "url" && job.chatId === this.ctx.getActiveChat?.()?.chatId
+          && (job.status === "queued" || job.status === "generating"))) { report(false, "scope"); return }
+    if (this.previewFrames.get(id) === preview) { report(true, "unchanged"); return }
+    this.previewFrames.delete(id); this.previewFrames.set(id, preview)
+    let chars = [...this.previewFrames.values()].reduce((sum, frame) => sum + frame.length, 0)
+    while (this.previewFrames.size > 6 || chars > INLINE_PREVIEW_CHARACTER_BUDGET) {
+      const first = this.previewFrames.keys().next().value!
+      chars -= this.previewFrames.get(first)!.length; this.previewFrames.delete(first)
+    }
+    report(true, "cached")
+    this.scheduleInlinePreviews()
+  }
+
+  // Same native progress channel as Locket; exact active attempt lookup and
+  // frame validation remain in cacheInlinePreview. Completion is exclusively
+  // driven by the durable tagged job state, never by a native preview event.
+  onImageGenerationProgress(payload: any): void {
+    if (this.destroyed || (payload?.extensionIdentifier && payload.extensionIdentifier !== "swarm_studio")) return
+    this.cacheInlinePreview({ clientJobId: payload?.assetId, data: payload })
+  }
+
+  private hidePreviewNode(node: HTMLElement): void {
+    if (node.dataset.ssPreviewHidden !== "true") node.dataset.ssPreviewHidden = "true"
+    if (node.style.display !== "none") node.style.setProperty("display", "none", "important")
+    const surface = this.previewSurfaces.get(node)
+    if (surface) { surface.image.removeAttribute("src"); surface.image.hidden = true; surface.empty.hidden = false }
+  }
+
+  private syncInlinePreviews(): void {
+    const nodes = this.previewAnchors()
+    const matched = new Map(nodes.map(node => [node, this.previewJob(node)] as const))
+    const counts = new Map<string, number>()
+    for (const job of matched.values()) if (job) counts.set(job.id, (counts.get(job.id) || 0) + 1)
+    const current = new Set(nodes)
+    for (const node of this.previewNodes) if (!current.has(node)) { this.hidePreviewNode(node); this.previewNodes.delete(node) }
+    for (const node of nodes) {
+      this.previewNodes.add(node)
+      if (node.dataset.ssPreviewOwned !== "true") node.dataset.ssPreviewOwned = "true"
+      if (!this.behavior.liveInlinePreviews || !this.behavior.tagAutoGenerate || !this.previewNodeScope(node)) {
+        this.hidePreviewNode(node); continue
+      }
+      const job = matched.get(node)
+      // A committed rewrite can arrive before ownership verification. Hold its
+      // neutral footprint during the handoff, never pixels from unproved ownership.
+      const [slot,,scope] = (node.dataset.spindleTagDisplayKey || "").split(":")
+      const pending = !job && !!scope && [...this.jobs.values()].some(candidate => candidate.slot === slot
+        && candidate.chatId === node.dataset.spindleTagChat && candidate.messageId === node.dataset.spindleTagMessage
+        && candidate.swipeId === Number(node.dataset.spindleTagSwipe) && !!candidate.generationId
+        && widgetKeyHash(candidate.generationId) === scope && !candidate.inserted
+        && ["queued", "generating", "ready"].includes(candidate.status))
+      if ((job && (counts.get(job.id)! > 1 || this.shouldRenderPlaceholder(job) || this.inlineFigureForJob(job.id)))
+          || (!job && !pending && node.dataset.spindleTagStreaming !== "true")) { this.hidePreviewNode(node); continue }
+      if (node.dataset.ssPreviewHidden === "true") delete node.dataset.ssPreviewHidden
+      if (node.style.display === "none") node.style.setProperty("display", "block")
+      if (job?.displayRatio && Number.isFinite(job.displayRatio) && job.displayRatio >= .1 && job.displayRatio <= 10) {
+        const ratio = String(job.displayRatio)
+        if (Math.abs(parseFloat(node.style.aspectRatio) - job.displayRatio) > .000001 || !node.style.aspectRatio) node.style.aspectRatio = ratio
+      }
+      let surface = this.previewSurfaces.get(node)
+      if (!surface) {
+        // The native prose reconciler owns the host node; the extension owns
+        // only its shadow contents. Text updates never recreate the <img>.
+        try {
+          const root = node.shadowRoot || node.attachShadow({ mode: "open" })
+          const style = document.createElement("style")
+          style.textContent = `:host{display:block;position:relative;overflow:hidden;border-radius:var(--lumiverse-radius,8px);background:var(--lumiverse-fill-subtle,#191820)}img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}img[hidden],div[hidden]{display:none}div{position:absolute;inset:0;display:grid;place-items:center;color:var(--lumiverse-text-muted,#aaa);font:12px system-ui;background:radial-gradient(ellipse at center,color-mix(in srgb,var(--lumiverse-accent,#a795d8) 10%,transparent),transparent 70%)}svg{width:32px;height:32px;opacity:.45}`
+          const image = document.createElement("img"); image.hidden = true; image.alt = "Illustration preview"; image.draggable = false
+          const empty = document.createElement("div"); empty.setAttribute("role","img"); empty.setAttribute("aria-label","Illustration pending"); empty.innerHTML = FRAME_WALL_ICON
+          root.replaceChildren(style,empty,image)
+          surface = { image, empty }; this.previewSurfaces.set(node,surface)
+        } catch { continue }
+      }
+      const src = job ? this.previewSource(job) : ""
+      if (src) {
+        if (surface.image.getAttribute("src") !== src) surface.image.setAttribute("src",src)
+        surface.image.hidden = false; surface.empty.hidden = true
+      } else {
+        surface.image.removeAttribute("src"); surface.image.hidden = true; surface.empty.hidden = false
+      }
+      if (job) this.removeWidget(job) // avoid duplicate recovery widgets while anchor is visible
+    }
   }
 
   handleTag(payload: any): void {
     if (this.destroyed || !payload?.chatId || !payload?.messageId || payload?.isUser) return
     this.sourceSnapshot = null
+    this.scheduleInlinePreviews()
     const match = String(payload.fullMatch || "")
     const chatId = String(payload.chatId), messageId = String(payload.messageId)
     const selected = this.selectedMessage(chatId, messageId)
@@ -588,7 +826,9 @@ class TaggedImageController {
 
   onMessage(payload: any): void {
     if (this.destroyed) return
+    if (payload?.type === "generation_progress") { this.cacheInlinePreview(payload); return }
     this.sourceSnapshot = null
+    if (["tagged_image_job", "tagged_image_jobs_result", "tagged_message_reconciled", "tagged_image_removed", "tagged_request_deferred", "studio_error"].includes(payload?.type)) this.scheduleInlinePreviews()
     if (payload?.type === "inline_variant_result" || payload?.type === "studio_error") {
       const requestId = String(payload.requestId)
       this.variantRequests.delete(requestId)
@@ -656,6 +896,8 @@ class TaggedImageController {
         }
         const previous = this.jobs.get(job.id)
         if (previous && previous.messageId !== job.messageId) this.remove(previous)
+        if (previous?.clientJobId && previous.clientJobId !== job.clientJobId) this.previewFrames.delete(previous.clientJobId)
+        if (job.status !== "generating" && job.status !== "queued") this.previewFrames.delete(job.clientJobId)
         this.jobs.set(job.id, job)
         this.acknowledgeJob(job.id)
         this.settledAttachmentRequests.delete(job.id)
@@ -682,6 +924,8 @@ class TaggedImageController {
       if (Number(previous?.updatedAt || 0) > Number(job.updatedAt || 0)) return
       const next = { ...previous, ...this.latestJobState(job) }
       if (previous && previous.messageId !== next.messageId) this.remove(previous)
+      if (previous?.clientJobId && previous.clientJobId !== next.clientJobId) this.previewFrames.delete(previous.clientJobId)
+      if (next.status !== "generating" && next.status !== "queued") this.previewFrames.delete(next.clientJobId)
       this.jobs.set(job.id, next)
       if (next.inserted) {
         this.settledAttachmentRequests.delete(next.id)
@@ -698,11 +942,17 @@ class TaggedImageController {
 
   destroy(): void {
     this.destroyed = true
+    this.previewObserver?.disconnect(); this.previewObserver = null
+    document.removeEventListener("lumiverse:message-content-layout", this.onPreviewLayout)
+    if (this.previewFrame) window.cancelAnimationFrame(this.previewFrame)
+    this.previewFrame = 0
+    for (const node of this.previewNodes) this.hidePreviewNode(node)
+    this.previewNodes.clear(); this.previewFrames.clear()
     this.streams.clear(); this.terminalStreams.clear()
     this.clearHydrationTimers()
     this.promptDiagnostics?.remove(); this.promptDiagnostics = null
     this.closeImageMenu?.()
-    this.urlActionJobs.clear()
+    this.urlActionJobs.clear(); this.seenUrlImages.clear()
     for (const id of this.urlActions.keys()) this.removeUrlAction(id)
     this.stopUrlActionObserver()
     this.recoveredObserver?.disconnect()
@@ -758,7 +1008,7 @@ class TaggedImageController {
   }
 
   private inlineFigureForJob(jobId: string): HTMLElement | null {
-    for (const figure of document.querySelectorAll<HTMLElement>('figure[data-swarm-studio-image="true"]')) {
+    for (const figure of (this.previewObserver ? this.previewRoots() : [document]).flatMap(root => Array.from(root.querySelectorAll<HTMLElement>('figure[data-swarm-studio-image="true"]')))) {
       if (figure.dataset.swarmStudioJobId === jobId) return figure
     }
     return null
@@ -828,6 +1078,7 @@ class TaggedImageController {
     this.urlActionObserver = null
     window.removeEventListener("lumiverse:message-content-layout", this.scheduleUrlActions)
     window.removeEventListener("resize", this.scheduleUrlActions)
+    window.removeEventListener("click", this.scheduleUrlActions, true)
     if (this.urlActionFrame) window.cancelAnimationFrame(this.urlActionFrame)
     this.urlActionFrame = 0
   }
@@ -836,6 +1087,7 @@ class TaggedImageController {
     const action = this.urlActions.get(id)
     action?.events.abort()
     action?.resize?.disconnect()
+    action?.visibilityObserver?.disconnect()
     action?.button.remove()
     this.urlActions.delete(id)
   }
@@ -850,18 +1102,24 @@ class TaggedImageController {
       const roots = [message, ...Array.from(message.querySelectorAll("[data-lumiverse-html-island]"), island => island.shadowRoot)]
       for (const root of roots) {
         for (const image of root?.querySelectorAll<HTMLImageElement>("img[src]") || []) {
-          if (image.src === expectedUrl && image.getClientRects().length) matches.add(image)
+          if (image.src === expectedUrl) matches.add(image)
         }
       }
     }
-    if (matches.size !== 1) return false
-    const image = matches.values().next().value!
+    if (matches.size) this.seenUrlImages.add(job.id)
+    const visible = [...matches].filter(image => {
+      const bounds = image.getBoundingClientRect()
+      return bounds.width >= 36 && bounds.height >= 36 && image.getClientRects().length > 0
+        && getComputedStyle(image).visibility === "visible"
+        && (typeof image.checkVisibility !== "function" || image.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))
+    })
+    if (visible.length > 1 || (!visible.length && matches.size !== 1)) return false
+    const image = visible[0] || matches.values().next().value!
     const imageRoot = image.getRootNode()
     let host = (imageRoot instanceof window.ShadowRoot ? imageRoot.host : image).closest<HTMLElement>(selector)
     while (host && getComputedStyle(host).position === "static") host = host.parentElement?.closest<HTMLElement>(selector) ?? null
-    if (!host?.offsetWidth) return false
+    if (!host) return false
     const bounds = image.getBoundingClientRect()
-    if (bounds.width < 36 || bounds.height < 36) return false
     let action = this.urlActions.get(job.id)
     if (action?.image !== image || action.button.parentElement !== host) {
       this.removeUrlAction(job.id)
@@ -879,10 +1137,15 @@ class TaggedImageController {
       const resize = typeof ResizeObserver === "function" ? new ResizeObserver(this.scheduleUrlActions) : undefined
       resize?.observe(image)
       resize?.observe(host)
+      // Shadow-island tab changes are not observed by a document observer.
+      const visibilityObserver=imageRoot instanceof window.ShadowRoot ? new MutationObserver(this.scheduleUrlActions) : undefined
+      visibilityObserver?.observe(imageRoot,{subtree:true,childList:true,attributes:true,attributeFilter:["src","class","style","hidden","open","aria-hidden"]})
       host.append(button)
-      action = { image, button, events, resize }
+      action = { image, button, events, resize, visibilityObserver }
       this.urlActions.set(job.id, action)
     }
+    action.button.hidden = !visible.length || !host.offsetWidth
+    if(action.button.hidden) return true
     const name = job.alt || job.slot || "Illustration"
     action.button.setAttribute("aria-label", `Illustration actions for ${name}`)
     action.button.title = "Image actions"
@@ -897,12 +1160,25 @@ class TaggedImageController {
     if (!this.editInlineImage || !job.imageId) { this.remove(job); return }
     this.urlActionJobs.add(job.id)
     if (!this.urlActionObserver) {
-      this.urlActionObserver = new MutationObserver(this.scheduleUrlActions)
-      this.urlActionObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] })
+      this.urlActionObserver = new MutationObserver(records=>{
+        // Our own position/visibility writes must not schedule another frame.
+        if(records.some(record=>record.type!=="attributes"||!(record.target instanceof Element)||(!record.target.matches(".ss-url-image-action")&&!!record.target.closest("[data-message-id]"))))this.scheduleUrlActions()
+      })
+      this.urlActionObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src","class","style","hidden","open","aria-hidden"] })
       window.addEventListener("lumiverse:message-content-layout", this.scheduleUrlActions)
       window.addEventListener("resize", this.scheduleUrlActions)
+      window.addEventListener("click", this.scheduleUrlActions, true)
     }
     if (this.mountUrlAction(job)) { this.removeWidget(job); return }
+    // A previously discovered image may be detached by a tab or virtualizer.
+    // Do not append a second rendering surface while it is out of view. Keep
+    // the shadow-root observer while its row is mounted so a tab can return.
+    if(this.seenUrlImages.has(job.id)){
+      const action=this.urlActions.get(job.id)
+      if(action?.button.isConnected)action.button.hidden=true
+      else this.removeUrlAction(job.id)
+      this.removeWidget(job);return
+    }
     this.removeUrlAction(job.id)
     const label = widgetEscape(job.alt || job.slot || "Illustration")
     const html = `<style>
@@ -934,18 +1210,6 @@ class TaggedImageController {
     })
   }
 
-  private renderRecoveredImage(job: TaggedImageJobView): void {
-    // A public message widget recovers the saved bitmap without writing stale
-    // message content back to the server or starting another generation.
-    if (!this.isSelected(job)) { this.remove(job); return }
-    if (job.output === "url") { this.renderUrlImageActions(job); return }
-    let url: URL
-    try { url = new URL(job.imageUrl, window.location.href) } catch { return }
-    if (!["http:", "https:"].includes(url.protocol)) return
-    const html = `<style>:root{color-scheme:dark;font-family:system-ui,sans-serif}body{margin:0;background:transparent;color:var(--lumiverse-text,#eee)}button{min-height:40px;margin-top:8px;padding:8px 12px;border:1px solid var(--lumiverse-border,#454550);border-radius:8px;background:var(--lumiverse-fill-subtle,#191820);color:inherit;font:inherit}</style><div><img src="${widgetEscape(url.href)}" alt="${widgetEscape(job.alt || "Generated illustration")}" style="display:block;max-width:100%;height:auto;border-radius:8px"><button type="button" id="image-options">Image options</button></div><script>document.getElementById('image-options').addEventListener('click',()=>window.spindleSandbox.postMessage({type:'menu'}))</script>`
-    this.upsertWidget(job, html, () => { void this.showJobMenu(this.jobs.get(job.id) || job, Math.round(window.innerWidth / 2), Math.round(window.innerHeight / 2)) })
-  }
-
   private watchNativeImage(job: TaggedImageJobView): void {
     this.recoveredJobs.add(job.id)
     if (!this.recoveredObserver) {
@@ -961,6 +1225,7 @@ class TaggedImageController {
 
   private remove(job: TaggedImageJobView): void {
     if (this.urlActionJobs.delete(job.id)) {
+      this.seenUrlImages.delete(job.id)
       this.removeUrlAction(job.id)
       if (!this.urlActionJobs.size) this.stopUrlActionObserver()
     }
@@ -1108,6 +1373,11 @@ class TaggedImageController {
   private onSelectionEvent(name: string, payload: any): void {
     if (this.destroyed) return
     this.sourceSnapshot = null
+    if (name === "CHAT_SWITCHED" || name === "MESSAGE_SWIPED" || name === "MESSAGE_DELETED") {
+      for (const node of this.previewNodes) if (name === "CHAT_SWITCHED" || node.dataset.spindleTagMessage === String(payload?.messageId || payload?.message?.id || "")) this.hidePreviewNode(node)
+      if (name === "CHAT_SWITCHED") this.previewFrames.clear()
+    }
+    this.scheduleInlinePreviews()
     if (name === "CHAT_SWITCHED" || name === "MESSAGE_SWIPED") this.closeImageMenu?.()
     if (name === "CHAT_SWITCHED") {
       this.selectedChatId = typeof payload?.chatId === "string" ? payload.chatId : null
@@ -1129,7 +1399,14 @@ class TaggedImageController {
     if (!this.isSelected(job)) { this.remove(job); return }
     const figure = this.inlineFigureForJob(job.id)
     if (figure) { figure.dataset.state = job.inserted ? "ready" : job.status; this.remove(job) }
-    else if (job.inserted && job.status === "ready" && job.imageUrl) this.renderRecoveredImage(job)
+    else if (job.inserted && job.status === "ready" && job.imageUrl) {
+      // A durable commit is not a display failure. The native renderer may
+      // still be processing the message or its row may be virtualized.
+      // Never append a second bitmap in a sandboxed, auto-sizing widget.
+      // Keep URL-only actions and any existing in-prose preview.
+      if (job.output === "url") this.renderUrlImageActions(job)
+      else this.remove(job)
+    }
     else if (this.shouldRenderPlaceholder(job)) this.render(job)
     else this.remove(job)
   }
@@ -1349,8 +1626,8 @@ class TaggedImageController {
         ? { key: "draft", label: "Show draft", disabled: variantBusy }
         : job.finalImageId
           ? { key: "final", label: "Show final", disabled: variantBusy }
-          : variantBusy ? { key: "cancel-upscale", label: "Cancel upscale" }
-            : { key: "finalize", label: "Finalize · upscale 2×" }] : []),
+          : variantBusy ? { key: "cancel-upscale", label: this.behavior.inlineFinalizeRecipe ? "Cancel Finalize" : "Cancel upscale" }
+            : { key: "finalize", label: this.behavior.inlineFinalizeRecipe ? `Finalize · ${this.behavior.inlineFinalizeRecipe}` : "Finalize · upscale 2×" }] : []),
       { key: "retry-current", label: job.inserted ? "Regenerate with Studio settings" : job.status === "requested" ? "Generate with current Studio settings" : "Retry with current Studio settings" },
       { key: "retry-original", label: "Retry with original settings", disabled: !job.clientJobId },
       { key: "edit", label: "Edit prompt in Quick Create", disabled: !job.prompt && !this.tagPayloads.get(this.lookupKey(job.chatId, job.messageId, job.slot, job.swipeId)) },

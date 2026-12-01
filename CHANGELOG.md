@@ -1,3 +1,227 @@
+## 1.1.0-alpha.19.13 - Expression asset usage and cleanup
+
+- Label managed expression-folder thumbnails Cast asset, Original, Unused or Unchecked. Use all persisted Casts, including linked, hidden, archived and detached identities, and permanent provenance plus recent records to identify known source ancestors. Record direct delivery source IDs for future native-import optimization lineage. Unknown provenance is not guessed.
+- Filter by usage and select matching images across pages, up to 200 per bulk operation. Original deletion requires a source-loss warning. The scoped delete checks current usage under the Cast library lock, ownership, folder membership and known Studio references before deletion; changed and protected images are reported separately. Existing ordinary Library operations remain available. This is not a host-wide dependency audit.
+- Reuse the existing incremental inventory and indexed metadata paths; read the Cast/provenance snapshot once per relevant inventory. Add compiled backend and three-width browser regressions for status classification, bulk selection and stale/protected deletion, and document coverage limits. No new permissions or dependencies.
+
+## 1.1.0-alpha.19.12 - Expression Enhance layout polish
+
+- Group the recipe selector and accessible icon-only refresh in a stable grid. Keep loading and error messages below the picker. Separate the processing inspector, compact the manual upscale health ribbon and output scale, and stack controls on narrow workshop widths. Preserve recipe execution and manual workflow behavior.
+- Avoid exporting a hydrated generation draft when no connection exists (exposed by the delayed local-only recipe fixture).
+- Extend the compiled shared-recipe browser regression to check refresh geometry during manual/recipe switches, refresh failure/recovery and processing at 1440, 390 and 320px.
+
+## 1.1.0-alpha.19.11 - Shared Expression Studio Finalize recipes
+
+- Select saved Finalize recipes in Expression Studio's Enhance stage, with selected/all/failed batch actions, live per-stage progress and Stop. Preserve manual upscale and background removal. Recipe mode's Next / Publish skips the manual cutout step.
+- Reuse the existing Finalize processing service factory, provider capability checks, local despill chunk transport and terminal delivery optimization. Freeze recipe and per-image recorded prompt/model/LoRA context; process from an owned retained working source when available. Missing required render context fails safely.
+- Protect working images during processing; retain originals and intermediate derivatives. Apply only completed expressions and count confirmed Cast saves, stop on unacknowledged commits, and keep finished copies in Library. Recipe choice and runs remain session-local. No Genesis/background integration, new permissions or host changes.
+- Add compiled browser integration tests for the shared processing path at three viewport widths, plus retained-source backend regression and usage documentation.
+
+## 1.1.0-alpha.19.10 - Warm renderer reopening and Cast readiness
+
+- Reuse successful renderer catalogs in a bounded, five-minute worker-local account/connection cache. Recheck current connection configuration, permissions and metadata credential fingerprint; explicit metadata refresh, credential changes, preset mutations and completed LoRA downloads invalidate affected catalogs. Retain the deferred/full workflow distinction and bypass cache on explicit connection changes. No generation session or request lifecycle changes.
+- Load only Cast presentation data for chat hydration; full Cast workspace loading retains its existing context and Genesis reads. Preserve the current account library during explicitly mapped chat switches while refreshing, clear chat-specific overrides, and wait for the authoritative default on unmapped chats.
+- Recognize escaped Cast envelopes in the render-only parser guard, including the previously rejected escaped-only messages. Observe exact placeholder and cue attributes so host reuse of a DOM node on edit updates the corresponding card. Skip unmarked rows and avoid rebuilding unchanged card state. Preserve original chat text, protected code and exact host slot positioning.
+- Add compiled backend/cache and browser readiness regressions. The legacy right-click API fixture still expects a retired quick-picker surface and fails on the exact .19.9 baseline as well; the current Member Atelier and remount tests pass. Host display preprocessing may still return raw content on chat entry; no core changes or live host validation are included. See the startup performance guide for isolation steps.
+
+## 1.1.0-alpha.19.9 - Startup performance, second pass
+
+- Defer Swarm model, LoRA, checkpoint and workflow discovery when opening Library directly; start renderer discovery when moving to renderer-dependent surfaces. Bootstrap no longer fetches friendly model labels eagerly. Quick Create fetches only account-scoped model labels on demand, preserving connection-name fallback.
+- Parallelize required model/metadata discovery after establishing a shared Swarm metadata session. Defer the saved-workflow catalog on standard Generate, fetch on focus or reuse, and preserve pending workflow drafts rather than silently rendering with the standard pipeline. Other generation-dependent workspaces obtain their existing full catalogs.
+- Stream annotated owned-image inventory pages through the existing extension messaging boundary. Cold Library displays partial results, warm Library holds its complete snapshot until successful completion, and superseded, malformed or failed transfers cannot commit partial inventory. Maintain existing 200-image pages, 100-page bound, metadata, ownership, folder IDs, nested Expressions and selection behavior. Known image/folder mutations supersede pending scans.
+- Mount seven infrequently used dialog surfaces only on first use; keep existing on-demand workspace controllers and compiled entrypoints. The cold shell contains 239 fewer DOM nodes (1,539 → 1,300) in the controlled fixture. Do not infer end-to-end speed from noisy constructor timing samples.
+- Add startup/partial-inventory, backend discovery and Quick Create label regressions, a reproducible baseline shell benchmark, and a `test:startup:ui` command. Repair a stale ambiguous locator in the legacy Library browser fixture. Full contract suite and targeted Chromium regressions pass.
+
+## 1.1.0-alpha.19.8 - Nested expression collections
+
+- Group existing Studio-managed Cast member/wardrobe folders (`cast:`) and exported Cast expression collections (`cast-group:`) under a view-only Expressions parent in the Output Library. No storage migration, folder creation, image movement, or new host calls.
+- Display a unique available-image count and child folder count; keep the real folder IDs, existing names, image membership and operations. Keep backgrounds, Favorites, character-bound visual folders and custom folders at the root.
+- Root folder search discovers matching descendants; the nested view preserves the search and offers a breadcrumb back to the root. Returning from a child folder goes back to Expressions. Refresh handles an empty collection safely.
+- Add compiled-browser regression coverage at desktop, 390px and 320px for hierarchy, shared-image counts, missing images, search, navigation and host refresh. The synthetic parent is never passed to folder mutation APIs.
+
+## 1.1.0-alpha.19.7 - Studio and Library performance
+
+- Read generation-record metadata once per Library inventory instead of once per 200-image page, retaining every page and existing ownership/metadata semantics.
+- Run independent account-scoped Studio bootstrap reads concurrently after ordered macro publication. Provider session and model/LoRA/workflow discovery remain unchanged.
+- Index Library folder members by image ID, preserve first-match behavior and reuse the filtered page result. Skip hidden Library and visual-profile DOM rendering and unnecessary inactive selection scans. Lazy-decode folder and grid thumbnails.
+- Reopen Library immediately from the latest session-local inventory while requesting a fresh host response; first open displays an explicit loading state. No persistent or cross-account inventory cache.
+- Add a 5,001-image backend pagination regression and a 60-folder Chromium fixture for cold/warm opens, hidden refresh, counts and lazy thumbnails at three viewport widths. See `docs/studio-startup-performance.md` for controlled benchmark results and remaining bottlenecks.
+
+## 1.1.0-alpha.19.6 - Cast-wide delivery optimization
+
+- Add Optimize cast to the Cast options menu. Review per-member expression and outfit counts, then run explicit optimization across all available wardrobes in the current cast; hidden/archived wardrobes, backgrounds and unrelated Library assets are excluded.
+- Show a shared progress bar, current expression, per-member applied/skipped/issue counts, expandable result reasons and unique-source byte totals. Reuse conversions for identical source IDs; count only confirmed scoped replacements as applied. Progress cannot reach 100% while replacement commits remain pending.
+- Commit in bounded wardrobe batches through the existing revision-aware API. Preserve newer conflicting references and linked identities. Stop after the current image, commit already converted entries in the current batch and retain remaining original references. No new backend API or permission.
+- Add compiled browser coverage at desktop and narrow mobile widths for mixed results, shared-source reuse, hidden/archived exclusion, stop after conversion, and subsequent ordinary Cast saves.
+
+## 1.1.0-alpha.19.5 - Cast optimization recovery
+
+- Explicit WebP optimization may read account-visible native imports through the existing Spindle image API, without changing source ownership, deletion rules or automatic delivery scope. Keep originals and reuse recorded smaller derivatives when available.
+- Replace per-expression optimistic whole-Cast saves during optimization with one account-scoped commit under the Cast library lock. Verify the target wardrobe, original slot ID and owned derivative lineage; preserve concurrent changes, linked identities and other outfits. A stale slot is rejected individually; already-applied replacements are safe to retry.
+- Report only acknowledged Cast replacements as optimized. Show skipped formats, conversion failures and unapplied copies separately, with per-expression reasons. Stopped batches leave completed copies in Library without applying pending references.
+- Cover native imports, derivative provenance, stale slots, linked members, idempotent retries, and mixed-batch UI/clean retry at desktop and mobile widths. No host or permission changes.
+
+## 1.1.0-alpha.19.4 - Restoration and delivery optimization
+
+- Add clone stamp with per-stroke immutable source sampling, active layer or visible composite, source picker/Alt-click, size, hardness, opacity, selection and alpha lock. Preserve layer-aware undo.
+- Track newly expanded canvas through geometry and history. Outpaint opens the existing Inpaint dialog with a repair mask and adjustable context overlap; accepted artwork uses the actually submitted mask on a new clipped layer, with original layers unchanged and stale-document protection. Provider working-size limit remains 2048px; resample only the returned patch to the document.
+- Generalize acknowledged local PNG transfer to WebP, validating MIME, dimensions and owned provenance. Browser export and optional terminal save/replacement retain native size and transparency; unchanged WebP copy/export preserves encoded bytes. The existing transfer limit is unchanged.
+- Add account-scoped Auto optimize · WebP beneath output retention, default off, quality 70–100 (initial 95). Keep previously confirmed preferences on rejection, including overlapping writes. Native Bun.Image optimization uses owned reads/uploads, reuses the same immutable source/quality derivative, and keeps the source when unavailable or not smaller. Keep original and intermediate stages outside automatic compression; existing explicit draft deletion policy remains independent.
+- Wire terminal delivery for Generate, Quick Create, ordinary upscale, approved backgrounds and variants, Genesis, Expression Studio publication, Finalize and inline illustrations. Add explicit expression optimization and Finalize recipe/current-output optimization. Review candidates and working-copy upscale remain uncompressed. Inline delivery encoding is not AI finalization; later manual Finalize reads the retained owned original when available.
+- Add compiled backend fixtures and real Chromium checks for restoration, actual Inpaint handoff, account preference rollback, WebP byte reuse and terminal-only Finalize/Expression Studio delivery. Live Bun native encoding and Swarm GPU remain installation smoke tests. See docs/restoration-delivery.md.
+
+## 1.1.0-alpha.19.3 - Illustration toolkit and tall-image processing
+
+- Upgrade the local pen with node selection/movement, independent handles, shape-preserving Bézier subdivision, selected-node deletion and corner/smooth conversion. Drafts remain session-local and rasterize only on fill/stroke.
+- Add round, soft, ellipse, chisel, tapered and grain brush/eraser tips with angle, roundness, spacing, taper and direction-follow controls. Preserve per-stroke opacity caps, selection clipping and the original continuous round brush. Taper endpoints resolve on release.
+- Add linear/radial foreground-to-color or foreground-to-transparent gradients, plus local pigment-advection smudge with premultiplied sampling, strength, selection and alpha lock. Pixel commits participate in existing history and layer compositing; no new vector document format or permissions.
+- Align model-upscale and background-removal source limits with Edit (8192 px per side, 16,777,216 pixels) instead of rejecting tall portraits over 4096 px. Keep known upscale output limits, existing save budgets and explicit provider failure handling. No silent resizing.
+- Add 1× model enhancement in the main upscale dialog, Expression Studio and Finalize (including automatic recipes): run the chosen model, then Lanczos to the exact original size. The default remains 2×; intermediate model memory is not limited by the output factor.
+- Extend the compiled pixel/browser contracts and backend graph fixture. Clone stamp, AI outpaint, persistent documents and vector layers remain outside this release.
+
+## 1.1.0-alpha.19.2 - Inspector drawers, compact canvas anchor and Bézier pen
+
+- Give Tools and Layers independent drawers on the right-hand inspector rail. Selecting the active drawer collapses it; switching drawers retains the editing tool and pending settings. The mobile inspector docks below the canvas alongside the right rail. Keep layer actions compact and the list independently scrollable.
+- Replace the oversized canvas anchor buttons with a compact nine-point grid and live original/new rectangle preview; show the signed edge changes in pixels. Preserve the existing offset, dimension, memory and clipping rules.
+- Add a local Bézier pen: click to add corners, drag to add symmetric control handles, close/reopen, undo the last point or discard the draft. Fill (automatically closes) or stroke (open/closed) rasterizes onto the visible unlocked active layer using current color, opacity, stroke width, selection and alpha lock. Drafts are excluded from PNG and AI handoffs; committed paths are pixel-history steps. No new persistent vector format, backend API or permission.
+- Add compiled browser regression coverage for paths, selection clipping, transparency lock, non-raster drafts, composite export, independent drawers and responsive anchor controls. Existing Edit and layer contracts remain in the suite.
+
+## 1.1.0-alpha.19.1 - Compact layer stack
+
+- Replace the layer action-button grid with thumbnail rows, individual eye/lock toggles, a single-line opacity slider, an add/Underpaint/reorder icon toolbar, and an overflow disclosure for rename, duplicate, merge, flatten and delete. Inactive row toggles retain the current paint target. Keep accessible labels, touch-sized controls and a bounded scrollable list.
+- Refresh thumbnails after committed pixel changes, layer operations and history restoration. Escape dismisses the layer disclosure before global Studio shortcuts, including after a canceled flatten. Preserve native raster, canvas geometry, history and PNG transport.
+- Extend the compiled Edit and layer browser fixtures with compact controls, keyboard dismissal, thumbnail content and inactive-layer targeting. Verified desktop, 390px and 320px, plus existing native-resolution pixel/history coverage.
+
+## 1.1.0-alpha.19.0 - Layered Edit and canvas extension
+
+- Replace the fixed Artwork/Underpaint pair with a bounded stack of independent raster layers. Add, duplicate, rename, delete, reorder, hide, lock, adjust opacity, merge down and flatten; retain the Underpaint shortcut and shared canvas-coordinate selections. Locked or hidden layers reject pixel edits; flattening hidden/locked layers requires confirmation.
+- Add a Move layer tool with drag preview and numeric whole-pixel offsets, plus nine-point anchored transparent canvas resize under Crop & transform. Canvas resize translates every layer and selection without scaling; shrink and layer moves clip out-of-bounds pixels, recoverable through Undo. Whole-document crop, rotate and flip preserve the stack and layer properties.
+- Share immutable raster snapshots for unchanged layers in bounded history. Layer operations and document geometry restore active layer, layer metadata, dimensions and selection; keep existing pixel and selection history behavior. Validate dimensions and layer memory before resizing; stage replacement canvases before committing geometry changes.
+- Keep PNG export, AI handoffs, contextual replacement, provenance and acknowledged upload transport unchanged at the public boundary. Composite only visible layers with their opacity; do not flatten the active editing document on save. AI results return as a single layer, with undo restoring the prior stack. Warn before leaving a layered session; no persistent layer file format or new permissions.
+- Add pixel contracts and compiled UI regression fixtures for geometry, opacity, locks, move, merge, resize, limits, and native-size sprite/history behavior. Limit to eight layers and 128 MiB raw live-layer raster allocation (not a total browser-memory cap). No blend modes, arbitrary layer scaling or masks.
+
+## 1.1.0-alpha.18.0 - Location atmosphere variants
+
+- Add optional atmosphere artwork to each canonical Cast scene: daylight, dawn, golden-hour, moonlight, overcast, rain, snow and fog. Preserve scene keys, aliases, defaults and existing libraries; missing variants resolve to the original image.
+- Add a responsive Location variants manager for import, replace, remove and canonical-image img2img generation with creativity and existing Background Workshop overrides. Generation requires manual review; stale canonical or variant changes reject approval, and new candidates retain derivative provenance and account ownership. Accepted renders enter Background Assets; imported references remain linked to their owned image. No automatic atmosphere generation, additional permissions or provider endpoints.
+- Resolve existing lighting/weather directives in Cast cards and Theater playback; explicit story weather artwork takes priority over lighting artwork. Suppress scene grading when matching lighting artwork is used while retaining actor lighting and effects. Preserve canonical scene boundaries, manual scenery overrides and fallback grading.
+- Include variants in ownership validation and Cast background exports. Add resolver, compiled backend and responsive browser coverage for migration, import/removal, review, stale and foreign candidates, cue inheritance, rewind-compatible scene identity and fallback. No new structural-conditioning controls or restart-durable review queues.
+
+## 1.1.0-alpha.17.41 - Release consolidation
+
+- Reconcile the latest working checkout with the missing UUID cleanup without reverting the newer typed Spindle display slots, native provider trace stream or provisional full-image preview delivery. Use host UUIDs for durable IDs, persist missing legacy look IDs once, preserve existing IDs and unknown stored fields, and retain opaque non-UUID compatibility IDs for older hosts.
+- Share asynchronous native-resolution PNG encoding and acknowledged chunk uploads across Edit, Finalize despill and Expression Studio despill. Keep source ownership, workspace lease and derivative provenance checks. Discard staged chunks on precommit cancellation; a commit already dispatched may complete, so do not automatically retry it. Keep the existing size limits and legacy RPC for older callers.
+- Normalize display-slot capability gates to version 1 or later. Preserve early full-image preview as provisional presentation; permanent attachment, history and finishing still follow the authoritative generation lifecycle.
+- Extend the offline report to consume live native trace events by attempt/trace ID, with optional exact-image-ID correlation for older host logs. Separate native and receipt-side durations, preserve partial runs, reject ambiguous joins and redact identifiers. No new provider calls or upstream host changes.
+- Include all self-contained contract fixtures in the default test command; keep the external core-source check explicit, add a focused maintenance UI command, reconcile current documentation and refresh release metadata and checksums. No new visual surfaces or provider scheduling changes.
+
+## 1.1.0-alpha.17.39 - Original-resolution Edit save recovery
+
+- Encode the composite PNG asynchronously, send ordered 96 KiB chunks with individual acknowledgements, and commit only a complete transfer. Stage uploads in bounded account-scoped memory with expiry and explicit discard; preserve existing PNG limits, original images, provenance and exact replacement safeguards.
+- Report encoding, transfer percentage, validation, provenance, storage and reference replacement separately. Time out missing chunk acknowledgements after 15 seconds and idle save/replacement requests after 60 seconds. Keep the full-resolution PNG download available during a pending Edit save and keep edited pixels and history on failure. A timed-out commit may still finish server-side; no automatic commit retry. Legacy direct PNG RPC remains available for Finalize despill.
+- Extend compiled backend and browser fixtures for multi-message PNG transfer, exact native-resolution bytes, out-of-order/duplicate/incomplete and cross-account rejection, lost acknowledgements, retry, download availability, and layered PNG/replace regression coverage.
+
+## 1.1.0-alpha.17.38 - Transparent wand and underpaint
+
+- Magic Wand now selects fully transparent pixels in connected or global mode, ignoring hidden RGB and excluding partially opaque pixels. Lasso and rectangle selections remain shared across paint layers.
+- Add a minimal two-plane editor: Artwork above an optional transparent Underpaint layer. Brush, eraser, bucket, clear, despill and liquify operate on the active plane; eyedropper samples the visible composite. Merge layers is undoable. Crop, rotation and flip preserve both planes; pixel undo/redo restores layer content and active plane within the existing bounded history.
+- Save, PNG export, contextual replacement and AI handoffs composite both planes without flattening the open editor. Returned AI results are a new flattened working image; undo restores the previous layers. Layers are session-local and are not persisted in PNGs or the Library. No backend or provider changes.
+- Extend the pixel and browser fixtures for transparent wand, selection transfer, underpainting, lasso overlap, composite sampling and saving, merge/undo/redo and layered transforms.
+
+## 1.1.0-alpha.17.37 - Local paint and sprite retouch
+
+- Add a native color picker, hex field, image eyedropper and Alt-click sampling; retain color between Brush and Bucket. Add brush/eraser hardness and per-stroke opacity, optional transparency lock, selection-clipped paint, connected/global color bucket and Fill selection. Preserve native resolution and original artwork; no GPU or new provider/storage permissions required.
+- Keep pixel history bounded and make no-op brush/fill edits leave history untouched. Block competing edit operations while a stroke is active. Fit the expanded toolbar into two rows on narrow screens. Existing selection masks, AI tools, PNG and contextual replacement use the working canvas as before. Layer management remains out of scope.
+- Extend pixel and compiled browser fixtures for color sampling, transparency, selected painting, bucket, fill, stroke opacity and history, including existing save/replace and AI return paths.
+
+## 1.1.0-alpha.17.36 - Compact Cast and Letterbox repair
+
+- Compact narrow Cast workspaces: fit-content action buttons, a sticky member switcher opening a native overlay roster, condensed profile/wardrobe/ready-state chrome, two-column expressions on phones with accessible action buttons below unobstructed artwork. Desktop roster remains unchanged. Member selection validates current membership; drawer dismissal preserves scroll position.
+- Give the Member Atelier canvas a bounded share of the mobile viewport and let its contextual controls fill remaining height. Fit the actual available preview width, preserve a readable minimum scale, and allow preview overflow to scroll rather than shrinking indefinitely.
+- Repair Afterglow Subtitle · Letterbox: decorative mattes no longer compete for the atmosphere backdrop pseudo-element. Keep the full-height scene with and without atmosphere grading, preserving existing caption and actor placement. Regenerate the shared preset catalogue and both entry bundles; no backend job, storage, or core changes.
+- Add compiled compact Cast and Atelier/Letterbox browser fixtures and adapt existing mobile member-selection tests to the overlay. Cover 1440, 650, 390, and 320px, including a short mobile viewport, side variants and atmosphere on/off.
+
+## 1.1.0-alpha.17.35 - Quick retry for Cast activity ribbons
+
+- Add Retry to failed background generation ribbons and paused Genesis jobs. Disable repeat clicks while awaiting acknowledgement and show rejected retries in the ribbon. Existing ready dismissal and review behavior remain intact.
+- Retry backgrounds using the original server-held request, scoped to the account and failed attempt. Preserve automatic request receipts and revalidate Cast eligibility, capacity and permissions; do not regenerate when the provider has already returned an image. Manual candidates retain their review gate. Inherited render defaults are resolved again at retry time. Failed background requests are in-memory and do not survive backend restart or eviction.
+- Extend compiled backend coverage for automatic retries, stale/foreign attempts, duplicate dispatch and already-rendered errors; add responsive compiled UI retry tests.
+
+## 1.1.0-alpha.17.34 - Inline Finalize draft cleanup
+
+- Honor Delete drafts for all superseded stages of a successful automatic inline Finalize recipe, including the original draft. Retain the final image, failed/cancelled chains, manual workspace candidates and deletion-disabled runs. Read back the attached final before cleanup, retain known reused/favorited/leased images, and clear the draft variant only after a successful deletion. Keep provenance for deleted stages. No retrospective bulk deletion.
+- Publish confirmed deleted IDs and final metadata to Studio and the Locket so an open library or preview does not retain deleted assets. Record cleanup outcomes in Diagnostics. Existing single-upscale cleanup uses the same guarded path.
+- Extend compiled backend recipe and single-upscale regressions, including failed/refused deletion, swipe changes and retained references.
+
+## 1.1.0-alpha.17.33 - Finalize live stage previews and Cast ready dismissal
+
+- Show the active Finalize stage or Render Lab candidate in the artwork canvas. Use the stage input until a bounded raster preview arrives; preserve the latest frame on progress-only events, reject non-image URLs, clear previews between requests, and restore before/after comparison on completion, failure or cancellation. Frames are transient and never become saved outputs.
+- Add a dismiss action to completed Cast Genesis/background activity ribbons. Share session-local activity state with the toolkit badge so modal reopen and repeated completion events do not revive an acknowledged result. Active production and review states remain actionable; no asset, job or backend state is removed.
+- Extend compiled postproduction browser coverage and add ready-notification dismissal regression coverage.
+
+## 1.1.0-alpha.17.32 - Direct scenery reuse and Pocket visual projection
+
+- Cast Backgrounds > Reuse asset immediately registers a reference to the selected shared Background Assets image. Preserve the name and scene key of an existing registration when available, choose a unique local key when occupied, and use a deterministic fallback for orphaned assets. Duplicate selections are no-ops. No copy, render, default selection change, or extra naming dialog. Add retains its scene editor; existing acknowledged save and rollback paths are reused.
+- Story Theater preserves Pocket inline cards' visual data attributes in the read-only projection of their open `pocket-inline-ui` shadow root, including theme, appearance, direction, wallpaper and continuation. Reuse the existing isolated stylesheet and render phone arrivals in their complete readable state. No copied live listeners, action IDs, scripts, frames, navigation, or extension mount anchors. This is a visual compatibility path, not an ownership or sanitization bypass.
+- Add compiled Chromium regression coverage for the Pocket-shaped shadow renderer and direct background reuse, duplicate selection, occupied keys, orphaned assets and rejected saves.
+
+## 1.1.0-alpha.17.31 - Global Lumi-only output storage
+
+- Move the former profile-local no-save checkbox to a durable, account-scoped Output storage preference in Generation settings. Migrate an enabled legacy profile flag on bootstrap or before replacing that profile. Keep the selection independent from model, connection, presets, raw JSON, and other settings. Use a dedicated acknowledged RPC and serialize account-local writes; rejected writes restore the confirmed selection.
+- Apply `donotsave` at the shared provider dispatch/metadata boundary for ordinary Generate, Quick Create, inline and URL art, retries, Cast expressions/backgrounds, inpaint, and provider-side Finalize/Edit stages. Preserve existing local Edit and explicit Genesis native draft-retention behavior when global no-save is off. Do not delete or relocate existing assets.
+- Request no Swarm history copy for raw and saved Swarm workflows too. Graph nodes may still write files independently, and direct Comfy transport bypasses Swarm's save callback. Record these as requested/managed retention rather than asserting a verified Lumi-only copy. Do not rewrite graphs. Skip Swarm history lookup for native Lumi-only records.
+- Add account-isolated compiled retention fixtures, real backend inline recipe and manual dispatch regressions, and compiled host settings browser tests including rejected writes and modal reopen.
+
+## 1.1.0-alpha.17.30 - Inline Edit quick-menu handoff
+
+- Route inline and URL-only Open in Edit directly to the Edit workspace, with visible loading and source errors, ordinary Library/Inspector overlay cleanup, and request/asset identity checks. Preserve active image pickers and do not switch the workspace back after a delayed response if the reader has navigated away.
+- Permit the read-only local Edit source RPC to load the exact owned, already attached draft during automatic Finalize. Keep generation, inpaint and replacement guards unchanged; an outdated draft cannot overwrite a later attachment. No core or scroll changes.
+- Add compiled host-setup Chromium fixtures for cold open, URL actions, overlay cleanup, failed source requests and delayed navigation, and backend active-job source/ownership regression coverage.
+
+## 1.1.0-alpha.17.29 - Visible render Styles and inline prompt provenance
+
+- Distinguish the saved Style selected for editing from the applied workspace Style. Show an Applied state, workspace/effective selection, and a Generate context pill with positive/negative additions, stack and render overrides. Restore the workspace Style from the persisted generation profile on bootstrap; display character/look precedence and missing references explicitly.
+- Fix positive Style additions missing from plain-text inline requests in the shared character-layer resolver. Append only when the complete addition is not already present; preserve structured scene compilation and existing style precedence.
+- Record the resolved Style name, ID and source for new inline and ordinary Studio generations in Library Inspector. Carry source-style provenance into provider-side refinement, detailer, upscale and background removal records, explicitly labeled as inherited rather than freshly applied. No historical backfill or generation/attachment scheduling changes.
+- Add compiled Chromium style feedback tests at 1440, 390 and 320px and tagged provider dispatch/history regressions, including character/look overrides and Finalize lineage.
+
+## 1.1.0-alpha.17.28 - Inline Finalize recipes and tab-aware URL actions
+
+- Select a named saved Finalize recipe in Generation settings or keep the default connection-specific AI Upscale path. Automatic and explicit inline Finalize use the same existing provider-side stage runner, original draft render context, stage ordering and derivative lineage. Keep the committed draft in chat until every enabled stage succeeds; retain intermediate outputs in the Library. Fail closed for missing, empty, invalid or enabled local-only despill recipes. Recheck draft ownership and selected swipe before each stage and before the final replacement; preserve the existing deletion preference only after successful attachment.
+- Protect automatic recipe source/candidates during the chain and final attachment; record stage transitions in Diagnostics. This is not a resumable postproduction queue and does not change automatic attachment retry scheduling or the host virtualizer.
+- Distinguish hidden or detached URL-only images from missing images. Keep actions hidden while their authored tab is inactive, observe shadow-island visibility changes, and preserve the explicit fallback action for link-only results. Avoid duplicate action widgets when an already discovered image leaves the DOM.
+- Add compiled backend recipe integration tests and Chromium settings/tab visibility fixtures at 1440, 390 and 320px. Keep host CSP and core unchanged.
+
+## 1.1.0-alpha.17.27 - Library navigation and Theater launcher
+
+- Close the ordinary Library and Inspector on successful output-tool handoff: Edit, Finalize, AI Upscale, Inpaint, Reuse and Use as init. Reuse and img2img return to Generate, and image pickers retain their own confirmation lifecycle. Non-navigating inspector actions remain available in place.
+- Make Story Theater span both columns of the sidebar launcher. Clarify that inline Auto Finalize uses the saved AI Upscale configuration, not a multi-stage Finalize recipe.
+- Add compiled Chromium navigation regressions at 1440, 390 and 320px, including picker confirmation and zero generation dispatches during navigation. No backend, inline preview or attachment changes.
+
+## 1.1.0-alpha.17.26 - Native-only committed inline artwork
+
+- Retire the automatic recovered-image message widget for committed inline jobs, including delayed display, virtualized rows, foreground hydration and older hosts. Its HTTP image could not load under the host sandbox CSP (`img-src data: blob:`), and its independent mount/resize lifecycle added redundant geometry changes. A missing native figure is not an attachment failure.
+- Preserve provisional inline windows, explicit attachment-only recovery, failed/cancelled retry, manual approval, URL-only image actions, saved artwork and native hydration. No CSP, backend, ownership, generation, Finalize or host scroll changes.
+- Add compiled Chromium recovery regressions with the sandbox image policy on older and display-slot-compatible hosts. Verify committed snapshots, delayed mount, remount, derivative update, attachment-only retry and cleanup. Update foreground hydration, streaming and resume regressions to assert zero recovery image widgets and no additional requests.
+
+## 1.1.0-alpha.17.25 - Quiet host diagnostics
+
+- Keep scoped structured provider timing and inline lifecycle traces in Studio Diagnostics without mirroring each event into the host info log. Preserve unscoped console-only callbacks and existing warnings/errors. No changes to generation, attachment or preview behavior.
+- Read timing regressions through the public diagnostics RPC instead of intercepting host logs; verify quiet scoped capture and unscoped isolation.
+
+## 1.1.0-alpha.17.24 - Live preview installation identity fix
+
+- Discover display anchors using the native host extension installation ID rather than the manifest identifier. Restrict rendering and styles to owned anchors. Keep strict packet, attempt, message and swipe checks.
+- Route native image progress to the same bounded inline cache as backend progress. Never interpret native completion as attachment authorization.
+- Exercise installation-ID anchors, foreign-anchor rejection, native progress, delayed attachment hydration and 75% image scale in the compiled browser fixture. No host changes; native virtualized scroll behavior still requires a live check.
+
+## 1.1.0-alpha.17.23 - Live inline illustration windows
+
+- Opt-in to the new host message-tag-display-slot-v1 capability. Reserve a display-only anchor at the complete automatic illustration tag; paint attempt-scoped preview frames and ready drafts in place, even before terminal ownership verification. No preview writes to messages, no additional provider calls, no change to reservation, scheduling or attachment verification.
+- Scope live frames to the active chat, row, generation, slot, packet and swipe; ambiguous, failed, manual and URL-only requests retain their existing behavior. Bound the ephemeral preview frame cache and release it on switch/dispose. Exclude provisional windows from Theater projection.
+- Use the resolved generation aspect ratio in preview and newly attached figures to reduce layout movement through draft and upscale. Allow an initial footprint/ratio correction; no guarantee against unrelated prose, virtualized rows or custom layout reflow. Add Settings → Generation → Live inline previews (enabled by default on capable hosts). Older hosts do not register the display callback.
+- Add compiled Chromium integration coverage using the actual patched Lumiverse interceptor and HTML reconciler. The host overlay is supplied separately; it contains the opt-in display hook, scope-aware reconciliation and native tests.
+
 ## 1.1.0-alpha.17.22 - Saved-source slot reconciliation
 
 - Fix the live three-slot replay where native terminal delivery was followed by generation-less saved-source callbacks that reserved three extra drafts. A named slot already reserved for the same message/swipe, or linked by native generation evidence, is not a new automatic render just because the packet text changed. Defer conflicting or ambiguous callbacks without spending another provider attempt.

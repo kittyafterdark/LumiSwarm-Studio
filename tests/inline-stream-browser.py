@@ -139,10 +139,10 @@ with sync_playwright() as p:
    }
   }''')
   # A confirmed native attachment arrives before the selected-source API and
-  # native message DOM hydrate. The fallback must appear without another LLM
-  # event, and retire when the native figure finally renders.
+  # native message DOM hydrate. Committed art must wait for native rendering
+  # without mounting a redundant sandbox widget or requesting another job.
   page.evaluate('''()=>{
-   window.inline=new T.TaggedImageController(ctx,T.defaultStudioBehavior(),()=>{},()=>false,()=>{});
+   window.inline=new T.TaggedImageController(ctx,T.defaultStudioBehavior(),()=>{},()=>false,()=>{});widgets.length=0;sent.length=0;
    window.hydrateTag=tag('hydrate');window.hydrateUrl='https://studio.test/api/v1/image-gen/results/ready';window.hydrateFig=`<figure data-swarm-studio-image="true" data-swarm-studio-job-id="hydrate"><img src="${hydrateUrl}"></figure>`;
    add('hydrate-reply','Previous stale snapshot.');render('hydrate-reply','<p>Previous stale snapshot.</p>');
    const job={id:'hydrate',key:'key',chatId,messageId:'inline-stream:hydrate',generationId:'hydrate',awaitingSource:true,slot:'hydrate',status:'ready',inserted:false,imageId:'ready',imageUrl:hydrateUrl,output:'inline',clientJobId:'attempt',swipeId:0,error:'',updatedAt:1};
@@ -150,12 +150,14 @@ with sync_playwright() as p:
    inline.onMessage({type:'tagged_message_reconciled',data:{jobId:'hydrate',clientJobId:'attempt',chatId,messageId:'hydrate-reply',swipeId:0,previousContent:hydrateTag,content:hydrateFig,imageUrl:hydrateUrl}});
    setTimeout(()=>{const m=rows[0];m.content=hydrateFig;m.swipes=[hydrateFig]},250);
   }''')
-  page.wait_for_function("widgets.some(w=>w.messageId==='hydrate-reply'&&w.html.includes(hydrateUrl))")
-  page.evaluate('''()=>{render('hydrate-reply',hydrateFig)}''')
-  page.wait_for_function('inline.cleanups.size===0')
+  page.wait_for_function("rows[0].content===hydrateFig")
+  page.wait_for_timeout(650)
+  assert page.evaluate("widgets.length===0&&inline.cleanups.size===0&&sent.length===0"),'Delayed native hydration must not mount an iframe or dispatch'
+  page.evaluate("render('hydrate-reply',hydrateFig)")
+  assert page.evaluate("!!document.querySelector('[data-swarm-studio-job-id=hydrate] img')&&widgets.length===0&&inline.cleanups.size===0")
   page.evaluate('''()=>{inline.destroy();rows.length=0;document.querySelector('#chat').replaceChildren()}''')
-  # A committed job alone must recover delayed native source and DOM, even
-  # when the separate reconciliation event was missed entirely.
+  # A committed job alone must remain native-only through delayed source and
+  # DOM hydration, even when the separate reconciliation event was missed.
   page.evaluate('''()=>{
    window.inline=new T.TaggedImageController(ctx,T.defaultStudioBehavior(),()=>{},()=>false,()=>{});widgets.length=0;
    const raw=tag('missed'),url='https://studio.test/api/v1/image-gen/results/missed',fig=`<figure data-swarm-studio-image="true" data-swarm-studio-job-id="missed"><img src="${url}"></figure>`;
@@ -165,8 +167,11 @@ with sync_playwright() as p:
    setTimeout(()=>{rows[0].content=fig;rows[0].swipes=[fig]},250);
    window.missedFig=fig;
   }''')
-  page.wait_for_function("widgets.some(w=>w.messageId==='missed-reply'&&w.html.includes('/missed'))")
-  page.evaluate("render('missed-reply',missedFig)");page.wait_for_function('inline.cleanups.size===0')
+  page.wait_for_function("rows[0].content===missedFig")
+  page.wait_for_timeout(650)
+  assert page.evaluate("widgets.length===0&&inline.cleanups.size===0&&sent.length===0"),'Missing reconciliation event must not mount an iframe or dispatch'
+  page.evaluate("render('missed-reply',missedFig)")
+  assert page.evaluate("!!document.querySelector('[data-swarm-studio-job-id=missed] img')&&widgets.length===0&&inline.cleanups.size===0")
   page.evaluate('''()=>{inline.destroy();rows.length=0;document.querySelector('#chat').replaceChildren()}''')
   # Two confirmed attachments arrive before the original terminal text.
   page.evaluate('''asset=>{

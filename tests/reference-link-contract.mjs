@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {stripTypeScriptTypes} from 'node:module';
 const source=(await readFile(new URL('../src/backend.ts',import.meta.url),'utf8')).replaceAll('\r\n','\n');
-const helper=source.slice(source.indexOf('// Permanent provenance;'),source.indexOf('// Older hosts'));
+const helper=source.slice(source.indexOf('// Permanent provenance;'),source.indexOf('async function backendUuid('));
 const files=new Map(),secrets=new Map(),posts=[];let sequence=0,api,responseStatus=200;
 const metadata={studio_schema:'1',studio_origin:'lumiswarm',studio_asset_id:'00000000-0000-4000-8000-000000000001',studio_pipeline_id:'00000000-0000-4000-8000-000000000001',studio_parent_id:'',studio_stage:'expression_draft',studio_retention:'candidate',studio_created_at:String(Date.now())};
 const scope=JSON.stringify(['http://swarm.fixture','local',true]);

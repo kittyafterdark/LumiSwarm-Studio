@@ -11,6 +11,7 @@ const details = { open: false }
 const mobilePanes = ['create','generation','history','style','loras','stack'].map(key => ({dataset:{mobilePane:key},hidden:false}))
 const controller = { state, mobileMedia: {matches:true}, applyMobilePanes:StudioController.prototype.applyMobilePanes,
   get: selector => selector === '.ss-shell' ? shell : selector === '.ss-init-panel' ? init : selector.includes('init-slot') ? initSlot : details,
+  ensureWorkflowCatalog: StudioController.prototype.ensureWorkflowCatalog,
   renderStyleOptions() {}, root: { querySelector: () => null, querySelectorAll: selector => selector.includes("studio-view") ? controls : selector.includes("data-mobile-pane") ? mobilePanes : [] } }
 globalThis.requestAnimationFrame = fn => fn()
 for (const view of [undefined, 'styles', 'generate']) {

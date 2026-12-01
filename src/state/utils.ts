@@ -57,11 +57,21 @@ function matchesKeywordQuery(query: string, values: unknown[]): boolean {
 }
 
 // Background activity is intentionally separate from the cancellable image job.
-interface CastBackgroundActivity { groupId: string; key: string; status: string; step: number; totalSteps: number; error: string; preview: string; imageId: string; kind?: "genesis"; name?: string; stage?: string; slot?: string; completed?: number; total?: number; genesisState?: string }
+interface CastBackgroundActivity { groupId: string; key: string; status: string; step: number; totalSteps: number; error: string; preview: string; imageId: string; kind?: "genesis"; name?: string; stage?: string; slot?: string; completed?: number; total?: number; genesisState?: string; runId?:string; updatedAt?:number; retryable?:boolean }
 class CastBackgroundActivityTracker {
   private readonly jobs = new Map<string, CastBackgroundActivity>()
   private readonly seen = new Set<string>()
   private last: CastBackgroundActivity | null = null
+  private readonly dismissed = new Map<string,string>()
+  private identity(job:CastBackgroundActivity):string { return JSON.stringify([job.kind||"background",job.groupId,job.key]) }
+  private receipt(job:CastBackgroundActivity):string {return JSON.stringify([job.imageId,job.runId||"",job.updatedAt||0])}
+  dismissReady():boolean {
+    const {job}=this.current()
+    if(!job||job!==this.last||job.status!=="ready")return false
+    const id=this.identity(job);this.dismissed.set(id,this.receipt(job));this.last=null
+    while(this.dismissed.size>512)this.dismissed.delete(this.dismissed.keys().next().value!)
+    return true
+  }
   accept(payload: any): boolean {
     const genesis = ["cast_genesis_job", "cast_genesis_jobs_result"].includes(payload?.type)
     const snapshot = ["cast_background_jobs_result", "cast_genesis_jobs_result"].includes(payload?.type)
@@ -77,9 +87,13 @@ class CastBackgroundActivityTracker {
       const job: CastBackgroundActivity = { groupId: value.groupId, key: value.key, status: value.status,
         step: Math.max(0, Number(value.step) || 0), totalSteps: Math.max(0, Number(value.totalSteps) || 0), error: String(value.error || ""),
         preview: value.status === "generating" ? (typeof value.preview === "string" && /^data:image\/(?:png|jpeg|webp);base64,/i.test(value.preview) ? value.preview : previous?.preview || "") : "",
-        imageId: typeof value.imageId === "string" ? value.imageId : "", ...(value.kind==="genesis"?{kind:"genesis" as const,name:String(value.name||value.key),stage:String(value.stage||""),slot:String(value.slot||""),completed:Math.max(0,Number(value.completed)||0),total:Math.max(0,Number(value.total)||0),genesisState:String(value.genesisState||"")}: {}) }
-      if (job.status === "queued" || job.status === "generating") this.jobs.set(id, job)
-      else { this.jobs.delete(id); this.last = job.status === "discarded" ? null : job }
+        imageId: typeof value.imageId === "string" ? value.imageId : "", runId:String(value.id||value.runId||""),updatedAt:Number(value.updatedAt)||0,retryable:value.status==="error"&&(genesis?["error","stopped","interrupted"].includes(String(value.genesisState)):value.retryable===true), ...(value.kind==="genesis"?{kind:"genesis" as const,name:String(value.name||value.key),stage:String(value.stage||""),slot:String(value.slot||""),completed:Math.max(0,Number(value.completed)||0),total:Math.max(0,Number(value.total)||0),genesisState:String(value.genesisState||"")}: {}) }
+      if (job.status === "queued" || job.status === "generating") {this.dismissed.delete(id);this.jobs.set(id, job)}
+      else {
+        this.jobs.delete(id)
+        if(job.status==="ready"&&this.dismissed.get(id)===this.receipt(job))continue
+        this.last = job.status === "discarded" ? null : job
+      }
     }
     return true
   }
@@ -99,7 +113,7 @@ class CastBackgroundActivityTracker {
   }
 }
 
-interface TaggedLivePreview { preview: string; step: number; totalSteps: number }
+interface TaggedLivePreview { preview: string; step: number; totalSteps: number; phase?: string }
 class TaggedLivePreviewCache {
   private readonly entries = new Map<string, TaggedLivePreview>()
   accept(id: string, data: any): TaggedLivePreview {
@@ -107,7 +121,7 @@ class TaggedLivePreviewCache {
     const total = Number(data?.totalSteps) || old?.totalSteps || 0
     const step = Math.max(old?.step || 0, Number(data?.step) || 0)
     const next = { preview: typeof data?.preview === "string" && data.preview ? data.preview : old?.preview || "",
-      step: total > 0 ? Math.min(step, total) : step, totalSteps: total }
+      step: total > 0 ? Math.min(step, total) : step, totalSteps: total, phase: typeof data?.phase === "string" ? data.phase : "" }
     this.entries.delete(id); this.entries.set(id, next)
     while (this.entries.size > 16) this.entries.delete(this.entries.keys().next().value!)
     return next

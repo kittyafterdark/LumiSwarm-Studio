@@ -10,12 +10,16 @@ Finalize is a manual, non-destructive finishing workspace. It reuses the extensi
 4. Refresh provider capabilities after installing nodes or changing the connection. Select installed models and detectors. Run Finalize. Completed stages are saved independently and available as thumbnails. Compare original vs current result using the split slider (0 = original, 100 = result), or open a derivative in Edit.
 5. Stop cancels the current stage and leaves accepted results in Library. A failed stage can be retried, edited or disabled before continuing. Reset returns to the source without deleting any outputs. The chain cannot be reordered after it has begun; reset to start a new order.
 
+## Terminal WebP delivery (.19.4)
+
+Settings → Generation → Output storage → Auto optimize · WebP enables terminal optimization for completed chains. The recipe checkbox **Optimize final output (WebP)** explicitly requests it even when the account default is off; the checkbox persists with saved recipes and applies to supported inline recipes too. **Optimize current image** is an explicit standalone action. Render Lab candidates are not automatically compressed before selection; only a winning final-stage candidate is eligible. Intermediate stages remain original provider outputs. Source and finishing history remain saved, subject to existing explicit draft-retention policy. See [delivery guide](restoration-delivery.md).
+
 ## Stage types
 
 | Stage | Behavior |
 |---|---|
 | Refinement | Native img2img with resolution multiplier, denoise/creativity, steps, text CFG and fixed seed. Optional Anima reference guidance uses the current stage input as both initial latent source and adapter reference. |
-| AI upscale | Existing model-based Swarm upscale transport; choose an installed upscaler and 2–4×. |
+| AI upscale | Existing model-based Swarm upscale transport; choose an installed upscaler and 1–4×. 1× runs the model, then Lanczos resampling back to the source dimensions. |
 | Detailer | Impact FaceDetailer using an installed Ultralytics detector. Built-in graph currently supports Anima and Illustrious checkpoints; select detector and tune steps, CFG, denoise, seed and supported crop controls. Optional positive/negative prompts override the stage context, otherwise it inherits that context. |
 | Background removal | Existing BiRefNet workflow. Must be detected on the selected provider. |
 | Despill | Existing local Edit green/blue despill operation on a new saved PNG. No provider call. |
@@ -52,7 +56,8 @@ Discovery is not proof that the installed graph can execute. A multi-backend Swa
 - Every GPU result is a new owned image and generation record with a parent asset reference. Local despill is a new derivative too. No silent replacement of the original, Cast expression, or inline message.
 - While Finalize is open, account-scoped workspace leases protect source and produced derivatives from the reference snapshot used by Vacuum. Leases refresh every two minutes, expire after 30 minutes and are released on close; a backend restart clears in-memory leases. Favorite or attach artwork for longer-term protection. The original is not automatically deleted. Unchosen candidates remain in Library.
 - This is a frontend-orchestrated chain with independently cancellable backend stages, not a durable server queue. Switching Studio tabs retains the workspace. Closing Studio aborts in-flight work; completed results remain. Saved recipes persist per account, but running chains and selected sources do not survive a reload or restart.
-- Genesis, Expression Studio, dynamic background and inline automatic finishing are not wired to these recipes yet; the operations can be reused in a future integration.
+- Inline automatic finishing and explicit inline Finalize can use saved provider-side recipes from Settings / Generation. Local-only despill is not eligible in these inline recipes. Expression Studio uses the same saved recipes and processing services in Enhance, including local despill. See [Expression Workshop](expression-workshop.md) for batch, failure and publication behavior. Genesis and background finishing recipes remain future work.
+- Finalize and Expression Studio local despill share Edit’s asynchronous PNG encoder and acknowledged upload transport. Cancellation before commit discards staged chunks; a dispatched commit may still complete. Saved derivatives retain their source lineage and existing ownership checks. No automatic commit retry.
 
 ## Validation
 

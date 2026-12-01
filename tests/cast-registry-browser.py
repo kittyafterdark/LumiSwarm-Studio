@@ -11,6 +11,11 @@ with sync_playwright() as pw:
  browser=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE','/usr/bin/chromium'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
  for width in [w for w in (1440,390,320) if not os.environ.get('REGISTRY_WIDTH') or w==int(os.environ['REGISTRY_WIDTH'])]:
   page=browser.new_page(viewport={'width':width,'height':860 if width>320 else 690});page.set_default_timeout(7000);errors=[];page.on('pageerror',lambda err:errors.append(str(err)))
+  def roster_click(selector):
+   toggle=page.locator('[data-cast-action="roster-open"]')
+   if toggle.is_visible():
+    toggle.click();page.locator('dialog[data-cast-modal="roster"]').locator(selector).click()
+   else:page.locator('.workspace>.roster').locator(selector).click()
   page.route('**/api/v1/images/**',lambda route:route.fulfill(content_type='image/png',body=ART))
   page.set_content('''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><base href="http://cast.local/"></head><body style="margin:0;background:#15131a;color:#f0eaf2;font:14px system-ui"><div class="ss-shell" style="--ss-canvas-bg:#14131a;--ss-panel-bg:#1c1923;--ss-panel-hi:#292532;--ss-text:#efe9f3;--ss-muted:#b4a9c2;--ss-accent:#c9aef5;--ss-accent-soft:#3d304c;--ss-accent-line:#8177b3;--ss-outline:#555064;--ss-border-subtle:#383441;--ss-field-bg:#282432;--ss-primary-bg:#c9aef5;--ss-primary-ink:#1c1624"><div class="ss-cast-workspace" id="cast" style="width:100%;height:calc(100dvh - 12px);overflow:auto"></div></div></body></html>''')
   page.add_script_tag(content=JS)
@@ -74,21 +79,21 @@ with sync_playwright() as pw:
   expect(page.locator('[data-wardrobe="recovery"]')).to_have_attribute('aria-pressed','true')
   page.locator('[data-cast-action="registry-prefer-wardrobe"]').click();page.wait_for_function('member("existing").preferredWardrobe==="recovery"')
   # Link two characters with one operation to a new ensemble.
-  page.locator('[data-cast-action="registry-open"]').click();d.get_by_label('Destination cast').select_option('third')
+  roster_click('[data-cast-action="registry-open"]');d.get_by_label('Destination cast').select_option('third')
   d.locator('[data-registry-id="k"]').check();d.locator('[data-registry-id="s"]').check();d.get_by_role('button',name='Link selected',exact=True).click()
   page.wait_for_function('linked("third","k") && linked("third","s")');expect(d.locator('[data-registry-id="k"]')).to_be_disabled()
   # Source and linked copy share artwork; actual workshop save takes same path.
   d.get_by_role('button',name='Close',exact=True).last.click();page.locator('[data-cast-action="home"]').click();page.locator('.cast-card[data-id="third"]').click()
-  lid=page.evaluate('linked("third","k").id');page.locator(f'[data-cast-action="member"][data-id="{lid}"]').click();page.locator('[data-cast-action="expressions"]').click()
+  lid=page.evaluate('linked("third","k").id');roster_click(f'[data-cast-action="member"][data-id="{lid}"]');page.locator('[data-cast-action="expressions"]').click()
   page.wait_for_function('mock.opened?.member.id===linked("third","k").id')
   page.evaluate('''async()=>{const o=mock.opened,m=structuredClone(o.member);m.images.joy={id:'shared-joy',url:'/api/v1/image-gen/results/shared-joy'};await o.save(m)}''')
   assert page.evaluate('t.castWardrobeView(member("k"),"default").images.joy.id')=='shared-joy'
   # Linked edit is visible locally without reloading, independent fork keeps earlier art.
-  page.locator('[data-cast-action="home"]').click();page.locator('.cast-card[data-id="broad"]').click();page.locator('[data-cast-action="member"][data-id="k"]').click();expect(page.locator('[data-expression-slot="joy"]')).to_be_visible()
-  page.locator('[data-cast-action="registry-open"]').click();d.get_by_label('Destination cast').select_option('third');source=d.locator('.cast-registry-card').filter(has=page.locator('[data-registry-id="k"]'));source.get_by_role('button',name='Fork',exact=True).click();page.wait_for_function('mock.library.members.filter(m=>m.groupId==="third"&&m.name==="Katsuki").length===2');assert page.evaluate('mock.library.members.find(m=>m.groupId==="third"&&m.name==="Katsuki"&&t.castRegistryKey(m)!=="k").prefix')=='katsuki_2'
+  page.locator('[data-cast-action="home"]').click();page.locator('.cast-card[data-id="broad"]').click();roster_click('[data-cast-action="member"][data-id="k"]');expect(page.locator('[data-expression-slot="joy"]')).to_be_visible()
+  roster_click('[data-cast-action="registry-open"]');d.get_by_label('Destination cast').select_option('third');source=d.locator('.cast-registry-card').filter(has=page.locator('[data-registry-id="k"]'));source.get_by_role('button',name='Fork',exact=True).click();page.wait_for_function('mock.library.members.filter(m=>m.groupId==="third"&&m.name==="Katsuki").length===2');assert page.evaluate('mock.library.members.find(m=>m.groupId==="third"&&m.name==="Katsuki"&&t.castRegistryKey(m)!=="k").prefix')=='katsuki_2'
   # Removing the last membership keeps the whole character in the stash.
-  d.get_by_role('button',name='Close',exact=True).last.click();page.locator('[data-cast-action="member"][data-id="mina"]').click();page.locator('[data-cast-action="member-tab"][data-tab="identity"]').click();page.locator('[data-cast-action="remove-member"]').click();d.locator('[data-cast-action="confirm-remove"]').click();page.wait_for_function('mock.library.stash?.some(m=>m.id==="mina")');expect(d).not_to_be_visible()
-  page.locator('[data-cast-action="registry-open"]').click();d.get_by_label('Destination cast').select_option('duo');expect(d.get_by_text('Uncast · kept in library')).to_be_visible();d.locator('.cast-registry-card').filter(has=page.locator('[data-registry-id="mina"]')).get_by_role('button',name='Link',exact=True).click();page.wait_for_function('linked("duo","mina") && !mock.library.stash?.length');assert page.evaluate('linked("duo","mina").images.joy.id')=='mina-art'
+  d.get_by_role('button',name='Close',exact=True).last.click();roster_click('[data-cast-action="member"][data-id="mina"]');page.locator('[data-cast-action="member-tab"][data-tab="identity"]').click();page.locator('[data-cast-action="remove-member"]').click();d.locator('[data-cast-action="confirm-remove"]').click();page.wait_for_function('mock.library.stash?.some(m=>m.id==="mina")');expect(d).not_to_be_visible()
+  roster_click('[data-cast-action="registry-open"]');d.get_by_label('Destination cast').select_option('duo');expect(d.get_by_text('Uncast · kept in library')).to_be_visible();d.locator('.cast-registry-card').filter(has=page.locator('[data-registry-id="mina"]')).get_by_role('button',name='Link',exact=True).click();page.wait_for_function('linked("duo","mina") && !mock.library.stash?.length');assert page.evaluate('linked("duo","mina").images.joy.id')=='mina-art'
   assert not errors,errors
   print(f'Cast Registry {width}: equal card/action geometry, fixed search columns, disabled action slots, independent copy, multi-link, shared workshop save, fork, stash/relink: PASS',flush=True)
   page.close()

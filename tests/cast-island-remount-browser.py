@@ -8,7 +8,7 @@ import os
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(os.environ.get('CAST_TEST_ROOT', Path(__file__).resolve().parents[1]))
-code = (ROOT / 'dist/frontend.js').read_text(encoding='utf8').rsplit('export {', 1)[0]
+code = (ROOT / 'dist/frontend.js').read_text(encoding='utf8').rsplit('export {', 1)[0].replace('export function ','function ')
 code += '\nwindow.__castTest={castRenderIslands,StudioCastNarrative};'
 library = {
     'groups': [{'id':'bnha','name':'BNHA','defaultPresentation':'editorial-square','inject':True}],

@@ -38,7 +38,10 @@ async def setup(browser,width,height):
     window.workspace=new api.StudioCastWorkspace(ctx,document.querySelector('#test-cast'),()=>[],()=>{},()=>{});
  }''',{'source':JS,'art':ART})
  await page.locator('.cast-card[data-id="crew"]').click()
- await page.locator('[data-cast-action="member"][data-id="shoto"]').click()
+ toggle=page.locator('[data-cast-action="roster-open"]')
+ if await toggle.is_visible():
+  await toggle.click();await page.locator('dialog[data-cast-modal="roster"] [data-cast-action="member"][data-id="shoto"]').click()
+ else:await page.locator('.workspace>.roster [data-cast-action="member"][data-id="shoto"]').click()
  await page.locator('[data-cast-action="member-tab"][data-tab="presentation"]').click()
  await page.locator('[data-cast-action="open-presentation-modal"]').click()
  return page

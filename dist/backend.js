@@ -98,6 +98,29 @@ const COUNT_ATTRIBUTE_GUIDANCE = 'Optionally set count="2boys, 1girl" on the ope
 export function upgradePromptProtocol(value) {
     return value.replace("A canonical character/series tag is allowed only when explicitly supplied as a trained tag.", "Use a verified canonical character/series tag for known franchise characters, or an explicitly supplied trained trigger. Preserve established tag name order (Japanese surname first where canonical); never invent a tag from a conversational name.").replace("Swarm Studio compiles eligible multi-subject scene plans into native SwarmUI <region:x,y,width,height,strength> conditioning with generous overlapping subject regions and a <region:background> environment.", "Depending on the selected compiler, Swarm Studio may compile eligible multi-subject scene plans into native SwarmUI <region:x,y,width,height,strength> conditioning or use natural-language spatial binding. The compiler owns conditioning syntax.").replace(/Treat the tag body as a small visual scene plan\.(?! Mark explicit identity ownership)/, "Treat the tag body as a small visual scene plan. Mark explicit identity ownership on subject headings: left man [character]: ..., right woman [persona]: ..., center person [other]: ... . The marker is internal, not a diffusion token. Use [character] only for one unambiguous saved identity; for multi-NPC cards use [other] and describe each NPC separately. Never mark an invisible viewer. An unmarked subject is not implicitly the persona. Include visible text: followed by the exact quoted lettering and its placement when needed.").replace("Do not use BREAK, XML-like pseudo-scoping, or bracketed character identifiers as semantic separators.", "Do not use BREAK or XML-like pseudo-scoping. Only the documented [character], [persona], [other] heading markers are allowed; Studio removes them before diffusion.");
 }
+function renderStyleReceipt(style, source) {
+    return style ? {
+        id: style.id,
+        name: style.name,
+        source
+    } : undefined;
+}
+function cleanRenderStyleReceipt(raw) {
+    const value = recipeRecord(raw);
+    if (typeof value.id !== "string" || !value.id || typeof value.name !== "string" || !value.name || ![
+        "workspace",
+        "character",
+        "look"
+    ].includes(value.source)) return undefined;
+    return {
+        id: value.id.slice(0, 200),
+        name: value.name.slice(0, 100),
+        source: value.source,
+        ...value.inherited === true ? {
+            inherited: true
+        } : {}
+    };
+}
 function recipeRecord(value) {
     return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
@@ -246,8 +269,29 @@ function finalizeRecipe(raw) {
     if (!Array.isArray(v.stages) || !v.stages.length || v.stages.length > 8) throw new Error("Choose between one and eight stages.");
     return {
         name: typeof v.name === "string" ? v.name.trim().slice(0, 80) || "Untitled" : "Untitled",
-        stages: v.stages.map(finalizeStage)
+        stages: v.stages.map(finalizeStage),
+        ...v.optimizeWebp === true ? {
+            optimizeWebp: true
+        } : {}
     };
+}
+function automaticFinalizeStages(recipe) {
+    const stages = recipe.stages.filter((stage)=>stage.enabled);
+    if (!stages.length) throw new Error("The recipe has no enabled stages.");
+    if (stages.some((stage)=>stage.kind === "despill")) throw new Error("Despill requires the manual Finalize workspace.");
+    for (const stage of stages){
+        if (stage.kind === "upscale" && (!stage.model || ![
+            1,
+            2,
+            3,
+            4
+        ].includes(stage.scale))) throw new Error("Choose an upscaler and an integer 1–4× factor in the recipe.");
+        if (stage.kind === "detail" && (!stage.detector || stage.detailGuide > stage.detailMax)) throw new Error("Choose a detector and valid crop sizes in the recipe.");
+    }
+    return stages;
+}
+function inlineFinalizeRecipeName(value) {
+    return typeof value === "string" ? value.trim().slice(0, 80) : "";
 }
 function finalizeComparison(stage, field, values) {
     if (stage.kind !== "refine" || values.length < 2 || values.length > 4 || values.some((v)=>!Number.isFinite(v))) throw new Error("Compare two to four refinement values.");
@@ -761,7 +805,7 @@ const CAST_PRESENTATION_ENTRIES = [
         name: "Afterglow Subtitle · Letterbox",
         composition: "scene",
         origin: "atelier",
-        markup: "<div class=\"atelier-curated\"><div class=\"stage world afterglow-letterbox\">\n<div class=\"scene-shade\"></div>\n<div class=\"actor afterglow-actor-letterbox\">\n<img alt=\"%CAST_ALT%\" class=\"photo\" data-cast-asset=\"true\" src=\"%CAST_IMG%\"/>\n</div>\n<div class=\"afterglow-caption-letterbox\">\n<span class=\"meta-name\"><span class=\"scene-speaker\">%CAST_NAME_SHORT%</span><span class=\"scene-expression\">%CAST_EXPRESSION%</span></span>\n<div class=\"quote\" data-swarm-cast-dialogue=\"true\">%CAST_DIALOGUE%</div>\n</div>\n</div></div>"
+        markup: "<div class=\"atelier-curated\"><div class=\"stage world afterglow-letterbox\">\n<div class=\"scene-shade\"></div>\n<div class=\"actor afterglow-actor-letterbox\">\n<img alt=\"%CAST_ALT%\" class=\"photo\" data-cast-asset=\"true\" src=\"%CAST_IMG%\"/>\n</div>\n<div class=\"afterglow-caption-letterbox\">\n<span class=\"meta-name\"><span class=\"scene-speaker\">%CAST_NAME_SHORT%</span><span class=\"scene-expression\">%CAST_EXPRESSION%</span></span>\n<div class=\"quote\" data-swarm-cast-dialogue=\"true\">%CAST_DIALOGUE%</div>\n</div>\n<div aria-hidden=\"true\" class=\"letterbox-mattes\"></div></div></div>"
     },
     {
         id: "comic-establishing-redux",
@@ -907,7 +951,7 @@ const CAST_PRESENTATION_STAGE_WIDTHS = {
 function castPresentationStageWidth(id) {
     return CAST_PRESENTATION_STAGE_WIDTHS[id] || 560;
 }
-const CAST_PRESENTATION_CSS = "@keyframes vnBlink{\n      from { opacity: 0.2; transform: rotate(45deg) scale(0.8); }\n      to { opacity: 1; transform: rotate(45deg) scale(1.2); }\n    }\n.ss-cast-design .square-editorial-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 96px 1fr;\n      gap: 24px;\n      align-items: center;\n      padding: 10px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);}\n.ss-cast-design .square-editorial-avatar{width: 96px;\n      height: 96px;\n      position: relative;\n      border-radius: 4px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.4);}\n.ss-cast-design .square-editorial-avatar img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-editorial-avatar::after{content: \"\";\n      position: absolute;\n      bottom: 0; left: 0; right: 0;\n      height: 3px;\n      background: var(--cast-color);}\n.ss-cast-design .square-editorial-content{position: relative;}\n.ss-cast-design .square-editorial-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 6px;}\n.ss-cast-design .square-editorial-cite{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .square-manga-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 18px;}\n.ss-cast-design .square-manga-frame{width: 88px;\n      height: 88px;\n      flex-shrink: 0;\n      border: 3px solid #000000;\n      box-shadow: 4px 4px 0px var(--cast-color);\n      background: #000000;\n      overflow: hidden;}\n.ss-cast-design .square-manga-frame img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-manga-balloon{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #111111;\n      border: 3px solid #111111;\n      border-radius: 14px;\n      padding: 16px 20px;\n      box-shadow: 4px 4px 0px #111111;}\n.ss-cast-design .square-manga-balloon::before{content: \"\";\n      position: absolute;\n      left: -14px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 9px 12px 9px 0;\n      border-color: transparent #111111 transparent transparent;}\n.ss-cast-design .square-manga-balloon::after{content: \"\";\n      position: absolute;\n      left: -9px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 7px 10px 7px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .square-manga-header{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 2px;}\n.ss-cast-design .square-manga-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-chamfered-card{margin: 36px 0;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 18px 24px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      display: flex;\n      align-items: center;\n      gap: 20px;\n      position: relative;\n      clip-path: polygon(18px 0%, 100% 0%, 100% 100%, 18px 100%, 0% 50%);}\n.ss-cast-design .tag-chamfered-grommet{width: 14px;\n      height: 14px;\n      border-radius: 50%;\n      border: 3px solid #888888;\n      background: #17151a;\n      flex-shrink: 0;\n      margin-left: -4px;}\n.ss-cast-design .tag-chamfered-photo-4-3{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      border: 1px solid #c2bba8;\n      overflow: hidden;\n      flex-shrink: 0;}\n.ss-cast-design .tag-chamfered-photo-4-3 img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-chamfered-info{flex: 1;}\n.ss-cast-design .tag-chamfered-title{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: #666666;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .tag-chamfered-title span{color: var(--cast-color);}\n.ss-cast-design .tag-chamfered-speech{font-family: \"Newsreader\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-slide-mount-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .tag-slide-mount-frame{background: #f1ede4;\n      padding: 10px 10px 22px 10px;\n      border-radius: 4px;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.5);\n      flex-shrink: 0;\n      width: 130px;\n      transform: rotate(-2deg);}\n.ss-cast-design .tag-slide-mount-img{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      overflow: hidden;\n      background: #000000;}\n.ss-cast-design .tag-slide-mount-img img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-slide-mount-caption{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.68rem;\n      color: #333333;\n      text-align: center;\n      margin-top: 6px;}\n.ss-cast-design .tag-slide-mount-quote-pane{flex: 1;}\n.ss-cast-design .tag-slide-mount-header{font-family: \"Fira Code\", monospace;\n      font-size: 0.72rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .tag-slide-mount-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.4;}\n@media (max-width: 768px){.ss-cast-design .square-editorial-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card{flex-direction: column;\n        grid-template-columns: 1fr;\n        text-align: center;}.ss-cast-design .square-editorial-avatar,.ss-cast-design .square-manga-frame,.ss-cast-design .tag-chamfered-photo-4-3,.ss-cast-design .tag-slide-mount-frame{margin: 0 auto;}.ss-cast-design .square-manga-balloon::before,.ss-cast-design .square-manga-balloon::after{display: none;}}\n.ss-cast-design .persona-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: stretch;\n      filter: drop-shadow(6px 6px 0px rgba(0, 0, 0, 0.7));\npadding: 9px 12px;\nmax-width: min(100%,520px);}\n.ss-cast-design .persona-avatar-wrap{flex: 0 0 105px;\n      position: relative;\n      background: #000000;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      overflow: hidden;\n      z-index: 2;}\n.ss-cast-design .persona-avatar-wrap img{width: 130%;\n      height: 130%;\n      margin-left: -15%;\n      margin-top: -10%;\n      object-fit: cover;\n      object-position: 30% 15%;\n      transform: skew(8deg);\n      filter: contrast(115%) saturate(110%);}\n.ss-cast-design .persona-emotion-stamp{position: absolute;\n      bottom: 2px;\n      right: 0px;\n      background: #ffffff;\n      color: #000;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 0.65rem;\n      padding: 1px 5px;\n      text-transform: uppercase;\n      letter-spacing: 0.5px;}\n.ss-cast-design .persona-bubble{flex: 1;\n      margin-left: -12px;\n      background: #111;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      padding: 13px 18px 13px 24px;\n      display: flex;\n      flex-direction: column;\n      justify-content: center;\n      position: relative;\n      box-shadow: inset 4px 0 0 var(--cast-color);}\n.ss-cast-design .persona-speaker-ribbon{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 4px;\n      display: flex;\n      align-items: center;\n      gap: 8px;}\n.ss-cast-design .persona-speaker-ribbon::after{content: \"\";\n      flex: 1;\n      height: 2px;\n      background: linear-gradient(90deg, var(--cast-color), transparent);}\n.ss-cast-design .persona-dialogue{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 1.1rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;}\n.ss-cast-design .manga-panel-card{margin: 28px 0;\n      display: flex;\n      align-items: flex-end;\n      gap: 18px;}\n.ss-cast-design .manga-avatar-circ{width: 80px;\n      height: 80px;\n      border-radius: 50%;\n      border: 3px solid #1a1a1a;\n      box-shadow: 3px 3px 0 var(--cast-color);\n      overflow: hidden;\n      flex-shrink: 0;\n      background: #000;}\n.ss-cast-design .manga-avatar-circ img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 12%;}\n.ss-cast-design .manga-bubble-wrap{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #121212;\n      border: 3px solid #121212;\n      border-radius: 20px;\n      padding: 16px 22px;\n      box-shadow: 4px 4px 0px var(--cast-color);}\n.ss-cast-design .manga-bubble-wrap::before{content: \"\";\n      position: absolute;\n      bottom: 16px;\n      left: -14px;\n      border-style: solid;\n      border-width: 10px 14px 10px 0;\n      border-color: transparent #121212 transparent transparent;}\n.ss-cast-design .manga-bubble-wrap::after{content: \"\";\n      position: absolute;\n      bottom: 18px;\n      left: -9px;\n      border-style: solid;\n      border-width: 8px 11px 8px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .manga-name-tag{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.75rem;\n      background: var(--cast-color);\n      color: #29232d;\n      padding: 2px 8px;\n      border-radius: 4px;\n      margin-bottom: 6px;\n      text-transform: uppercase;}\n.ss-cast-design .manga-state-badge{font-size: 0.7rem;\n      font-weight: 700;\n      color: #555;\n      margin-left: 6px;}\n.ss-cast-design .manga-text{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .cinematic-cutscene{margin: 32px 0;\n      position: relative;\n      background: #000000;\n      border-radius: 8px;\n      overflow: hidden;\n      border-top: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      border-bottom: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      height: 140px;\n      display: flex;\n      align-items: center;}\n.ss-cast-design .cinematic-bg-art{position: absolute;\n      left: 0;\n      top: 0;\n      width: 45%;\n      height: 100%;\n      mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);\n      -webkit-mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);}\n.ss-cast-design .cinematic-bg-art img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 15%;\n      filter: brightness(0.85) contrast(1.1);}\n.ss-cast-design .cinematic-content{position: relative;\n      z-index: 2;\n      margin-left: auto;\n      width: 75%;\n      padding: 0 32px 0 0;\n      text-align: right;}\n.ss-cast-design .cinematic-speaker{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      margin-bottom: 6px;\n      text-transform: uppercase;\n      font-weight: 700;}\n.ss-cast-design .cinematic-subtext{font-family: \"Outfit\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 400;\n      color: #ffffff;\n      text-shadow: 0 2px 8px rgba(0,0,0,0.8);\n      font-style: italic;}\n@keyframes bounceArrow{\n      from { transform: translateY(0); }\n      to { transform: translateY(5px); }\n    }\n.ss-cast-design .editorial-quote-card{margin: 34px 0;\n      display: grid;\n      grid-template-columns: 100px 1fr;\n      gap: 24px;\n      padding: 16px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);\n      align-items: center;}\n.ss-cast-design .editorial-portrait{position: relative;\n      height: 120px;\n      border-radius: 6px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.3);}\n.ss-cast-design .editorial-portrait img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 20% 12%;}\n.ss-cast-design .editorial-portrait-badge{position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      background: rgba(0,0,0,0.7);\n      backdrop-filter: blur(4px);\n      text-align: center;\n      font-size: 0.65rem;\n      font-family: \"Inter\", sans-serif;\n      font-weight: 700;\n      color: var(--cast-color);\n      padding: 2px 0;\n      text-transform: uppercase;}\n.ss-cast-design .editorial-main{position: relative;}\n.ss-cast-design .editorial-marks{font-family: \"Playfair Display\", serif;\n      font-size: 3.5rem;\n      color: var(--cast-color);\n      opacity: 0.35;\n      line-height: 0;\n      position: absolute;\n      top: 10px;\n      left: -14px;\n      pointer-events: none;}\n.ss-cast-design .editorial-quote-text{font-family: \"Playfair Display\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 8px;}\n.ss-cast-design .editorial-cite{font-size: 0.82rem;\n      color: var(--text-muted);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      font-weight: 600;}\n.ss-cast-design .editorial-cite span{color: var(--cast-color);}\n.ss-cast-design .manga-sfx-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 5px 9px 17px;\n      min-height: 0;\n      background: none;\nflex-direction: column;}\n.ss-cast-design .manga-kanji-sfx{position: absolute;\n      left: 60px;\n      top: 30px;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 5rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      opacity: 0.15;\n      line-height: 1;\n      pointer-events: none;\n      letter-spacing: -2px;\n      text-shadow: 0 0 20px var(--cast-color);}\n.ss-cast-design .manga-figure-center{position: relative;\n      height: 245px;\n      z-index: 2;\nwidth: min(100%,240px);\ndisplay: flex;\njustify-content: center;\nalign-items: flex-end;}\n.ss-cast-design .manga-figure-center img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 12px 24px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .manga-floating-card{position: relative;\n      right: auto;\n      bottom: auto;\n      max-width: 100%;\n      background: #ffffff;\n      color: #19171d;\n      border: 3px solid #19171d;\n      border-radius: 14px;\n      padding: 15px 20px 17px;\n      box-shadow: 5px 6px 0 var(--cast-color);\n      z-index: 3;\nmargin: -27px auto 0;\nwidth: calc(100% - 8px);\ntext-align: left;}\n.ss-cast-design .manga-floating-card::before{content: \"?!\";\n      position: absolute;\n      top: -16px;\n      right: 18px;\n      background: var(--cast-color);\n      color: #ffffff;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 1rem;\n      padding: 2px 10px;\n      border-radius: 4px;\n      border: 2px solid #19171d;\n      transform: rotate(6deg);}\n.ss-cast-design .manga-speaker-name{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 800;\n      color: #555;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .manga-dialogue-bold{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 700;\n      color: #19171d;\n      line-height: 1.4;}\n.ss-cast-design .versus-select-card{margin: 8px auto;\n      max-width: min(100%,550px);\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .versus-figure-stage{position: relative;\n      height: 300px;\n      width: 100%;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      overflow: visible;\nisolation: isolate;}\n.ss-cast-design .versus-figure-stage::before{content: \"\";\n      position: absolute;\n      top: 0;\n      width: 150px;\n      height: 100%;\n      background: linear-gradient(135deg, var(--cast-color) 0%, rgba(255, 255, 255, 0.1) 100%);\n      transform: rotate(20deg);\n      opacity: .23;\n      z-index: 0;}\n.ss-cast-design .versus-full-img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      position: relative;\n      z-index: 3;\n      filter: drop-shadow(0 10px 20px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .versus-banner-dock{width: 97%;\n      position: relative;\n      z-index: 2;\n      margin-top: -18px;\n      background: #1b1920;\n      border-top: 3px solid var(--cast-color);\n      border-bottom: 2px solid #fff;\n      padding: 9px 15px;\n      clip-path: polygon(0 0, 100% 0, 97% 100%, 3% 100%);\n      box-shadow: 0 10px 25px rgba(0,0,0,0.6);}\n.ss-cast-design .versus-name-row{display: flex;\n      justify-content: space-between;\n      align-items: center;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.8rem;\n      font-weight: 900;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .versus-voice-quote{font-family: \"Outfit\", sans-serif;\n      font-size: 0.96rem;\n      font-weight: 700;\n      color: #ffffff;\n      text-transform: uppercase;\n      letter-spacing: .015em;\n      text-align: center;\nline-height: 1.45;}\n.ss-cast-design .vhs-sub-card{margin: 8px auto;\n      max-width: 100%;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .vhs-figure-pane{position: relative;\n      height: 265px;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\nwidth: 100%;}\n.ss-cast-design .vhs-figure-pane img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 20px rgba(0,0,0,0.7));}\n.ss-cast-design .vhs-tracking-header{position: absolute;\n      top: 10px;\n      left: 10px;\n      font-family: \"VT323\", monospace;\n      font-size: 1.1rem;\n      color: var(--cast-color);\n      letter-spacing: 1px;\n      text-shadow: 0 0 8px var(--cast-color);}\n.ss-cast-design .vhs-sub-floating{margin-top: -24px;\n      position: relative;\n      z-index: 3;\n      text-align: center;\n      padding: 10px 14px 12px;\nmax-width: 100%;\nwidth: calc(100% - 24px);\nbackground: transparent;\nborder-block: 0;}\n.ss-cast-design .vhs-speaker-tag{font-family: \"Outfit\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 2px;\n      margin-bottom: 2px;}\n.ss-cast-design .vhs-yellow-sub{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 800;\n      color: #ffe600;\n      text-shadow: 2px 2px 0px #000000, -2px -2px 0px #000000, 2px -2px 0px #000000, -2px 2px 0px #000000, 0 4px 10px rgba(0,0,0,0.8);\n      line-height: 1.4;}\n.ss-cast-design .synth-stage{position: relative;\n      height: 260px;\n      width: min(100%,460px);\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      line-height: 0;\nbackground: linear-gradient(180deg,transparent 40%,color-mix(in srgb,var(--cast-color) 13%,transparent) 100%);\nborder-bottom: 1px solid color-mix(in srgb,var(--cast-color) 65%,transparent);\noverflow: hidden;}\n.ss-cast-design .synth-stage::after{content: \"\";\n      position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      height: 36px;\n      background: repeating-linear-gradient(100deg,transparent 0 27px,color-mix(in srgb,var(--cast-color) 28%,transparent) 28px 29px),repeating-linear-gradient(0deg,transparent 0 10px,color-mix(in srgb,var(--cast-color) 20%,transparent) 11px 12px);\n      box-shadow: 0 -6px 22px color-mix(in srgb,var(--cast-color) 15%,transparent);}\n.ss-cast-design .synth-stage img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      position: relative;\n      z-index: 2;\n      filter: drop-shadow(0 6px 14px rgba(0,0,0,0.8));}\n.ss-cast-design .synth-dialogue-under{margin-top: 2px;\n      text-align: center;\n      width: 100%;\n      padding: 9px 12px;}\n.ss-cast-design .synth-speaker-chip{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 4px;}\n.ss-cast-design .synth-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.7);}\n.ss-cast-design .editorial-dissolve-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 22px;\n      align-items: center;\n      padding: 10px 0;}\n.ss-cast-design .editorial-dissolve-figure{height: 220px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 65%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 65%, transparent 100%);}\n.ss-cast-design .editorial-dissolve-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .editorial-dissolve-content{padding-left: 10px;\n      border-left: 3px solid var(--cast-color);}\n.ss-cast-design .editorial-dissolve-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .editorial-dissolve-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-box{margin: 36px 0;\n      background: #ffffff;\n      border: 3px solid #111111;\n      border-radius: 6px;\n      padding: 18px 24px;\n      display: grid;\n      grid-template-columns: 1fr 130px;\n      gap: 20px;\n      align-items: center;\n      box-shadow: 5px 5px 0px #111111;}\n.ss-cast-design .manga-panel-dialogue-col{display: flex;\n      flex-direction: column;\n      justify-content: center;}\n.ss-cast-design .manga-panel-name-chip{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: #111111;\n      border-bottom: 2px solid var(--cast-color);\n      padding-bottom: 2px;\n      margin-bottom: 8px;\n      text-transform: uppercase;\n      letter-spacing: 1px;}\n.ss-cast-design .manga-panel-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-figure-col{height: 190px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .manga-panel-figure-col img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-card{margin: 40px 0;\n      position: relative;\n      background: var(--bg-card);\n      border: 1px solid var(--border-subtle);\n      border-radius: 12px;\n      padding: 26px 30px;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 24px;\n      align-items: center;\n      box-shadow: 0 14px 32px rgba(0,0,0,0.25);}\n.ss-cast-design .lookbook-figure-wrap{height: 210px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .lookbook-figure-wrap img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-quote-wrap{position: relative;}\n.ss-cast-design .lookbook-quote-wrap::before{content: \"“\";\n      position: absolute;\n      top: -30px;\n      left: -12px;\n      font-family: \"Newsreader\", serif;\n      font-size: 4.5rem;\n      color: var(--cast-color);\n      opacity: 0.25;\n      line-height: 1;\n      pointer-events: none;}\n.ss-cast-design .lookbook-quote-text{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      font-weight: 500;\n      color: var(--text-main);\n      line-height: 1.45;\n      margin-bottom: 8px;}\n.ss-cast-design .lookbook-caption{font-family: \"Outfit\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .open-horizon-card{margin: 8px auto;\n      max-width: 480px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .open-horizon-figure{height: 234px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      position: relative;\n      line-height: 0;}\n.ss-cast-design .open-horizon-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      filter: drop-shadow(0 10px 18px rgba(0,0,0,0.6));}\n.ss-cast-design .open-horizon-rule{width: 65%;\n      height: 1px;\n      background: linear-gradient(90deg,transparent,color-mix(in srgb,var(--cast-color) 26%,transparent),transparent);\n      box-shadow: none;}\n.ss-cast-design .open-horizon-quote-pane{margin-top: 5px;\n      text-align: center;\n      width: 100%;\n      padding: 3px 12px;}\n.ss-cast-design .open-horizon-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .open-horizon-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.8);}\n.ss-cast-design .shonen-burst-card{margin: 8px auto;\n      display: flex;\n      align-items: flex-end;\n      gap: 0;\n      position: relative;\nmax-width: 100%;\npadding: 10px 12px 16px;}\n.ss-cast-design .shonen-burst-figure{height: 260px;\n      width: auto;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: none;\n      -webkit-mask-image: none;\noverflow: visible;\nflex: 0 0 clamp(105px,28%,188px);\nmin-width: 0;\nposition: relative;\nz-index: 1;\njustify-content: center;}\n.ss-cast-design .shonen-burst-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\nmax-width: 100%;}\n.ss-cast-design .shonen-burst-balloon{flex: 1 1 0;\n      position: relative;\n      background: none;\n      color: #ffffff;\n      padding: 21px 23px 23px;\n      border: 0;\n      box-shadow: none;\n      clip-path: none;\nmargin-bottom: 22px;\nmin-width: 0;\nisolation: isolate;\nmargin: 0 0 14px -24px;\nz-index: 2;}\n.ss-cast-design .shonen-burst-tag{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.9rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;\n      transform: rotate(-2deg);\n      display: inline-block;}\n.ss-cast-design .shonen-burst-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.35rem;\n      font-weight: 800;\n      color: #ffffff;\n      line-height: 1.3;\n      text-transform: uppercase;}\n.ss-cast-design .tarot-arch-card{margin: 8px auto;\n      max-width: 430px;\n      position: relative;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--cast-color) 15.0%, transparent) 0%, transparent 70%);\n      padding: 12px 0 14px;}\n.ss-cast-design .tarot-arch-frame{position: relative;\n      width: min(240px,75%);\n      height: 270px;\n      border-radius: 120px 120px 0 0;\n      border: 2px solid var(--cast-color);\n      border-bottom: none;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      box-shadow: 0 0 25px var(--cast-subtle);\noverflow: hidden;\nisolation: isolate;}\n.ss-cast-design .tarot-arch-frame::before{content: \"\";\n      position: absolute;\n      top: 18px;\n      font-family: \"Cinzel\", serif;\n      font-size: 0.65rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      font-weight: 700;\ntext-shadow: none;}\n.ss-cast-design .tarot-arch-frame img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 18px rgba(0,0,0,0.8));\nmax-width: 100%;\nobject-position: center bottom;}\n.ss-cast-design .tarot-quote-dock{margin-top: 10px;\n      text-align: center;\n      width: 100%;\n      padding: 0 10px;\nposition: relative;\nz-index: 2;}\n.ss-cast-design .tarot-name-ribbon{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 3px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .tarot-speech{font-family: \"Cinzel\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;}\n.ss-cast-design .washi-scrap-card{margin: 40px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .washi-scrap-figure{height: 200px;\n      width: 130px;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .washi-scrap-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .washi-scrap-note{flex: 1;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 24px 28px;\n      border-radius: 2px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      position: relative;\n      transform: rotate(1deg);}\n.ss-cast-design .washi-scrap-note::before{content: \"\";\n      position: absolute;\n      top: -12px;\n      left: 30px;\n      width: 70px;\n      height: 22px;\n      background: var(--cast-color);\n      opacity: 0.75;\n      transform: rotate(-3deg);\n      box-shadow: 0 2px 5px rgba(0,0,0,0.2);}\n.ss-cast-design .washi-scrap-speaker{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.85rem;\n      color: #333333;\n      margin-bottom: 4px;}\n.ss-cast-design .washi-scrap-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .manga{width:min(100%,458px);background:#f5f1eb;color:#28252a;border:1.5px solid #2d2b31;box-shadow:4px 4px 0 #0002;overflow:hidden;border-radius:3px}\n.ss-cast-design .manga .head{border-bottom:2px solid #2b292b;display:flex;gap:12px;align-items:center;justify-content:space-between;min-height:29px;padding:5px 11px 4px;font:700 10px/1.2 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.08em}\n.ss-cast-design .manga .head .panel-lines{display:flex;align-items:center;gap:3px}\n.ss-cast-design .manga .head .panel-lines span{height:8px;background:#363039;width:2px;transform:skew(-17deg)}\n.ss-cast-design .manga .manga-core{display:grid;grid-template-columns:125px minmax(0,1fr);align-items:stretch;min-height:146px}\n.ss-cast-design .manga .manga-photo{min-height:145px;overflow:hidden;position:relative;border-right:2px solid #312c32;background:repeating-radial-gradient(circle at 80% 27%,#25232a25 0 1px,transparent 1px 7px),#e5e1db}\n.ss-cast-design .manga .manga-photo .crop-frame{position:absolute;inset:0}\n.ss-cast-design .manga .manga-photo img{width:100%;height:100%;object-fit:cover;object-position:50% 50%}\n.ss-cast-design .manga .manga-copy{display:flex;align-items:center;padding:11px 14px;min-width:0;background:#28252e}\n.ss-cast-design .manga .quoted{font:italic 600 var(--quote-size)/1.42 Georgia,serif;color:var(--speaker);display:block;margin:0;text-wrap:pretty}\n.ss-cast-design .manga .foot{border-top:1.5px solid #312c32;display:flex;min-height:23px;align-items:center;justify-content:space-between;padding:3px 8px 3px 11px;font:9px system-ui,sans-serif;letter-spacing:.09em;color:#777078}\n.ss-cast-design .manga .foot .expression{color:#fff;background:#332f35;border-radius:2px;padding:3px 8px;font:700 9px/1.1 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.06em}\n.ss-cast-design .manga .foot .mark{font:12px Georgia,serif;letter-spacing:.05em}\n.ss-cast-design .manga.variant-chapter .head{background:#e8e1e5;border-bottom-color:#383038}\n.ss-cast-design .manga.variant-chapter .head:before{content:\"CH.\";font:700 8px/1 system-ui,sans-serif;letter-spacing:.05em;color:#524953;margin-right:-5px}\n.ss-cast-design .manga.variant-chapter .foot{background:#ede7e9}\n.ss-cast-design .polaroid{width:min(100%,442px);display:grid;grid-template-columns:142px minmax(0,1fr);gap:18px;padding:8px 2px;background:transparent;border:0;border-radius:0;align-items:center;box-shadow:none}\n.ss-cast-design .polaroid .instant{position:relative;padding:8px 8px 5px;background:#faf5ef;color:#53414f;box-shadow:0 5px 16px #0005;transform:rotate(-3deg);border-radius:2px;min-width:0}\n.ss-cast-design .polaroid .instant:after{content:\"\";position:absolute;width:28px;height:11px;top:-8px;left:calc(50% - 14px);background:#e2c7b597;transform:rotate(6deg);box-shadow:0 0 0 1px #fff2}\n.ss-cast-design .polaroid .photo{height:119px;overflow:hidden;position:relative;background:linear-gradient(140deg,#a9a3ae,#c3bbbf 55%,#a6b0bd)}\n.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover}\n.ss-cast-design .polaroid .photo-name{font:italic 13px/1.1 \"Segoe Print\",\"Bradley Hand\",Georgia,serif;text-align:center;min-height:19px;padding-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.025em}\n.ss-cast-design .polaroid .polaroid-quote{min-width:0;padding:0 5px 0 0;position:relative}\n.ss-cast-design .polaroid .polaroid-quote:before{content:\"\";display:block;width:29px;height:1px;background:var(--look-accent);opacity:.7;margin:0 0 10px}\n.ss-cast-design .polaroid .quoted{color:var(--speaker);font:italic var(--quote-size)/1.48 Georgia,serif;margin:0;text-wrap:pretty}\n.ss-cast-design .polaroid.variant-below{width:min(100%,355px);display:flex;flex-direction:column;gap:9px;padding:9px 2px 3px}\n.ss-cast-design .polaroid.variant-below .instant{width:151px;margin:0 auto}\n.ss-cast-design .polaroid.variant-below .polaroid-quote{width:100%;padding:5px 7px;text-align:center}\n.ss-cast-design .polaroid.variant-below .polaroid-quote:before{margin:0 auto 9px}\n.ss-cast-design .lineup-entry .compare-art .polaroid{max-width:380px}\n.ss-cast-design .lineup-entry .compare-art .manga{max-width:400px}\n.ss-cast-design .moonlit{width:min(100%,455px);text-align:center;padding:4px 0 8px;background:none;border:0;box-shadow:none}\n.ss-cast-design .moonlit-portrait{position:relative;display:flex;justify-content:center;align-items:flex-end;isolation:isolate;margin:0 auto;width:max-content;max-width:100%;min-height:0}\n.ss-cast-design .moonlit-portrait:before{content:\"\";position:absolute;inset:3% -21% 3%;z-index:-2;pointer-events:none;background:radial-gradient(ellipse 45% 42% at 52% 38%,color-mix(in srgb,var(--look-accent),transparent 77%),transparent 95%),radial-gradient(ellipse 50% 45% at 50% 58%,#b9c6ed13,transparent);filter:blur(13px)}\n.ss-cast-design .moonlit-portrait .moonlight{position:absolute;z-index:-1;top:6%;left:50%;transform:translateX(-50%);width:calc(var(--image-size) * .95);height:calc(var(--image-size) * .95);border:1px solid color-mix(in srgb,var(--look-accent),transparent 42%);border-radius:50%;background:radial-gradient(circle at 45% 45%,color-mix(in srgb,var(--look-accent),transparent 91%),transparent 71%);box-shadow:0 0 0 13px color-mix(in srgb,var(--look-accent),transparent 95%),0 0 37px color-mix(in srgb,var(--look-accent),transparent 80%);pointer-events:none}\n.ss-cast-design .moonlit-portrait .moonlight:before{content:\"\";position:absolute;inset:-16px;border-radius:50%;border:1px solid color-mix(in srgb,var(--look-accent),transparent 89%)}\n.ss-cast-design .moonlit-portrait .mooncut{position:relative;width:var(--image-size);overflow:hidden}\n.ss-cast-design .moonlit .moon-caption{width:min(100%,430px);margin:5px auto 0;padding:0 12px}\n.ss-cast-design .moonlit .moon-name{font:10px system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;color:var(--look-accent);margin:0 0 4px}\n.ss-cast-design .moonlit .quoted{font:italic 500 var(--quote-size)/1.56 Georgia,serif;margin:0 auto;max-width:390px;text-wrap:pretty;text-shadow:0 0 18px color-mix(in srgb,var(--look-accent),transparent 90%)}\n.ss-cast-design .moonlit.variant-glow .moonlight{border-color:color-mix(in srgb,var(--look-accent),transparent 63%);background:radial-gradient(circle at 50% 43%,color-mix(in srgb,var(--look-accent),transparent 79%) 0%,transparent 76%);box-shadow:0 0 0 15px color-mix(in srgb,var(--look-accent),transparent 97%),0 0 57px color-mix(in srgb,var(--look-accent),transparent 75%)}\n.ss-cast-design .moonlit.variant-glow .moonlight:before{inset:-24px;border-top-color:color-mix(in srgb,var(--look-accent),transparent 64%);border-bottom-color:transparent;transform:rotate(-19deg)}\n.ss-cast-design .lineup-entry .compare-art .moonlit{max-width:340px}\n/* Canonical Cast Material Edition components. One image and one native dialogue\n   slot per composition. No generic left-edge accent rails. Speaker color affects\n   MATERIAL, not the authored dialogue (which the host paints independently). */\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema){\n --m-ink:#17121b;--m-blend:color-mix(in srgb,var(--cast-voice) 18%,#1d1720);--m-edge:color-mix(in srgb,var(--cast-voice) 54%,#b4abb9);--m-soft:color-mix(in srgb,var(--cast-voice) 10%,#201b24);--m-panel-strong:color-mix(in srgb,var(--cast-voice) 18%,#1a151d);--m-panel-mid:color-mix(in srgb,var(--cast-voice) 12%,#14111a);--m-panel-soft:color-mix(in srgb,var(--cast-voice) 7%,#0d0b10);--m-copy:#f1eaf3;--m-ui:#d8cfde;\n width:100%;max-width:100%;position:relative;isolation:isolate;color:var(--m-copy);overflow-wrap:anywhere;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) img{display:block;width:100%;height:100%;object-fit:contain;object-position:center bottom;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) [data-swarm-cast-dialogue]{line-height:1.48;font-size:13px;font-weight:500;}\n/* VN HERO · proscenium scene with a wide lacquer script strip. */\n.ss-cast-design .r-vn-hero{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#171019);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#120e16);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 3%,#09070d);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c3b5c4);min-height:306px;display:flex;align-items:flex-end;padding:0 14px 16px;background:radial-gradient(ellipse at 34% 34%,color-mix(in srgb,var(--cast-voice) 9%,transparent),transparent 54%);}\n.ss-cast-design .r-vn-stage{position:absolute;inset:16px 24px 54px;border-top:1px solid color-mix(in srgb,var(--m-edge) 42%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--cast-voice) 8%,transparent),transparent 40%),radial-gradient(circle at 32% 54%,color-mix(in srgb,var(--cast-voice) 12%,transparent),transparent 52%);}\n.ss-cast-design .r-vn-light{position:absolute;inset:18px 52px 70px 118px;clip-path:polygon(10% 0,100% 0,86% 100%,0 100%);background:linear-gradient(102deg,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 72%);opacity:.55;}\n.ss-cast-design .r-vn-figure{position:absolute;z-index:2;left:24px;bottom:58px;width:208px;height:248px;pointer-events:none;filter:drop-shadow(0 10px 18px #000a);}\n.ss-cast-design .r-vn-script{position:relative;z-index:3;width:100%;margin-top:204px;min-height:84px;padding:21px 22px 16px 180px;background:transparent;box-shadow:0 12px 26px #0007;}\n.ss-cast-design .r-vn-script::before{content:\"\";position:absolute;inset:0;background:linear-gradient(108deg,var(--m-surface-top),var(--m-surface-mid) 45%,var(--m-surface-bottom));clip-path:polygon(0 14px,18px 0,100% 0,calc(100% - 18px) 100%,0 100%);}\n.ss-cast-design .r-vn-script::after{content:\"\";position:absolute;inset:4px 7px;border-top:1px solid color-mix(in srgb,var(--m-edge) 78%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);pointer-events:none;}\n.ss-cast-design .r-vn-speaker{position:absolute;z-index:4;top:-14px;left:170px;max-width:calc(100% - 186px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:900 10px/1.25 system-ui,sans-serif;letter-spacing:.14em;padding:6px 14px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 82%,white),var(--m-edge));color:#18131a;clip-path:polygon(0 0,100% 0,94% 100%,0 100%);box-shadow:4px 4px 0 #0006;}\n.ss-cast-design .r-vn-speaker small{font-size:9px;opacity:.78;letter-spacing:.08em;}\n.ss-cast-design .r-vn-speech{position:relative;z-index:1;}\n/* CORNER POP-OUT · pinned memo with a folded dog-ear and pasted-note energy. */\n.ss-cast-design .r-popout{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#19151b);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#120f15);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 4%,#0a0910);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#cdc0c8);display:grid;grid-template-columns:34% minmax(0,1fr);align-items:end;min-height:260px;padding:20px 4px 12px;}\n.ss-cast-design .r-popout-figure{position:relative;z-index:3;height:232px;margin-right:-34px;filter:drop-shadow(6px 10px 14px #0009);}\n.ss-cast-design .r-popout-note{position:relative;z-index:2;min-height:142px;margin:0 2px 16px 0;padding:24px 20px 18px 34px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));clip-path:polygon(0 18px,18px 0,calc(100% - 42px) 0,100% 26px,100% calc(100% - 14px),calc(100% - 18px) 100%,0 100%);box-shadow:0 14px 24px #0009;transform:rotate(-1.25deg);}\n.ss-cast-design .r-popout-note::before{content:\"\";position:absolute;inset:0;border:1px solid color-mix(in srgb,var(--m-edge) 38%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-popout-note::after{content:\"\";position:absolute;top:0;right:0;width:40px;height:26px;background:linear-gradient(135deg,color-mix(in srgb,var(--m-edge) 78%,white),color-mix(in srgb,var(--m-edge) 36%,#6b5b69));clip-path:polygon(0 0,100% 100%,100% 0);box-shadow:-3px 3px 0 #0004;}\n.ss-cast-design .r-popout-pin{position:absolute;top:12px;left:14px;width:13px;height:13px;border-radius:50%;background:radial-gradient(circle at 34% 34%,#fff,color-mix(in srgb,var(--m-edge) 84%,#e3d9e4) 36%,color-mix(in srgb,var(--m-edge) 48%,#66596b) 72%);box-shadow:0 1px 0 #0006;}\n.ss-cast-design .r-popout-label{font:900 10px system-ui,sans-serif;letter-spacing:.12em;color:#f7eef8;text-transform:uppercase;margin:0 0 10px 10px;}\n.ss-cast-design .r-popout-label small{color:color-mix(in srgb,var(--m-edge) 30%,#f4eef8);font-size:9px;}\n/* ANGLED CUTOUT · graphic slanted banner, more poster sash than dialogue card. */\n.ss-cast-design .r-angle{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#201822);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#141018);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 36%,#c9bfcd);display:grid;grid-template-columns:35% minmax(0,1fr);align-items:center;gap:0;min-height:254px;padding:0 6px;background:linear-gradient(110deg,transparent 0 26%,color-mix(in srgb,var(--cast-voice) 11%,transparent) 44%,transparent 85%);}\n.ss-cast-design .r-angle-swash{position:absolute;left:132px;right:34px;top:26px;bottom:24px;background:linear-gradient(96deg,color-mix(in srgb,var(--cast-voice) 11%,transparent),transparent 74%);clip-path:polygon(10% 0,100% 0,88% 100%,0 100%);pointer-events:none;}\n.ss-cast-design .r-angle-art{height:244px;position:relative;z-index:2;filter:drop-shadow(5px 7px 10px #0008);}\n.ss-cast-design .r-angle-panel{position:relative;z-index:3;margin-left:-22px;min-height:146px;display:flex;flex-direction:column;justify-content:center;padding:26px 30px 22px 40px;background:linear-gradient(144deg,var(--m-surface-top),var(--m-surface-mid) 52%,var(--m-surface-bottom));clip-path:polygon(0 16px,85% 0,100% 0,92% 100%,12px 100%);box-shadow:0 12px 28px #0007;}\n.ss-cast-design .r-angle-panel::before{content:\"\";position:absolute;left:-18px;top:18px;bottom:18px;width:24px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 20%,transparent),transparent 74%);clip-path:polygon(100% 0,0 50%,100% 100%);}\n.ss-cast-design .r-angle-label{font:900 10px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.16em;margin-bottom:10px;color:color-mix(in srgb,var(--m-edge) 32%,#f4eef8);}\n/* TECH MESSENGER · tiny portrait, asymmetric chat tail and message chrome. */\n.ss-cast-design .r-messenger{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#1c161e);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 11%,#18121c);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 5%,#0f0d14);--m-edge:color-mix(in srgb,var(--cast-voice) 56%,#c9b6c8);display:grid;grid-template-columns:64px minmax(0,1fr);gap:13px;align-items:end;padding:12px 4px 15px;}\n.ss-cast-design .r-messenger-avatar{height:64px;width:64px;border-radius:50%;padding:4px;background:radial-gradient(circle at 50% 20%,var(--m-soft),#100e14);border:2px solid var(--m-edge);overflow:hidden;box-shadow:0 4px 15px #0007;}\n.ss-cast-design .r-messenger-thread{position:relative;padding:12px 15px 9px;border-radius:17px 17px 17px 5px;background:linear-gradient(155deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 47%,transparent);box-shadow:0 8px 18px #0006;}\n.ss-cast-design .r-messenger-thread::before{content:\"\";position:absolute;bottom:0;left:-10px;width:14px;height:16px;clip-path:polygon(100% 0,100% 100%,0 100%);background:var(--m-surface-mid);}\n.ss-cast-design .r-messenger-top{display:flex;gap:6px;justify-content:space-between;align-items:baseline;margin-bottom:6px;font:700 11px system-ui,sans-serif;color:var(--m-copy);}\n.ss-cast-design .r-messenger-top small{color:color-mix(in srgb,var(--m-edge) 65%,#aaa);font:600 8px system-ui,sans-serif;text-transform:uppercase;}\n.ss-cast-design .r-messenger-footer{font:600 8px system-ui,sans-serif;letter-spacing:.12em;text-align:right;margin-top:7px;color:var(--m-ui);}\n.ss-cast-design .r-messenger-footer span{color:var(--m-edge);}\n/* AGENCY LANYARD · cream laminated pass, metal clip, photo and dark inset quote. */\n.ss-cast-design .r-badge{--m-surface-top:color-mix(in srgb,var(--cast-voice) 5%,#f0e9df);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 8%,#ded4c9);--m-quote-top:color-mix(in srgb,var(--cast-voice) 12%,#211920);--m-quote-bottom:#100d12;--m-edge:color-mix(in srgb,var(--cast-voice) 24%,#d0c5b8);width:min(100%,425px);padding:8px 0 12px;margin:auto;color:#30252b;}\n.ss-cast-design .r-badge-tether{height:24px;position:relative;z-index:2;display:flex;justify-content:center;}\n.ss-cast-design .r-badge-tether::before{content:\"\";width:26px;height:22px;border:5px solid #a5a2ab;border-radius:9px 9px 3px 3px;background:linear-gradient(#c8c4cc,#7e7b82);box-shadow:0 2px 0 #0005;}\n.ss-cast-design .r-badge-tether span{position:absolute;bottom:-6px;width:35px;height:10px;background:#66636b;border:2px solid #c1bac6;border-radius:3px;}\n.ss-cast-design .r-badge-plastic{position:relative;z-index:1;padding:15px 16px 9px;background:linear-gradient(125deg,var(--m-surface-top),var(--m-surface-bottom) 90%);border-radius:8px;border:1px solid #f9f4ed;box-shadow:0 12px 20px #0007,inset 0 1px #fff;}\n.ss-cast-design .r-badge-head{display:flex;justify-content:space-between;align-items:center;font:900 10px system-ui,sans-serif;letter-spacing:.17em;color:#4b3843;padding-bottom:8px;border-bottom:2px solid #84707a;}\n.ss-cast-design .r-badge-head b{color:var(--m-edge);font-size:16px;}\n.ss-cast-design .r-badge-main{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:10px 0;}\n.ss-cast-design .r-badge-photo{height:92px;background:#292129;border:3px solid white;box-shadow:0 1px 3px #0004;overflow:hidden;}\n.ss-cast-design .r-badge-photo img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-badge-info{display:grid;align-content:center;gap:4px;text-transform:uppercase;}\n.ss-cast-design .r-badge-info small{font:700 9px system-ui,sans-serif;color:#745e6b;letter-spacing:.1em;}\n.ss-cast-design .r-badge-info strong{font:900 18px system-ui,sans-serif;color:#2b212a;}\n.ss-cast-design .r-badge-info span{font:700 10px system-ui,sans-serif;color:#6d4e62;}\n.ss-cast-design .r-badge-caption{padding:10px 12px;background:linear-gradient(160deg,var(--m-quote-top),var(--m-quote-bottom) 78%);color:#fff;border:1px solid color-mix(in srgb,var(--m-edge) 34%,transparent);border-radius:2px;box-shadow:inset 0 0 0 1px #ffffff08;}\n.ss-cast-design .r-badge-serial{display:flex;justify-content:space-between;gap:8px;padding-top:7px;font:600 8px ui-monospace,monospace;letter-spacing:.08em;color:#63515d;}\n.ss-cast-design .r-badge-serial span{font-weight:900;letter-spacing:0;}\n/* CYBER COMMS · die-cut monitor frame and luminous voice screen. */\n.ss-cast-design .r-comms{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#152021);--m-surface-bottom:#070d0e;--m-edge:color-mix(in srgb,var(--cast-voice) 47%,#a6c4c1);padding:10px 15px 12px;background:radial-gradient(circle at 30% 35%,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 55%),var(--m-surface-bottom);border:1px solid color-mix(in srgb,var(--m-edge) 64%,#35414b);clip-path:polygon(0 13px,13px 0,100% 0,100% calc(100% - 13px),calc(100% - 13px) 100%,0 100%);font-family:ui-monospace,monospace;}\n.ss-cast-design .r-comms::before{content:\"\";position:absolute;inset:4px;border:1px dashed color-mix(in srgb,var(--m-edge) 27%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-comms-header{display:flex;justify-content:space-between;gap:12px;padding:3px 0 8px;border-bottom:1px solid var(--m-edge);font:700 9px ui-monospace,monospace;letter-spacing:.035em;color:color-mix(in srgb,var(--m-edge) 42%,#f2edf6);}\n.ss-cast-design .r-comms-header b{color:var(--m-edge);}\n.ss-cast-design .r-comms-body{display:grid;grid-template-columns:92px minmax(0,1fr);gap:17px;padding:13px 0;align-items:center;}\n.ss-cast-design .r-comms-screen{height:110px;border:1px solid var(--m-edge);background:repeating-linear-gradient(0deg,transparent 0 4px,#fff1 5px 6px),radial-gradient(circle at 50% 40%,var(--m-soft),#080b0e);padding:3px;overflow:hidden;}\n.ss-cast-design .r-comms-screen img{object-fit:cover;object-position:center 14%;filter:contrast(1.08);}\n.ss-cast-design .r-comms-voice{padding:8px 2px;font:500 12px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-comms-footer{display:flex;justify-content:space-between;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);font:700 8px ui-monospace,monospace;color:var(--m-edge);}\n/* 16-BIT RPG · pixel border, double inset frame and inset sprite. */\n.ss-cast-design .r-rpg{--m-surface-top:color-mix(in srgb,var(--cast-voice) 9%,#131020);--m-surface-bottom:#09080f;--m-edge:color-mix(in srgb,var(--cast-voice) 48%,#e0d5e9);padding:6px 8px 11px;}\n.ss-cast-design .r-rpg-battle{display:grid;grid-template-columns:89px minmax(0,1fr);gap:12px;min-height:134px;padding:14px;background:linear-gradient(135deg,var(--m-surface-top),var(--m-surface-bottom));border:4px solid #e5dcf2;box-shadow:inset 0 0 0 4px #151221,inset 0 0 0 6px color-mix(in srgb,var(--m-edge) 78%,#eee),5px 6px 0 #06050c;image-rendering:pixelated;}\n.ss-cast-design .r-rpg-portrait{height:104px;border:2px solid #c9b9d7;background:color-mix(in srgb,var(--cast-voice) 10%,#16121d);overflow:hidden;}\n.ss-cast-design .r-rpg-portrait img{object-fit:cover;object-position:center 12%;}\n.ss-cast-design .r-rpg-dialogue{align-self:center;position:relative;padding-bottom:12px;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-rpg-dialogue strong{display:block;font:700 10px ui-monospace,monospace;letter-spacing:.07em;color:var(--m-copy);margin-bottom:10px;}\n.ss-cast-design .r-rpg-dialogue strong small{font-size:8px;color:var(--m-edge);}\n.ss-cast-design .r-rpg-prompt{position:absolute;right:0;bottom:-5px;color:var(--m-edge);font:700 12px ui-monospace,monospace;}\n/* VN STANDEE · scenic cutout with a rigid display placard and inset caption window. */\n.ss-cast-design .r-standee{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#18121c);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#110e16);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c6b4c8);min-height:262px;display:grid;grid-template-columns:41% minmax(0,1fr);align-items:end;padding:16px 6px;}\n.ss-cast-design .r-standee-scene{position:absolute;inset:20px 10px 16px;background:linear-gradient(160deg,transparent 38%,color-mix(in srgb,var(--cast-voice) 12%,transparent) 96%),radial-gradient(circle at 26% 60%,var(--m-soft),transparent 56%);border-top:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);}\n.ss-cast-design .r-standee-art{position:relative;z-index:2;height:238px;filter:drop-shadow(5px 6px 11px #000a);margin-right:-12px;}\n.ss-cast-design .r-standee-dialogue{position:relative;z-index:1;min-height:138px;padding:18px 16px 18px 16px;margin:0 4px 14px 0;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 12%,#17131c),color-mix(in srgb,var(--m-edge) 4%,#0f0d14));border:1px solid color-mix(in srgb,var(--m-edge) 48%,transparent);box-shadow:0 10px 20px #0007,inset 0 0 0 1px #ffffff10;}\n.ss-cast-design .r-standee-dialogue::after{content:\"\";position:absolute;left:18px;right:18px;bottom:-8px;height:8px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 10%,#1f1a24),#0e0b11);clip-path:polygon(8px 0,100% 0,calc(100% - 8px) 100%,0 100%);}\n.ss-cast-design .r-standee-plaque{position:absolute;top:-14px;left:14px;padding:6px 13px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 78%,white),var(--m-edge));color:#17111b;font:900 11px system-ui,sans-serif;letter-spacing:.07em;box-shadow:3px 3px 0 #0007;}\n.ss-cast-design .r-standee-plaque small{font-size:8px;opacity:.7;}\n.ss-cast-design .r-standee-window{min-height:96px;padding:18px 14px 14px;margin-top:8px;background:linear-gradient(132deg,var(--m-surface-top),var(--m-surface-mid) 56%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 58%,transparent);box-shadow:inset 0 0 0 4px #ffffff07;}\n/* GOTHIC FOLIO · engraved cream vellum and an inset ink quotation. */\n.ss-cast-design .r-folio{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#e0d3bb);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#c4b49d);--m-quote-top:color-mix(in srgb,var(--cast-voice) 10%,#241b22);--m-quote-bottom:#191218;--m-edge:color-mix(in srgb,var(--cast-voice) 18%,#a48970);padding:13px;background:linear-gradient(133deg,var(--m-surface-top),var(--m-surface-bottom));color:#261b22;box-shadow:0 11px 25px #0008;}\n.ss-cast-design .r-folio-border{padding:16px;display:grid;grid-template-columns:31% minmax(0,1fr);gap:16px;align-items:center;border:3px double #5c4b40;outline:1px solid #f9e9d1;outline-offset:3px;min-height:188px;}\n.ss-cast-design .r-folio-art{height:160px;overflow:hidden;clip-path:ellipse(49% 48% at 50% 50%);background:radial-gradient(circle,#7c665e,#2c2429);border:2px solid #6d5648;}\n.ss-cast-design .r-folio-art img{object-fit:cover;object-position:center 14%;filter:sepia(.12);}\n.ss-cast-design .r-folio-script{min-width:0;text-align:center;}\n.ss-cast-design .r-folio-rule{font:20px Georgia,serif;color:#705642;}\n.ss-cast-design .r-folio-script h3{font:700 21px Georgia,serif;letter-spacing:.035em;color:#2b1d27;margin:0;}\n.ss-cast-design .r-folio-script small{display:block;font:700 9px Georgia,serif;letter-spacing:.16em;text-transform:uppercase;color:#6c4d4a;margin:3px 0 10px;}\n.ss-cast-design .r-folio-quote{padding:9px 10px;background:linear-gradient(145deg,var(--m-quote-top),var(--m-quote-bottom) 82%);border:1px solid #85716a;box-shadow:2px 3px 0 #0002;text-align:left;}\n/* MECHA HUD · an armored angular telemetry console, rather than chat card. */\n.ss-cast-design .r-mecha{--m-surface-top:color-mix(in srgb,var(--cast-voice) 8%,#171c20);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#101519);--m-edge:color-mix(in srgb,var(--cast-voice) 44%,#b6c5cb);padding:12px 16px 14px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-bottom) 74%);clip-path:polygon(0 15px,25px 0,100% 0,100% calc(100% - 16px),calc(100% - 26px) 100%,0 100%);border-top:3px solid color-mix(in srgb,var(--m-edge) 85%,#eee);box-shadow:inset 0 0 0 4px #ffffff08;}\n.ss-cast-design .r-mecha-status{display:flex;justify-content:space-between;gap:8px;align-items:center;padding-bottom:8px;border-bottom:2px solid color-mix(in srgb,var(--m-edge) 55%,#444);font:700 9px ui-monospace,monospace;letter-spacing:.08em;color:var(--m-copy);}\n.ss-cast-design .r-mecha-status b{color:var(--m-edge);}\n.ss-cast-design .r-mecha-body{display:grid;grid-template-columns:121px minmax(0,1fr);gap:13px;align-items:center;padding-top:12px;}\n.ss-cast-design .r-mecha-optic{height:146px;display:grid;place-items:center;background:radial-gradient(circle,var(--m-soft),#11161b 70%);clip-path:polygon(20% 0,80% 0,100% 22%,100% 78%,80% 100%,20% 100%,0 78%,0 22%);padding:5px;}\n.ss-cast-design .r-mecha-reticle{height:100%;width:100%;background:repeating-linear-gradient(0deg,transparent 0 9px,#fff1 10px 11px);border:1px solid var(--m-edge);}\n.ss-cast-design .r-mecha-reticle img{object-fit:cover;object-position:center 14%;}\n.ss-cast-design .r-mecha-speech{padding:11px 8px;border-block:1px solid color-mix(in srgb,var(--m-edge) 50%,transparent);font:500 12px ui-monospace,monospace;}\n.ss-cast-design .r-mecha-speech small{display:block;margin-top:12px;color:var(--m-edge);font:700 8px ui-monospace,monospace;}\n/* TERMINAL CONSOLE · shell window with phosphor text and true code pane. */\n.ss-cast-design .r-terminal{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#111811);--m-surface-bottom:#080b09;--m-edge:color-mix(in srgb,var(--cast-voice) 30%,#a1cbaa);background:linear-gradient(160deg,var(--m-surface-top),var(--m-surface-bottom));border:1px solid #5e645e;border-radius:5px;overflow:hidden;box-shadow:0 10px 24px #0009;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-terminal-header{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#25292a;padding:8px 11px;color:#c6d6cb;font:500 10px ui-monospace,monospace;border-bottom:1px solid #525e56;}\n.ss-cast-design .r-terminal-lights{display:flex;gap:5px;}\n.ss-cast-design .r-terminal-lights i{width:8px;height:8px;border-radius:50%;background:#cf665d;}\n.ss-cast-design .r-terminal-lights i:nth-child(2){background:#dbc76f;}\n.ss-cast-design .r-terminal-lights i:nth-child(3){background:#75b88e;}\n.ss-cast-design .r-terminal-content{display:grid;grid-template-columns:91px minmax(0,1fr);gap:15px;align-items:center;padding:14px;}\n.ss-cast-design .r-terminal-pfp{height:110px;padding:3px;border:1px dashed #6c8575;background:#14211a;overflow:hidden;}\n.ss-cast-design .r-terminal-pfp img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-terminal-log{font:11px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-terminal-prompt{display:block;color:color-mix(in srgb,var(--cast-voice) 25%,#c5e9cd);font:600 10px ui-monospace,monospace;margin-bottom:7px;}\n.ss-cast-design .r-terminal-cursor{color:#93e5ab;font-size:12px;}\n/* CINEMATIC BLEED · widescreen matte and atmospheric rim, minimal chrome. */\n.ss-cast-design .r-cinema{--m-surface-top:color-mix(in srgb,var(--cast-voice) 15%,#1a1118);--m-surface-bottom:#050409;--m-edge:color-mix(in srgb,var(--cast-voice) 35%,#d3bfce);min-height:245px;background:radial-gradient(ellipse at 26% 45%,var(--m-surface-top),var(--m-surface-bottom) 74%);overflow:hidden;display:grid;grid-template-columns:45% minmax(0,1fr);align-items:center;border-top:12px solid #020104;border-bottom:12px solid #020104;}\n.ss-cast-design .r-cinema-sheen{position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,#040309bb 65%);pointer-events:none;}\n.ss-cast-design .r-cinema-figure{height:224px;position:relative;z-index:1;mask-image:linear-gradient(to right,#000 65%,transparent);}\n.ss-cast-design .r-cinema-caption{position:relative;z-index:2;padding:22px 24px 18px 2px;text-shadow:0 2px 8px #000;}\n.ss-cast-design .r-cinema-caption span{display:block;font:700 10px system-ui,sans-serif;letter-spacing:.17em;text-transform:uppercase;color:color-mix(in srgb,var(--m-edge) 40%,#f5eff8);margin-bottom:12px;}\n.ss-cast-design .r-cinema-caption [data-swarm-cast-dialogue]{font:500 14px/1.5 Georgia,serif;}\n/* Component-width safeguards: preserve silhouettes, keep readable captions. */\n@container (max-width:370px){\n.ss-cast-design .r-vn-hero{min-height:245px;padding-inline:4px;}.ss-cast-design .r-vn-stage{inset:14px 8px 48px;}.ss-cast-design .r-vn-light{inset:18px 22px 66px 84px;}.ss-cast-design .r-vn-figure{height:198px;width:140px;left:5px;bottom:54px;}.ss-cast-design .r-vn-script{padding:18px 10px 12px 123px;min-height:78px;}.ss-cast-design .r-vn-speaker{left:118px;max-width:calc(100% - 128px);}\n.ss-cast-design .r-popout{grid-template-columns:30% minmax(0,1fr);min-height:220px;}.ss-cast-design .r-popout-figure{height:199px;margin-right:-18px;}.ss-cast-design .r-popout-note{padding:18px 10px 12px 20px;transform:rotate(-.8deg);}\n.ss-cast-design .r-angle{grid-template-columns:28% minmax(0,1fr);min-height:205px;}.ss-cast-design .r-angle-swash{left:82px;right:14px;top:20px;bottom:18px;}.ss-cast-design .r-angle-art{height:205px;}.ss-cast-design .r-angle-panel{margin-left:-12px;padding:18px 14px 17px 24px;min-height:132px;}\n.ss-cast-design .r-badge-plastic{padding-inline:10px;}.ss-cast-design .r-badge-main{grid-template-columns:70px minmax(0,1fr);}.ss-cast-design .r-badge-info strong{font-size:15px;}\n.ss-cast-design .r-standee{grid-template-columns:33% minmax(0,1fr);}.ss-cast-design .r-standee-art{height:205px;}.ss-cast-design .r-standee-dialogue{padding:18px 10px 12px 10px;min-height:124px;}.ss-cast-design .r-standee-window{padding:15px 10px 12px;}\n.ss-cast-design .r-mecha-body{grid-template-columns:80px minmax(0,1fr);gap:7px;}.ss-cast-design .r-mecha-optic{height:115px;}\n.ss-cast-design .r-comms-body,.ss-cast-design .r-terminal-content{grid-template-columns:67px minmax(0,1fr);gap:10px;}.ss-cast-design .r-comms-screen,.ss-cast-design .r-terminal-pfp{height:96px;}\n.ss-cast-design .r-folio{padding:8px;}.ss-cast-design .r-folio-border{grid-template-columns:25% minmax(0,1fr);gap:8px;padding:10px;}.ss-cast-design .r-folio-art{height:132px;}.ss-cast-design .r-folio-script h3{font-size:17px;}\n.ss-cast-design .r-cinema{grid-template-columns:36% minmax(0,1fr);}.ss-cast-design .r-cinema-caption{padding-right:12px;}\n}\n\n.ss-cast-design{display:block;max-width:100%;width:min(100%,var(--cast-stage-width,560px));box-sizing:border-box;margin:12px auto;line-height:normal;--cast-voice:var(--lumiverse-prose-dialogue,#b9b2bf);--cast-color:color-mix(in srgb,var(--cast-voice) 30%,#b6afbb);--cast-border:color-mix(in srgb,var(--cast-color) 42%,transparent);--cast-subtle:color-mix(in srgb,var(--cast-color) 12%,transparent);--cast-glow:color-mix(in srgb,var(--cast-color) 26%,transparent);--bg-page:#15151b;--bg-card:#191820;--text-main:var(--lumiverse-text,#f6f1f7);--text-muted:#c8bfce;--text-paragraph:inherit;--speaker:var(--lumiverse-prose-dialogue,inherit);--quote-size:15px;--image-size:210px;--look-accent:var(--cast-color);overflow-wrap:anywhere;container-type:inline-size;}\n.ss-cast-design *{box-sizing:border-box;min-width:0}\n.ss-cast-design [data-cast-asset]{max-width:100%;}\n/* Only an explicitly enabled crop overrides the source preset's focal point.\n   The high-specificity, !important position wins original donated rules like\n   .cyber-avatar-box img { object-position:25% 10% } without changing defaults. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] [data-cast-asset]{object-position:var(--cast-crop-x,50%) var(--cast-crop-y,20%)!important;scale:var(--cast-crop-scale,1);}\n/* Crop belongs to the image bay, not the standee's full painted page. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] :has(> [data-cast-asset]){overflow:clip;}\n.ss-cast-design [data-swarm-cast-dialogue]{overflow-wrap:anywhere;white-space:normal;min-width:0;font-size:var(--cast-dialogue-size,inherit);}\n.ss-cast-design .cast-look{max-width:100%;margin:0 auto;}\n.ss-cast-design .mooncut img{width:var(--image-size);height:auto;display:block;}\n.ss-cast-design .manga .manga-photo img,.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover;}\n.ss-cast-design [hidden]{display:none!important}\n.ss-cast-design{overflow-x:clip}\n.ss-cast-design .cinematic-cutscene{height:auto;min-height:140px;padding-top:14px;padding-bottom:14px}\n.ss-cast-design .cinematic-content{padding-top:10px;padding-bottom:10px}\n.ss-cast-design .manga .quoted{color:var(--speaker)}\n.ss-cast-design .polaroid .quoted{color:var(--speaker)}\n.ss-cast-design .moonlit .quoted{color:var(--speaker)}\n.ss-cast-design :is(.overlap-vn-stage,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.tag-lanyard-card,.tag-chamfered-card,.tag-slide-mount-card,.persona-card,.cyber-hud-card,.manga-panel-card,.cinematic-cutscene,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.manga-sfx-card,.versus-select-card,.vhs-sub-card,.synth-stage,.editorial-dissolve-card,.gothic-card,.cockpit-hud-card,.manga-panel-box,.terminal-console-card,.lookbook-card,.open-horizon-card,.bleed-letterbox-card,.shonen-burst-card,.tarot-arch-card,.washi-scrap-card){margin:8px auto;}\n@container (max-width:350px){.ss-cast-design .overlap-popout-card,.ss-cast-design .overlap-angled-card,.ss-cast-design .square-editorial-card,.ss-cast-design .square-tech-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-lanyard-body,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card,.ss-cast-design .persona-card,.ss-cast-design .cyber-hud-card,.ss-cast-design .manga-panel-card,.ss-cast-design .editorial-quote-card,.ss-cast-design .vn-standee-card,.ss-cast-design .editorial-dissolve-card,.ss-cast-design .gothic-card,.ss-cast-design .cockpit-hud-body,.ss-cast-design .manga-panel-box,.ss-cast-design .terminal-body,.ss-cast-design .lookbook-card,.ss-cast-design .bleed-letterbox-card,.ss-cast-design .shonen-burst-card,.ss-cast-design .washi-scrap-card{grid-template-columns:1fr;flex-direction:column;gap:10px;text-align:center;}\n.ss-cast-design .manga .manga-core{grid-template-columns:100px minmax(0,1fr)}.ss-cast-design .polaroid{grid-template-columns:112px minmax(0,1fr);gap:12px}\n.ss-cast-design .overlap-popout-body,.ss-cast-design .overlap-angled-banner{padding:12px 16px}.ss-cast-design .editorial-dissolve-figure,.ss-cast-design .gothic-figure-pane,.ss-cast-design .cockpit-avatar-pane{max-height:160px}}\n\n.ss-cast-quick-picker{\n  --cq-bg:var(--lumiverse-surface-raised,var(--lumiverse-surface,var(--lumiverse-fill,#1c1a22)));\n  --cq-field:color-mix(in srgb,var(--cq-text) 6%,var(--cq-bg));\n  --cq-text:var(--lumiverse-text,#f3edf3);\n  --cq-muted:var(--lumiverse-text-muted,#afa6b3);\n  --cq-border:var(--lumiverse-border,#59515d);\n  --cq-accent:var(--lumiverse-accent,var(--lumiverse-primary,#b8a6c5));\n  position:fixed;z-index:2147482000;display:flex;flex-direction:column;gap:0;\n  width:min(306px,calc(100vw - 16px));max-height:min(445px,calc(100dvh - 16px));\n  padding:12px;border:1px solid var(--cq-border);border-radius:12px;\n  background:var(--cq-bg);color:var(--cq-text);box-shadow:0 18px 45px #0009;\n  font:12px/1.5 system-ui,sans-serif;isolation:isolate;\n}\n.ss-cast-quick-picker *{box-sizing:border-box}\n.ss-cast-quick-picker [hidden]{display:none!important}\n.ss-cast-quick-picker header{display:flex;justify-content:space-between;align-items:center;gap:9px;margin:0;padding:0;color:var(--cq-text);background:none;border:0;position:static;min-height:0}\n.ss-cast-quick-picker header strong{font:600 13px/1.3 system-ui,sans-serif}\n.ss-cast-quick-close{border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);cursor:pointer;font-size:19px;line-height:23px;height:27px;width:29px}\n.ss-cast-quick-picker p{margin:4px 0 9px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;margin:10px 0;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--cq-text) 5%,var(--cq-bg));border:1px solid var(--cq-border)}\n.ss-cast-quick-tab{border:0;border-radius:6px;background:transparent;color:var(--cq-muted);padding:6px;font-weight:650;cursor:pointer}\n.ss-cast-quick-tab[aria-selected=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cq-accent) 32%,var(--cq-border))}\n.ss-cast-quick-panel{min-height:0;display:flex;flex-direction:column;overflow:hidden;flex:1 1 auto}\n.ss-cast-quick-filter-row{display:flex;gap:6px;align-items:flex-start}\n.ss-cast-quick-filter-row select{min-width:0;flex:1}\n.ss-cast-quick-search-toggle{width:35px;height:33px;flex:0 0 35px;display:grid;place-items:center;border:1px solid var(--cq-border);background:var(--cq-field);border-radius:7px;color:var(--cq-text);cursor:pointer}\n.ss-cast-quick-search-toggle[aria-expanded=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg))}\n.ss-cast-quick-position{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 8px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-position-choices{display:flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--cq-border);background:var(--cq-field)}\n.ss-cast-quick-position-choices button{padding:5px 8px;border:0;background:transparent;color:var(--cq-muted);border-radius:5px;cursor:pointer;font-size:10px}\n.ss-cast-quick-position-choices button[aria-pressed=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-bottom{display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--cq-border);margin-top:8px;padding-top:7px}\n.ss-cast-quick-open-member{display:flex;align-items:center;justify-content:center;gap:7px;min-height:29px;border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);font-size:11px;cursor:pointer}\n.ss-cast-quick-open-member:hover{border-color:var(--cq-accent)}\n.ss-cast-quick-picker select,.ss-cast-quick-picker input[type=search]{width:100%;border:1px solid var(--cq-border);background:var(--cq-field);color:var(--cq-text);border-radius:7px;padding:7px 9px;margin-bottom:7px;outline-offset:2px}\n.ss-cast-quick-picker select:focus-visible,.ss-cast-quick-picker input:focus-visible,.ss-cast-quick-picker button:focus-visible{outline:2px solid var(--cq-accent);outline-offset:2px}\n.ss-cast-quick-list{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;gap:2px;padding-right:2px}\n.ss-cast-quick-choice{display:flex;gap:9px;align-items:center;min-height:32px;text-align:left;background:none;color:var(--cq-text);border:1px solid transparent;border-radius:7px;padding:5px 7px;cursor:pointer;font:12px/1.3 system-ui,sans-serif}\n.ss-cast-quick-choice:hover,.ss-cast-quick-choice:focus-visible{background:color-mix(in srgb,var(--cq-accent) 9%,var(--cq-bg));border-color:color-mix(in srgb,var(--cq-accent) 28%,var(--cq-border))}\n.ss-cast-quick-choice[aria-current=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-check{display:grid;place-items:center;flex:0 0 17px;width:17px;height:17px;border-radius:5px;color:var(--cq-muted);background:var(--cq-field);border:1px solid var(--cq-border);font-size:12px}\n.ss-cast-quick-choice[aria-current=true] .ss-cast-quick-check{background:color-mix(in srgb,var(--cq-accent) 30%,var(--cq-bg));color:var(--cq-text);border-color:var(--cq-accent)}\n.ss-cast-quick-status{margin:7px 0 0!important;min-height:0;color:var(--cq-muted)!important}\n.ss-cast-quick-crop{gap:7px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}\n.ss-cast-quick-toggle{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;cursor:pointer}\n.ss-cast-quick-toggle input{accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-well{position:relative;width:100%;height:142px;flex:0 0 142px;overflow:hidden;border:1px solid var(--cq-border);border-radius:10px;background:radial-gradient(ellipse at 50% 40%,color-mix(in srgb,var(--cq-accent) 12%,transparent),transparent 72%),repeating-conic-gradient(color-mix(in srgb,var(--cq-text) 4%,transparent) 0 25%,transparent 0 50%) 50% / 16px 16px,var(--cq-field);touch-action:none;cursor:grab;user-select:none;isolation:isolate}\n.ss-cast-quick-crop-well[data-enabled=false]{cursor:default}\n.ss-cast-quick-crop-well:active[data-enabled=true]{cursor:grabbing}\n.ss-cast-quick-crop-well img{display:block;width:100%;height:100%;object-fit:cover;object-position:var(--cast-quick-x,50%) var(--cast-quick-y,20%);transform:scale(var(--cast-quick-zoom,1));transform-origin:center center;pointer-events:none}\n.ss-cast-quick-crop-well small{position:absolute;bottom:5px;left:50%;transform:translateX(-50%);padding:3px 6px;border-radius:4px;background:#0008;color:#fff;font-size:9px;letter-spacing:.09em;white-space:nowrap;pointer-events:none}\n.ss-cast-quick-crop-fields{display:grid;gap:6px}\n.ss-cast-quick-crop-field{display:grid;gap:2px;font-size:10px;color:var(--cq-text)}\n.ss-cast-quick-crop-field>span{display:flex;justify-content:space-between;gap:8px}\n.ss-cast-quick-crop-field output{color:var(--cq-muted);font-variant-numeric:tabular-nums}\n.ss-cast-quick-crop-field input{width:100%;margin:0;accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-field input:disabled{opacity:.42}\n.ss-cast-quick-crop-actions{display:flex;justify-content:flex-end}\n.ss-cast-quick-reset{border:1px solid var(--cq-border);color:var(--cq-text);background:var(--cq-field);padding:5px 9px;border-radius:7px;cursor:pointer;font-size:11px}\n\n.ss-cast-design .atelier-curated .photo{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;}\n.ss-cast-design .atelier-curated .scene-shade{position: absolute;\n  inset: 0;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .stage.world{background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  position: relative;}\n.ss-cast-design .atelier-curated .corner-cinematic{min-height: 360px;\n  position: relative;\n  isolation: isolate;\n  padding: 38px 34px 20px;\n  display: grid;\n  align-items: end;\n  background: radial-gradient(ellipse at 42% 57%, #c49b9a24, transparent 65%);}\n.ss-cast-design .atelier-curated .corner-doodle{position: absolute;\n  left: 8%;\n  top: 3%;\n  transform: rotate(-9deg);\n  color: #ddc1aa8d;\n  font: italic 18px Georgia, serif;}\n.ss-cast-design .atelier-curated .corner-page{position: relative;\n  min-height: 285px;\n  width: 96%;\n  margin: 10px auto 4px;\n  transform: rotate(-3deg);\n  background: linear-gradient(135deg, #f0dab7, #dbbc9b 72%, #b88f7e);\n  box-shadow: 12px 18px 0 #0003, 5px 10px 18px #0007;\n  clip-path: polygon(0 0, calc(100% - 57px) 0, 100% 57px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-page:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(180deg, transparent 0 29px, #9b766a22 30px 31px);\n  opacity: .75;}\n.ss-cast-design .atelier-curated .corner-fold{position: absolute;\n  right: 0;\n  top: 0;\n  width: 57px;\n  height: 57px;\n  background: linear-gradient(142deg, #c49b86, #f2d9b8);\n  clip-path: polygon(0 0, 0 100%, 100% 100%);}\n.ss-cast-design .atelier-curated .corner-tape{position: absolute;\n  z-index: 4;\n  left: 10%;\n  top: -14px;\n  width: 88px;\n  height: 23px;\n  background: #e6e1c499;\n  border-inline: 1px dashed #fff8;\n  transform: rotate(9deg);}\n.ss-cast-design .atelier-curated .corner-heading{position: absolute;\n  z-index: 1;\n  left: 9%;\n  top: 26px;\n  transform: rotate(-1deg);\n  font: italic 25px Georgia, serif;\n  color: #503a41;}\n.ss-cast-design .atelier-curated .corner-heading small{display: block;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #805c59;\n  margin-top: 7px;}\n.ss-cast-design .atelier-curated .corner-sprite{position: absolute;\n  z-index: 3;\n  right: 5%;\n  bottom: 0;\n  width: 45%;\n  height: 307px;\n  transform: rotate(4deg);\n  filter: drop-shadow(-10px 9px 7px #0006);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .corner-mini{position: relative;\n  z-index: 5;\n  width: 75%;\n  margin: 137px 0 15px 5%;\n  padding: 16px 20px 17px;\n  background: linear-gradient(145deg, #ffe4cf, #f1bfc0 70%, #e3aab4);\n  color: #382730;\n  box-shadow: 4px 7px 0 #8e6a6252, 9px 13px 10px #0003;\n  transform: rotate(3deg);\n  clip-path: polygon(0 0, calc(100% - 17px) 0, 100% 17px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-mini:before{content: \"✦\";\n  position: absolute;\n  right: 13px;\n  top: 12px;\n  font-size: 16px;\n  color: #b67d7d;}\n.ss-cast-design .atelier-curated .corner-mini-label{font: 900 10px ui-monospace, monospace;\n  letter-spacing: .04em;\n  text-transform: uppercase;\n  color: #633e50;\n  margin: 0 18px 7px 0;}\n.ss-cast-design .atelier-curated .corner-mini .quote{color: color-mix(in srgb, var(--atelier-voice) 36%, #352638);\n  font-size: 12px;\n  line-height: 1.52;\n  font-weight: 700;}\n.ss-cast-design .atelier-curated .corner-mini-stamp{font: 9px ui-monospace, monospace;\n  color: #6e4e58;\n  letter-spacing: .1em;\n  margin-top: 11px;}\n.ss-cast-design .atelier-curated .corner-page-mark{position: absolute;\n  left: 7%;\n  bottom: 8px;\n  font: italic 15px Georgia, serif;\n  color: #77535a;}\n.ss-cast-design .atelier-curated .angle-cinematic{min-height: 346px;\n  position: relative;\n  isolation: isolate;\n  overflow: hidden;\n  background: #090a0e;}\n.ss-cast-design .atelier-curated .angle-cinematic:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(119deg, transparent 0 29px, #fff1 30px 32px, transparent 33px 53px);}\n.ss-cast-design .atelier-curated .angle-blade{position: absolute;\n  z-index: 1;\n  left: -5%;\n  top: 24px;\n  width: 112%;\n  height: 255px;\n  background: color-mix(in srgb, var(--atelier-voice) 75%, #f1e9e1);\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);\n  transform: rotate(-3deg);}\n.ss-cast-design .atelier-curated .angle-blade:before{content: \"\";\n  position: absolute;\n  inset: 12px;\n  background: #090a0f;\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);}\n.ss-cast-design .atelier-curated .angle-noise{position: absolute;\n  z-index: 1;\n  top: 62px;\n  left: 7%;\n  color: #ffffff22;\n  font: 900 90px/.9 system-ui;\n  letter-spacing: -.09em;\n  transform: rotate(-11deg);}\n.ss-cast-design .atelier-curated .angle-sprite{position: absolute;\n  z-index: 3;\n  right: 3%;\n  bottom: 0;\n  width: 40%;\n  height: 325px;\n  filter: drop-shadow(-9px 6px 0 #000d);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .angle-number{position: absolute;\n  z-index: 4;\n  top: 27px;\n  left: 5%;\n  padding: 5px 10px;\n  background: #eee7e5;\n  color: #18141b;\n  font: 900 12px ui-monospace, monospace;\n  transform: rotate(-6deg);}\n.ss-cast-design .atelier-curated .angle-label{position: absolute;\n  z-index: 4;\n  left: 8%;\n  top: 91px;\n  transform: rotate(-5deg);\n  color: #f6edf2;\n  font: 900 12px ui-monospace, monospace;\n  letter-spacing: .13em;\n  text-transform: uppercase;\n  text-shadow: 0 2px #000;}\n.ss-cast-design .atelier-curated .angle-speech{position: relative;\n  z-index: 5;\n  width: 78%;\n  margin: 178px auto 40px 2%;\n  padding: 23px 17% 24px 24px;\n  transform: rotate(-4deg);\n  background: #f2e5df;\n  clip-path: polygon(0 10%, 89% 0, 100% 30%, 93% 88%, 9% 100%, 0 81%);\n  box-shadow: 7px 8px 0 #000;\n  min-height: 93px;}\n.ss-cast-design .atelier-curated .angle-speech:before{content: \"\";\n  position: absolute;\n  left: 11px;\n  top: 17px;\n  height: 4px;\n  width: 52px;\n  background: color-mix(in srgb, var(--atelier-voice) 78%, #070912);}\n.ss-cast-design .atelier-curated .angle-speech .quote{color: #191521;\n  font-size: 14px;\n  font-weight: 800;\n  line-height: 1.48;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content: \"“\";\n  color: color-mix(in srgb, var(--atelier-voice) 70%, #1e1721);\n  font-size: 22px;}\n.ss-cast-design .atelier-curated .angle-corner-mark{position: absolute;\n  z-index: 6;\n  right: 2%;\n  bottom: 16px;\n  background: var(--atelier-voice);\n  color: #0b0c12;\n  padding: 5px 8px;\n  font: 900 10px ui-monospace, monospace;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .vn{min-height: 345px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .vn .scene-shade{background: linear-gradient(180deg, transparent 40%, #030408e0 80%, #030408 100%);}\n.ss-cast-design .atelier-curated .vn-top{position: absolute;\n  top: 18px;\n  left: 18px;\n  padding: 5px 9px;\n  background: #0d0f1999;\n  border-left: 2px solid var(--atelier-voice);\n  color: #dfd8dc;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .16em;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .vn-actor{left: 6%;\n  bottom: 0;\n  height: 320px;\n  width: 32%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .vn-script{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 4;\n  padding: 18px 24px 22px 34%;\n  background: linear-gradient(180deg, transparent, #080910f2 26%, #05060bee);\n  border-top: 1px solid #ffffff26;}\n.ss-cast-design .atelier-curated .vn-name{display: block;\n  font: 800 12px ui-monospace, monospace;\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-curated .vn-name small{color: #8c8290;\n  font-weight: 500;\n  margin-left: 8px;\n  font-size: 10px;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f7eff3;\n  text-shadow: 0 1px 3px #000;}\n.ss-cast-design .atelier-curated .afterglow-cinema{min-height: 352px;\n  overflow: hidden;\n  border-top: 13px solid #030508;\n  border-bottom: 13px solid #030508;\n  box-shadow: 0 16px 23px #000a;}\n.ss-cast-design .atelier-curated .afterglow-cinema .scene-shade{background: linear-gradient(90deg, #02040a7c, transparent 65%), linear-gradient(0deg, #020205ed, #06090a55 31%, transparent 68%);}\n.ss-cast-design .atelier-curated .afterglow-kicker{position: absolute;\n  top: 18px;\n  left: 19px;\n  color: #f7d2b3;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .15em;\n  text-shadow: 0 1px 3px #000;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 6%;\n  bottom: 0;\n  height: 300px;\n  width: 36%;\n  z-index: 2;\n  position: absolute;\n  filter: drop-shadow(5px 9px 9px #000e);}\n.ss-cast-design .atelier-curated .postcard-original{min-height: 360px;\n  padding: 18px;\n  background: linear-gradient(145deg, #eacfa6, #bba181);\n  box-shadow: 0 12px 24px #0008;\n  transform: rotate(-1deg);\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-original:before{content: \"\";\n  position: absolute;\n  inset: 8px;\n  border: 1px solid #8e7667;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{position: absolute;\n  inset: 18px 18px 107px;\n  border: 7px solid #eee0be;\n  box-shadow: 0 5px 10px #0003;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(0deg, #12101d91, transparent 65%);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-stamp{position: absolute;\n  z-index: 3;\n  right: 29px;\n  top: 29px;\n  background: #f7e9bf;\n  color: #65535b;\n  border: 3px dotted #bcb099;\n  padding: 8px;\n  font: 800 10px Georgia, serif;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 5%;\n  bottom: 22px;\n  height: 290px;\n  width: 38%;\n  z-index: 3;\n  position: absolute;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-date{position: absolute;\n  bottom: 19px;\n  left: 16px;\n  color: #695665;\n  font: italic 18px Georgia, serif;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .rain{min-height: 348px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .rain .scene-shade{background: linear-gradient(180deg, #09121a88, #05080eeb);}\n.ss-cast-design .atelier-curated .rain-frame{position: absolute;\n  inset: 0;\n  border: 1px solid #ffffff1a;\n  background: repeating-linear-gradient(90deg, transparent 0 120px, #ffffff0d 121px 122px);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .rain-number{position: absolute;\n  top: 16px;\n  left: 16px;\n  z-index: 4;\n  padding: 5px 8px;\n  background: #0a111a;\n  color: #7ab8e0;\n  border: 1px solid #234157;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .13em;}\n.ss-cast-design .atelier-curated .rain-actor{right: 8%;\n  bottom: 0;\n  height: 300px;\n  width: 34%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .film{min-height: 350px;\n  background: #080709;\n  overflow: hidden;\n  position: relative;}\n.ss-cast-design .atelier-curated .film-strip{display: flex;\n  gap: 10px;\n  padding: 18px 12px;\n  position: absolute;\n  inset: 0;\n  background: #050406;}\n.ss-cast-design .atelier-curated .film-cell{flex: 1;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  border: 4px solid #141118;\n  border-radius: 2px;\n  filter: contrast(1.1) brightness(.85);\n  position: relative;}\n.ss-cast-design .atelier-curated .film-cell:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(180deg, transparent 40%, #000c);}\n.ss-cast-design .atelier-curated .film-index{position: absolute;\n  top: 24px;\n  left: 20px;\n  z-index: 4;\n  color: #d1b490;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .14em;}\n.ss-cast-design .atelier-curated .film-actor{left: 12%;\n  bottom: 0;\n  height: 310px;\n  width: 32%;\n  z-index: 3;\n  position: absolute;\n  filter: drop-shadow(4px 8px 12px #000);}\n.ss-cast-design .atelier-curated .afterglow-letterbox{min-height: 338px;\n  position: relative;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before,.ss-cast-design .atelier-curated .afterglow-letterbox:after{content: \"\";\n  position: absolute;\n  left: 0;\n  right: 0;\n  height: 38px;\n  background: #090a0f;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before{top: 0;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:after{bottom: 0;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{left: 5%;\n  bottom: 26px;\n  width: 30%;\n  height: 285px;\n  position: absolute;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comicbw{min-height: 338px;\n  position: relative;\n  overflow: hidden;\n  filter: grayscale(1);}\n.ss-cast-design .atelier-curated .comic-world{position: absolute;\n  inset: 0;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: grayscale(1) contrast(1.15) brightness(.92);}\n.ss-cast-design .atelier-curated .comic-world:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: radial-gradient(#fff3 0.8px, transparent 1px);\n  background-size: 5px 5px;\n  mix-blend-mode: multiply;\n  opacity: .45;}\n.ss-cast-design .atelier-curated .comic-frame{position: absolute;\n  inset: 16px;\n  border: 6px solid #0d0e13;\n  box-shadow: 0 0 0 2px #f5f5f7 inset;\n  z-index: 2;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .comic-kicker{position: absolute;\n  left: 28px;\n  top: 22px;\n  z-index: 5;\n  background: #fff;\n  color: #111;\n  padding: 6px 10px;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;\n  box-shadow: 4px 4px 0 #111;}\n.ss-cast-design .atelier-curated .comic-actor{position: absolute;\n  left: 4%;\n  bottom: 0;\n  width: 28%;\n  height: 304px;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comic-burst{position: absolute;\n  right: 4%;\n  bottom: 24px;\n  z-index: 5;\n  width: 50%;\n  padding: 16px 18px;\n  background: #fff;\n  color: #111;\n  clip-path: polygon(8% 0, 100% 0, 100% 86%, 86% 100%, 0 100%, 0 12%);\n  box-shadow: 8px 8px 0 #111;}\n.ss-cast-design .atelier-curated .comic-burst .meta-name{display: block;\n  margin-bottom: 8px;\n  color: #111;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;}\n.ss-cast-design .atelier-curated .comic-burst .quote{color: #111;\n  font-weight: 700;\n  font-size: 13px;\n  line-height: 1.45;}\n.ss-cast-design .atelier-curated .postcard-rebellion{min-height: 350px;\n  padding: 18px;\n  background: #1e1816;\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-photo-rebellion{position: absolute;\n  inset: 18px;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: saturate(.9) contrast(.96);}\n.ss-cast-design .atelier-curated .postcard-rebellion:before{content: \"\";\n  position: absolute;\n  inset: 18px;\n  border: 16px solid #f1e6d8;\n  box-shadow: 0 0 0 1px #cabfad, 0 16px 24px #0008;\n  pointer-events: none;\n  z-index: 2;}\n.ss-cast-design .atelier-curated .postcard-stamp-rebellion{position: absolute;\n  top: 34px;\n  right: 34px;\n  z-index: 5;\n  background: #ede4d7;\n  color: #5a4e4c;\n  border: 1px solid #b8a898;\n  padding: 8px 10px;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  transform: rotate(5deg);}\n.ss-cast-design .atelier-curated .postcard-actor-tall{position: absolute;\n  left: 8%;\n  bottom: 20px;\n  width: 32%;\n  height: 326px;\n  z-index: 4;}\n@container  (max-width: 480px) {.ss-cast-design .atelier-curated .corner-cinematic{padding: 34px 5px 16px; min-height: 340px;}.ss-cast-design .atelier-curated .corner-page{width: 96%;}.ss-cast-design .atelier-curated .corner-heading{font-size: 22px;}.ss-cast-design .atelier-curated .corner-mini{width: 78%; padding: 13px 19px 16px 13px; margin-left: 2%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 11px;}.ss-cast-design .atelier-curated .corner-sprite{right: 0; width: 48%; height: 268px;}.ss-cast-design .atelier-curated .angle-sprite{width: 46%; height: 292px; right: 0;}.ss-cast-design .atelier-curated .angle-speech{width: 88%; padding: 20px 20% 21px 15px; margin-top: 180px;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 12px;}.ss-cast-design .atelier-curated .angle-label{top: 82px; font-size: 10px;}.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 0; width: 46%; height: 285px;}.ss-cast-design .atelier-curated .postcard-original{min-height: 355px; padding: 12px;}.ss-cast-design .atelier-curated .postcard-original .postcard-photo{inset: 15px 13px 100px;}.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 0; width: 43%; height: 276px;}.ss-cast-design .atelier-curated .rain-actor{width: 45%;}.ss-cast-design .atelier-curated .film-actor{width: 40%; left: 4%;}.ss-cast-design .atelier-curated .comic-burst{width: 62%; right: 2%;}.ss-cast-design .atelier-curated .comic-actor{width: 34%;}.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{width: 36%; height: 290px;}}\n@container  (max-width: 350px) {.ss-cast-design .atelier-curated .corner-mini{width: 83%;}.ss-cast-design .atelier-curated .corner-sprite{width: 46%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 10px;}.ss-cast-design .atelier-curated .angle-speech{width: 93%; padding-right: 22%;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 11px;}.ss-cast-design .atelier-curated .vn-script{padding-left: 105px;}.ss-cast-design .atelier-curated .comic-burst .quote{font-size: 11px;}}\n.ss-cast-design .atelier-overlap .stage-canvas{position: relative;\n  height: 380px;\n  overflow: hidden;\n  background: #0e0d14;\n  display: flex;\n  align-items: flex-end;\n  justify-content: center;}\n.ss-cast-design .atelier-overlap .stage-actor{position: absolute;\n  bottom: 0;\n  height: 345px;\n  width: 44%;\n  z-index: 2;\n  pointer-events: none;\n  transition: transform .2s ease;}\n.ss-cast-design .atelier-overlap .stage-actor img{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;\n  filter: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.75));}\n.ss-cast-design .atelier-overlap .strip-materia{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 20px;\n  z-index: 5;\n  background: rgba(22, 20, 32, 0.65);\n  backdrop-filter: blur(20px) saturate(180%);\n  -webkit-backdrop-filter: blur(20px) saturate(180%);\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-top: 1px solid rgba(255, 255, 255, 0.32);\n  border-radius: 14px;\n  padding: 16px 20px;\n  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.15);}\n.ss-cast-design .atelier-overlap .materia-pill{display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  padding: 3px 9px 3px 7px;\n  border-radius: 20px;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .materia-dot{width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  box-shadow: 0 0 6px var(--atelier-voice);}\n.ss-cast-design .atelier-overlap .materia-name{font: 800 10px var(--font-mono);\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .materia-expr{font: 500 10px var(--font-mono);\n  color: var(--text-faint);}\n.ss-cast-design .atelier-overlap .strip-materia .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #ffffff;\n  font-weight: 500;\n  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);}\n.ss-cast-design .atelier-overlap .strip-console{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(180deg, rgba(14, 13, 20, 0.94) 0%, #08070d 100%);\n  border-top: 2px solid var(--atelier-voice);\n  padding: 16px 26px 22px;\n  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.7);}\n.ss-cast-design .atelier-overlap .console-tab{position: absolute;\n  left: 26px;\n  top: -26px;\n  background: var(--atelier-voice);\n  color: #080c14;\n  padding: 4px 18px 4px 14px;\n  font: 900 11px var(--font-mono);\n  letter-spacing: .15em;\n  text-transform: uppercase;\n  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);\n  display: flex;\n  align-items: baseline;\n  gap: 8px;}\n.ss-cast-design .atelier-overlap .console-tab small{font-size: 9px;\n  font-weight: 600;\n  color: rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .strip-console .quote-render{font-size: 14px;\n  line-height: 1.52;\n  color: #f3f0f7;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-washi{position: absolute;\n  left: 24px;\n  right: 24px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(145deg, #f6ede2, #e8dbc9);\n  color: #2b2326;\n  border-radius: 4px;\n  padding: 18px 22px 16px;\n  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.55), 0 2px 4px rgba(0, 0, 0, 0.3);\n  transform: rotate(-0.75deg);}\n.ss-cast-design .atelier-overlap .washi-tape-strip{position: absolute;\n  left: 18px;\n  top: -12px;\n  width: 76px;\n  height: 22px;\n  background: rgba(220, 205, 175, 0.75);\n  border-left: 2px dashed rgba(255, 255, 255, 0.6);\n  border-right: 2px dashed rgba(255, 255, 255, 0.6);\n  transform: rotate(3deg);\n  box-shadow: 0 1px 4px rgba(0,0,0,0.15);}\n.ss-cast-design .atelier-overlap .washi-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .washi-speaker{font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #68484f;}\n.ss-cast-design .atelier-overlap .washi-stamp{font: 700 9px var(--font-mono);\n  letter-spacing: .12em;\n  color: #9c7b82;}\n.ss-cast-design .atelier-overlap .strip-washi .quote-render{font-family: var(--font-serif);\n  font-size: 14px;\n  line-height: 1.48;\n  font-style: italic;\n  font-weight: 600;\n  color: #2b2326;}\n.ss-cast-design .atelier-overlap .strip-manga{position: absolute;\n  left: 18px;\n  right: 18px;\n  bottom: 18px;\n  z-index: 5;\n  background: #ffffff;\n  color: #000000;\n  border: 3px solid #000000;\n  box-shadow: 6px 6px 0 #000000;\n  padding: 16px 22px;\n  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-overlap .manga-notch{position: absolute;\n  left: 24px;\n  top: -14px;\n  width: 0;\n  height: 0;\n  border-left: 10px solid transparent;\n  border-right: 10px solid transparent;\n  border-bottom: 14px solid #000000;}\n.ss-cast-design .atelier-overlap .manga-header{display: flex;\n  align-items: baseline;\n  gap: 8px;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .manga-name{font: 900 13px var(--font-sans);\n  letter-spacing: -.01em;\n  text-transform: uppercase;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .manga-expr{font: 700 9px var(--font-mono);\n  letter-spacing: .1em;\n  color: #555555;}\n.ss-cast-design .atelier-overlap .strip-manga .quote-render{font-size: 13px;\n  line-height: 1.45;\n  font-weight: 800;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .strip-cyber{position: absolute;\n  left: 16px;\n  right: 16px;\n  bottom: 16px;\n  z-index: 5;\n  background: rgba(10, 14, 22, 0.88);\n  border: 1px solid var(--atelier-voice);\n  border-left: 4px solid var(--atelier-voice);\n  padding: 14px 18px;\n  box-shadow: 0 0 18px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 8px;\n  padding-bottom: 4px;\n  border-bottom: 1px dashed rgba(56, 189, 248, 0.28);}\n.ss-cast-design .atelier-overlap .cyber-telemetry-status{display: flex;\n  align-items: center;\n  gap: 5px;}\n.ss-cast-design .atelier-overlap .cyber-pulse{width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  animation: cast-atelier-pulse 1.4s infinite ease-in-out;}\n@keyframes cast-atelier-pulse{\n  0%, 100% { opacity: 1; transform: scale(1); }\n  50% { opacity: 0.3; transform: scale(0.7); }\n}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: #e0f2fe;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-swiss{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: #000000;\n  border-top: 1px solid #ffffff;\n  padding: 16px 28px 20px;}\n.ss-cast-design .atelier-overlap .swiss-masthead{display: flex;\n  justify-content: space-between;\n  align-items: baseline;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .swiss-name{font: 900 13px var(--font-sans);\n  letter-spacing: .18em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .swiss-issue{font: 700 8px var(--font-mono);\n  letter-spacing: .18em;\n  color: #888888;}\n.ss-cast-design .atelier-overlap .strip-swiss .quote-render{font-family: var(--font-serif);\n  font-size: 15px;\n  line-height: 1.45;\n  font-style: italic;\n  color: #f5f5f5;}\n.ss-cast-design .atelier-overlap .strip-capsule{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(180deg, #252136 0%, #1a1728 100%);\n  border: 1px solid #484168;\n  border-radius: 40px;\n  padding: 14px 22px 14px 18px;\n  display: flex;\n  align-items: center;\n  gap: 16px;\n  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.4);}\n.ss-cast-design .atelier-overlap .capsule-badge{width: 44px;\n  height: 44px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  color: #0b111a;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font: 900 16px var(--font-mono);\n  flex-shrink: 0;\n  box-shadow: 0 4px 10px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .capsule-content{flex: 1;\n  min-width: 0;}\n.ss-cast-design .atelier-overlap .capsule-name{display: block;\n  font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: var(--atelier-voice);\n  margin-bottom: 2px;}\n.ss-cast-design .atelier-overlap .strip-capsule .quote-render{font-size: 13px;\n  line-height: 1.45;\n  color: #ffffff;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-docket{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 18px;\n  z-index: 5;\n  background: #f1ebd8;\n  color: #1e181c;\n  padding: 16px 22px 14px;\n  box-shadow: 0 10px 24px rgba(0,0,0,0.6);\n  border-radius: 2px;\n  clip-path: polygon(\n    0% 4px, 3% 0px, 8% 5px, 14% 1px, 20% 4px, 26% 0px, 32% 5px, 38% 1px, \n    44% 4px, 50% 0px, 56% 5px, 62% 1px, 68% 4px, 74% 0px, 80% 5px, 86% 1px, \n    92% 4px, 97% 0px, 100% 4px, 100% 100%, 0% 100%\n  );}\n.ss-cast-design .atelier-overlap .docket-stamp{position: absolute;\n  right: 18px;\n  top: 10px;\n  border: 2px solid #8e3b4a;\n  color: #8e3b4a;\n  font: 900 8px var(--font-mono);\n  letter-spacing: .12em;\n  padding: 2px 6px;\n  border-radius: 2px;\n  transform: rotate(4deg);}\n.ss-cast-design .atelier-overlap .docket-label{font: 800 9px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #5c4749;\n  margin-bottom: 4px;}\n.ss-cast-design .atelier-overlap .strip-docket .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.48;\n  font-weight: 600;\n  color: #21191d;}\n.ss-cast-design .atelier-overlap .strip-origami{position: absolute;\n  left: 14px;\n  right: 14px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(135deg, #2b223c 0%, #1e182e 100%);\n  border: 1px solid #4a3c68;\n  padding: 16px 24px;\n  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .origami-crest{position: absolute;\n  left: 24px;\n  top: -14px;\n  background: color-mix(in srgb, var(--atelier-voice) 80%, #ffffff);\n  color: #0b0f19;\n  font: 900 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  padding: 4px 12px;\n  clip-path: polygon(10% 0, 100% 0, 90% 100%, 0 100%);\n  box-shadow: 0 4px 8px rgba(0,0,0,0.4);}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f1edfb;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-cinema{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(0deg, rgba(8, 7, 12, 0.98) 0%, rgba(8, 7, 12, 0.85) 65%, transparent 100%);\n  padding: 38px 30px 24px;}\n.ss-cast-design .atelier-overlap .cinema-beam{position: absolute;\n  left: 30px;\n  right: 30px;\n  top: 24px;\n  height: 1px;\n  background: linear-gradient(90deg, transparent, var(--atelier-voice), transparent);\n  opacity: .8;}\n.ss-cast-design .atelier-overlap .cinema-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .16em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{font-size: 14.5px;\n  line-height: 1.55;\n  color: #ffffff;\n  font-weight: 600;\n  text-align: center;\n  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);}\n@container  (max-width: 460px) {.ss-cast-design .atelier-overlap .stage-actor{width: 58%;\n    height: 310px;}.ss-cast-design .atelier-overlap .strip-materia{left: 12px; right: 12px; bottom: 12px; padding: 12px 14px;}.ss-cast-design .atelier-overlap .strip-console{padding: 14px 18px 18px;}.ss-cast-design .atelier-overlap .strip-washi{left: 14px; right: 14px; bottom: 14px; padding: 14px 16px;}.ss-cast-design .atelier-overlap .strip-manga{left: 10px; right: 10px; bottom: 10px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cyber{left: 10px; right: 10px; bottom: 10px; padding: 10px 14px;}.ss-cast-design .atelier-overlap .strip-swiss{padding: 12px 18px 16px;}.ss-cast-design .atelier-overlap .strip-capsule{left: 10px; right: 10px; bottom: 14px; padding: 10px 14px; gap: 10px;}.ss-cast-design .atelier-overlap .capsule-badge{width: 36px; height: 36px; font-size: 13px;}.ss-cast-design .atelier-overlap .strip-docket{left: 10px; right: 10px; bottom: 12px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-origami{left: 8px; right: 8px; bottom: 14px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cinema{padding: 30px 16px 18px;}.ss-cast-design .atelier-overlap .strip-cinema .cinema-beam{left: 16px; right: 16px;}.ss-cast-design .atelier-overlap .quote-render{font-size: 12px !important;}}\n/* Runtime adaptation of the submitted designs: natural-height speech, scene assets,\n   and isolated selectors. The original doctype remains the visual reference. */\n.ss-cast-design :is(.atelier-curated,.atelier-overlap){--atelier-voice:color-mix(in srgb,var(--cast-voice) 70%,#b6afbb);--font-sans:system-ui,sans-serif;--font-mono:ui-monospace,monospace;--font-serif:Georgia,serif;--text-faint:#aaa4b3;--world:var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);display:block;position:relative;isolation:isolate;color:#f5eff5;line-height:1.5;}\n.ss-cast-design .atelier-overlap .stage-canvas{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:auto;min-height:0;overflow:visible;background:none;padding:0 0 10px;}\n.ss-cast-design .atelier-overlap .stage-actor{position:relative;bottom:auto;width:min(74%,270px);height:clamp(200px,60cqw,300px);flex:none;}\n.ss-cast-design .atelier-overlap .stage-actor img{filter:drop-shadow(0 8px 12px #0006);}\n.ss-cast-design .atelier-overlap [class^=\"strip-\"]{position:relative;inset:auto;width:calc(100% - 24px);max-width:100%;margin:-43px auto 0;flex:none;min-width:0;overflow-wrap:anywhere;}\n.ss-cast-design .atelier-overlap :is(.strip-console,.strip-swiss,.strip-cinema){width:100%;}\n.ss-cast-design .atelier-overlap .strip-manga{clip-path:none;border-radius:0 9px 0 0;}\n.ss-cast-design .atelier-overlap .strip-materia{background:color-mix(in srgb,var(--atelier-voice) 10%,#161420b8);}\n.ss-cast-design .atelier-overlap .strip-docket{padding-top:24px;}\n.ss-cast-design .atelier-overlap .docket-label{padding-right:72px;}\n.ss-cast-design .atelier-overlap .quote-render{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{text-align:center;}\n.ss-cast-design .atelier-curated :where(.corner-mini) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated :where(.angle-speech) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .comic-burst .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .stage{display:flex;flex-direction:column;justify-content:flex-end;position:relative;isolation:isolate;}\n.ss-cast-design .atelier-curated .stage.world{background-color:#161419;}\n.ss-cast-design .atelier-curated :is(.vn-script,.comic-burst){position:relative;inset:auto;flex:none;}\n.ss-cast-design .atelier-curated .vn-script{margin:220px 0 0;width:100%;padding-left:28%;}\n.ss-cast-design .atelier-curated .comic-burst{align-self:flex-end;margin:205px 4% 24px 0;width:50%;clip-path:polygon(8% 0,100% 0,100% calc(100% - 16px),calc(100% - 16px) 100%,0 100%,0 16px);}\n.ss-cast-design .atelier-curated .angle-speech{clip-path:polygon(0 10px,89% 0,100% 30px,93% calc(100% - 10px),9% 100%,0 calc(100% - 16px));padding-top:30px;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content:none;}\n.ss-cast-design .atelier-curated .corner-mini{background:linear-gradient(145deg,#ffe4cf,color-mix(in srgb,var(--atelier-voice) 24%,#f1d1c0));}\n.ss-cast-design .atelier-curated .comicbw{filter:none;}\n.ss-cast-design .atelier-curated .comic-actor img{filter:grayscale(1) contrast(1.12);}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .comic-burst{width:62%;margin-right:2%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:24%;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .corner-cinematic{padding-inline:4px;}\n .ss-cast-design .atelier-curated .angle-speech{padding-right:16%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;}\n .ss-cast-design .atelier-curated .comic-burst{width:74%;}\n}\n@media(prefers-reduced-motion:reduce){.ss-cast-design .atelier-overlap .cyber-pulse{animation:none;}}\n/* Authored dialogue paint is immutable. Only switch the local material when\n   that paint would disappear on its default light/dark backing. Uncolored\n   dialogue keeps the exact original stationery and monochrome treatment. */\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap :is(.washi-speaker,.washi-stamp,.docket-label){color:#dcc4b5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .docket-stamp{color:#f3aaae;border-color:#f3aaae;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga{background:#080808;color:#fff;border-color:#f7f7f7;box-shadow:6px 6px 0 #777;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga :is(.manga-name,.manga-expr){color:#fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .manga-notch{border-bottom-color:#f7f7f7;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini{background:linear-gradient(145deg,color-mix(in srgb,var(--atelier-voice) 14%,#25151c),#1c1119);color:#f6e4d5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini :is(.corner-mini-label,.corner-mini-stamp){color:#f1ccbb;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .angle-speech{background:color-mix(in srgb,var(--atelier-voice) 12%,#110f13);box-shadow:7px 8px 0 #dfd4cf;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst{background:#090909;color:white;box-shadow:8px 8px 0 #fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst .meta-name{color:#fff;}\n/* Dark explicit ink gets a pale local caption field; scenery remains intact. */\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-console,.strip-swiss,.strip-cinema){background:linear-gradient(135deg,#fffcf9,#eae6e8);color:#18141b;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.materia-name,.materia-expr,.cyber-top-telemetry,.swiss-name,.swiss-issue,.capsule-name,.cinema-meta){color:#312d36;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-cinema) .quote-render{text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script{background:linear-gradient(180deg,#f7f1e9d9,#f7f1e9);color:#211b21;text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated :is(.vn-name,.vn-name small){color:#403443;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script .quote{text-shadow:none;}\n\n/* Stage blocking: actor dimensions stay independent of dialogue length,\n   but their lower edge follows the growing scenic frame. */\n.ss-cast-design .atelier-curated .vn-actor{width:46%;height:320px;top:auto;bottom:0;left:2%;}\n.ss-cast-design .atelier-curated .vn-script{margin-top:232px;padding-left:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:2%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:24px;padding-right:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-top{left:auto;right:18px;border-left:0;border-right:2px solid var(--atelier-voice);}\n.ss-cast-design .atelier-curated .stage>.actor{top:auto;}\n.ss-cast-design .atelier-curated .rain-actor{bottom:0;}\n.ss-cast-design .atelier-curated .film-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .comic-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{bottom:38px;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{bottom:0;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{bottom:18px;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{bottom:25px;}\n.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{bottom:34px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-stamp{left:29px;right:auto;transform:rotate(-8deg);}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{left:auto;right:12%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-index{left:auto;right:20px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .afterglow-actor-letterbox{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-actor{left:auto;right:4%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{align-self:flex-start;margin-left:4%;margin-right:0;clip-path:polygon(0 0,92% 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px));}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-kicker{left:auto;right:28px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-rebellion .postcard-actor-tall{left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-stamp-rebellion{left:34px;right:auto;transform:rotate(-5deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:6%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-kicker{left:auto;right:19px;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .scene-shade{background:linear-gradient(270deg,#02040a7c,transparent 65%),linear-gradient(0deg,#020205ed,#06090a55 45%,transparent);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-actor{left:8%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-number{left:auto;right:16px;}\n/* The stage's minimum height is the scenic floor, not an extra spacer\n   above every line of dialogue. Captions consume available height first;\n   only truly long speech grows the stage. The actor follows its lower edge. */\n.ss-cast-design .atelier-curated .stage :is(.vn-script,.comic-burst){margin-top:64px;}\n/* On narrow VN cards the caption spans the actor bay. Keep space for the\n   illustration and let the script expand rather than covering the face. */\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .stage .vn-script{margin-top:232px;}\n}\n/* The two graphic panels have right-hand actors in Auto. Keep readable text\n   and artwork intact when moving to the opposite side. */\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.corner-sprite,.angle-sprite){right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-sprite{transform:rotate(-4deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-heading{left:auto;right:9%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-mini{margin-left:auto;margin-right:5%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-page-mark{left:auto;right:7%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{margin-left:auto;margin-right:2%;padding-left:17%;padding-right:24px;transform:rotate(4deg);clip-path:polygon(0 30px,11% 0,100% 10px,100% calc(100% - 16px),91% 100%,7% calc(100% - 10px));}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.angle-label,.angle-number,.angle-noise){left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-corner-mark{right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-blade{transform:scaleX(-1) rotate(-3deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-overlap .stage-actor{align-self:flex-start;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-overlap .stage-actor{align-self:flex-end;}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .vn-actor{width:51%;height:310px;left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{right:4%;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{margin-left:2%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{right:0;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design .atelier-curated .vn-actor{width:62%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{padding-left:16%;padding-right:15px;}\n}\n\n/* Each caption owns its typography, material and blocking. The root selector\n   is deliberately the stable preset ID, never a global .quote or .meta-name.\n   Only the underlying scene/actor mechanics remain shared. */\n/* VN: character tab and an understated mood tag on the script rail. */\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;margin-bottom:8px;font:750 15px/1.25 system-ui,sans-serif;letter-spacing:0;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name>span{border-radius:5px 5px 0 0;background:color-mix(in srgb,var(--atelier-voice) 16%,#10121a);border-bottom:2px solid var(--atelier-voice);padding:3px 10px;color:#f4f1f6;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name small{margin:0;font:500 10px/1.4 system-ui,sans-serif;letter-spacing:0;color:#c3c2ce;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name>span{background:#e7dfe4;color:#30252c;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name small{color:#594e55;}\n/* Afterglow: cinema subtitles, centered serif type on a soft optical matte. */\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{position:relative;z-index:4;flex:none;margin:64px 32% 25px 5%;padding:12px 10px 14px;background:linear-gradient(90deg,transparent,#080a10b8 17%,#080a10b8 83%,transparent);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .meta-name{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:5px;margin-bottom:6px;color:#fff5e9;font:700 11px/1.3 Georgia,serif;letter-spacing:.065em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression{font:italic 400 10px/1.3 Georgia,serif;letter-spacing:0;text-transform:none;opacity:.9;}.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression::before{content:\"·\";padding-right:5px;font-style:normal;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .quote{font:500 var(--cast-dialogue-size,17px)/1.42 Georgia,serif;color:#fff4e8;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-shade{background:linear-gradient(0deg,#02040abf,transparent 65%);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:32%;margin-right:5%;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .afterglow-caption{background:linear-gradient(90deg,#f4ede2c9,#fff9ef,#f4ede2c9);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .meta-name{color:#2d2424;}\n/* Rainbound: a suspended architectural sign, with fasteners and glazing. */\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain .scene-shade{background:linear-gradient(125deg,#0a222c65,#07131e24 55%,#07131e5c);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-frame{inset:9px;border:6px solid #132c37bd;box-shadow:inset 0 0 0 1px #d0e3e655; background:repeating-linear-gradient(90deg,transparent 0 31%,#55737f95 31.4%,#b4c6cbaa 32%,#29444f99 33%,transparent 33.5% 34%),repeating-linear-gradient(104deg,transparent 0 38px,#e3f6ff0b 39px 41px,transparent 42px 56px);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{position:relative;z-index:4;flex:none;margin:64px 36% 40px 7%;padding:23px 15px 20px;min-height:136px;background:linear-gradient(160deg,#102933f2,#11202bee);border:1px solid #a2c4c98c;border-top:5px solid #d4e2db;box-shadow:0 8px 18px #0009;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before,.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{content:\"\";position:absolute;top:7px;width:5px;height:5px;border-radius:50%;background:#b5d2d3;box-shadow:0 0 0 1px #0004;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before{left:7px;}.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{right:7px;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .meta-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;margin-bottom:9px;color:#d8eff0;font:750 12px/1.3 system-ui,sans-serif;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .scene-expression{font:600 9px/1.3 ui-monospace,monospace;letter-spacing:.035em;padding:2px 5px;border:1px solid #a2c4c95c;border-radius:2px;color:#b6d0d3;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#e3f3f5;text-align:left;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:36%;margin-right:7%;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .rain-sign{background:linear-gradient(155deg,#e8f3f2,#c6dcdf);border-color:#8baeb2;border-top-color:#4b737d;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .scene-expression{color:#23424b;}\n/* Memory: three exposures with perforated celluloid rails and a film-leader caption. */\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip{padding:35px 10px 31px;gap:6px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{content:\"\";position:absolute;left:10px;right:10px;height:8px;background:repeating-linear-gradient(90deg,#d6c6ae 0 13px,transparent 13px 29px);z-index:2;pointer-events:none;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before{top:12px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{bottom:10px;opacity:.68;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-index{top:24px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{position:relative;inset:auto;z-index:4;flex:none;align-self:flex-end;margin:64px 5% 24px 0;width:59%;padding:12px 14px 14px;background:linear-gradient(110deg,#16111beF,#100d12f5);border-top:1px solid #d2b798;border-bottom:1px solid #d2b798;box-shadow:0 8px 15px #0008;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:3px 8px;margin-bottom:7px;color:#f0d5b4;font:700 10px/1.35 ui-monospace,monospace;letter-spacing:.12em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-expression{font:500 9px/1.3 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:#d5bda8;border:1px dashed currentColor;padding:2px 5px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-speaker{font:700 13px/1.2 Georgia,serif;letter-spacing:.04em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#f1e9e0;text-align:left;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-side=\"right\"] .film-caption{align-self:flex-start;margin-left:5%;margin-right:0;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .film-caption{background:linear-gradient(110deg,#f4e9d8,#e0d2bb);border-color:#876a4e;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .scene-expression{color:#64452d;}\n/* Postcard: actual writing paper, italic inscription, printed stamp. No slogan. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{position:relative;z-index:4;flex:none;margin:64px 3% 9px 32%;padding:15px 17px 16px;background:linear-gradient(110deg,#fff8e7f5,#e5d8bfe8);border-radius:1px 13px 3px 1px;box-shadow:3px 5px 0 #806f5b60,0 6px 14px #0004;transform:rotate(1deg);min-height:100px;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .meta-name{display:flex;align-items:baseline;gap:5px 9px;flex-wrap:wrap;margin-bottom:6px;color:#594035;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression{font:italic 400 11px/1.3 Georgia,serif;opacity:.9;}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::before{content:\"(\";}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::after{content:\")\";}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .quote{font:italic 600 var(--cast-dialogue-size,16px)/1.45 Georgia,serif;color:#30231f;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:32%;border-radius:13px 1px 1px 3px;transform:rotate(-1deg);}\n/* Bright authored ink uses smoked stationery, not a generic black dialogue panel. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .postcard-note{background:repeating-linear-gradient(0deg,#e7ca9a0c 0 1px,transparent 1px 23px),linear-gradient(115deg,#382b24f5,#211a17f5);box-shadow:3px 5px 0 #b69a7866,0 5px 13px #0006;border:1px solid #d5b8947a;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .meta-name{color:#f0dcc3;}\n/* Letterbox variant: conventional centered subtitle + small speaker slug,\n   intentionally distinct from Afterglow's serif optical caption. */\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 44px 33%;padding:8px 12px 13px;background:linear-gradient(0deg,#08090de8,#090b1255);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .meta-name{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 7px;font:650 10px/1.35 system-ui,sans-serif;color:#ebe8e5;letter-spacing:.035em;margin:0 auto 7px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-speaker{background:#141720e8;padding:3px 7px;border-radius:2px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression{font:500 9px/1.3 system-ui,sans-serif;opacity:.85;}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::before{content:\"[\";}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::after{content:\"]\";}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .quote{font:600 var(--cast-dialogue-size,15px)/1.48 system-ui,sans-serif;color:#fff;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:33%;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .afterglow-caption-letterbox{background:linear-gradient(0deg,#fcf7ee,#e9e1d5de);}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .meta-name{color:#332b29;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .scene-speaker{background:#ddd4c6;}\n/* Postal Note: translucent folded letter, separate from the printed postcard. */\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 12px 30%;padding:17px 17px 18px;background:linear-gradient(135deg,#fff9ebf0,#e6dbc9d9);border-top:2px solid #e5d9c8;border-radius:0 16px 3px 0;transform:rotate(-1deg);box-shadow:0 8px 12px #0005;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 9px;margin-bottom:7px;padding-bottom:5px;border-bottom:1px dashed #a58d775e;color:#594342;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .scene-expression{font:650 9px/1.3 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase;transform:rotate(-3deg);border:1px solid currentColor;border-radius:2px;padding:3px 6px;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .quote{font:italic 500 var(--cast-dialogue-size,16px)/1.42 Georgia,serif;color:#342c2d;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:30%;border-radius:16px 0 0 3px;transform:rotate(1deg);}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .postcard-note-rebellion{background:linear-gradient(145deg,#48332beF,#211917ee);border-top-color:#b99c7e;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .meta-name{color:#e9d9c7;}\n/* Graphic establishing shot: retain ink burst, replace repeated metadata strip. */\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .comic-burst .meta-name{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;font:900 14px/1.2 system-ui,sans-serif;letter-spacing:.015em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .scene-expression{font:700 9px/1.3 ui-monospace,monospace;border:1px solid currentColor;padding:2px 4px;}\n/* Narrow cards: widen the individual caption instead of imposing a shared box. */\n@container(max-width:480px){\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{min-height:110px;margin-right:29%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:29%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:63%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:24%;}\n}\n@container(max-width:350px){\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{margin-right:22%;padding-inline:5px;}\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:22%;margin-right:5%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{margin-right:17%;padding-inline:11px;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:17%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:74%;padding-inline:10px;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{margin-left:20%;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:20%;}\n}\n\n/* Open-caption readability (1.0.53): paint only, no new plates or geometry.\n   A tight contact shadow protects glyph edges over skin; a softer second\n   layer separates the text from busy scenery. Explicit dark ink already\n   receives a pale caption surface and must not inherit these shadows. */\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-script,.afterglow-caption,.afterglow-caption-letterbox,.rain-sign,.film-caption) [data-swarm-cast-dialogue],\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.strip-materia,.strip-cinema) [data-swarm-cast-dialogue]{text-shadow:0 1px 1px #000e,0 0 3px #000c,0 2px 5px #0008;}\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-name,.vn-script .vn-name small,.afterglow-caption .meta-name,.afterglow-caption-letterbox .meta-name,.rain-sign .meta-name,.film-caption .meta-name),\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.materia-name,.materia-expr,.cinema-meta){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n/* These scene labels sit on scenery regardless of the caption ink mode. */\n.ss-cast-design .atelier-curated :is(.vn-top,.afterglow-kicker,.film-index){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n\n/* Overlap art direction: keep the cast silhouette and the material independent\n   of authored dialogue paint. All quote boxes grow in flow. */\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{margin-left:0;margin-right:-24px;}\n.ss-cast-design .shonen-burst-balloon::before,.ss-cast-design .shonen-burst-balloon::after{content:\"\";position:absolute;inset:0;z-index:-2;pointer-events:none;clip-path:polygon(0 14px,13px 0,calc(100% - 26px) 3px,calc(100% - 13px) 0,calc(100% - 10px) 11px,100% 19px,calc(100% - 7px) 34%,100% 43%,calc(100% - 6px) 57%,100% calc(100% - 18px),calc(100% - 21px) 100%,12px calc(100% - 3px),0 calc(100% - 16px),6px 67%,0 57%,7px 41%);background:#f7f3e9;}\n.ss-cast-design .shonen-burst-balloon::after{inset:3px;z-index:-1;background:#08080a;}\n.ss-cast-design .shonen-burst-tag{color:#f7f3e9;font-family:system-ui,sans-serif;font-weight:900;font-style:italic;letter-spacing:.07em;transform:none;border-bottom:2px solid var(--cast-color);padding-bottom:4px;margin-bottom:7px;}\n.ss-cast-design .shonen-burst-text{font-size:var(--cast-dialogue-size,14px);line-height:1.44;font-weight:800;text-align:left;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::before{background:#17171a;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::after{background:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-tag{color:#17171a;}\n/* Graphic speed-line accents sit outside the reading field and mirror with the actor. */\n.ss-cast-design .shonen-burst-card::before{content:\"\";position:absolute;z-index:0;top:12%;bottom:12%;left:0;width:29%;opacity:.65;background:repeating-linear-gradient(145deg,transparent 0 19px,var(--cast-color) 19px 21px,transparent 21px 25px);clip-path:polygon(0 4%,97% 21%,82% 80%,0 100%,0 77%,63% 52%,0 26%);pointer-events:none;}\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:auto;right:0;transform:scaleX(-1);}\n/* At narrow widths, preserve a genuine overlap instead of a 90px text column. */\n@container (max-width:430px){\n .ss-cast-design .shonen-burst-card{flex-direction:column;align-items:center;padding-inline:8px;}\n .ss-cast-design .shonen-burst-card::before,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:10%;right:auto;top:8px;bottom:auto;height:180px;width:80%;}\n .ss-cast-design[data-cast-preset=\"shonen-burst\"] .shonen-burst-figure{flex:none;width:min(70%,200px);height:218px;}\n .ss-cast-design .shonen-burst-balloon,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{flex:none;width:100%;margin:-28px 0 0;padding:19px 20px 21px;}\n}\n/* Manga SFX retains its pop-out punctuation and graphic offset shadow. */\n.ss-cast-design .manga-dialogue-bold{font-size:var(--cast-dialogue-size,14px);line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-floating-card{background:#08080a;border-color:#f5f1ea;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-speaker-name{color:#f5f1ea;}\n.ss-cast-design .manga-floating-card::before{background:#f4efe8;color:#17171a;border-color:#17171a;}\n/* OVA: bare outlined subtitles, with only the speaker metadata on a plaque. */\n.ss-cast-design .vhs-tracking-header{z-index:4;max-width:calc(100% - 20px);overflow-wrap:anywhere;text-shadow:0 1px 2px #000,1px 0 #000,-1px 0 #000,0 -1px #000;font-size:11px;}\n.ss-cast-design .vhs-speaker-tag{display:inline-block;background:#efede8;color:#111;padding:3px 8px;margin:0 0 6px;border-radius:2px;letter-spacing:.08em;}\n.ss-cast-design .vhs-yellow-sub{--ova-outline:#08080a;font-size:var(--cast-dialogue-size,14px);text-shadow:1px 1px var(--ova-outline),-1px -1px var(--ova-outline),1px -1px var(--ova-outline),-1px 1px var(--ova-outline),0 2px 5px #0009;line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-yellow-sub{--ova-outline:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-speaker-tag{background:#151519;color:#fff;}\n/* Paper stationery, with two genuine stock treatments (not voice washes). */\n.ss-cast-design .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#8e76530a 0 1px,transparent 1px 5px),linear-gradient(135deg,#fff8ec,#e8d9c1);border:1px solid #c5b497;padding:16px 19px 18px;}\n.ss-cast-design .atelier-overlap .washi-tape-strip{background:repeating-linear-gradient(125deg,#b5a17c9c 0 5px,#e5d7b59c 5px 10px);width:82px;}\n.ss-cast-design .atelier-overlap .washi-meta{gap:8px;flex-wrap:wrap;border-bottom:1px solid #9e89736b;padding-bottom:5px;}\n.ss-cast-design .atelier-overlap .washi-stamp{color:#6f554c;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#d4c5a60d 0 1px,transparent 1px 5px),linear-gradient(135deg,#10100e,#191510);border-color:#98876b;color:#f6e6cd;}\n.ss-cast-design .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#8e76530d 0 1px,transparent 1px 5px),#f8efda;padding:23px 20px 16px 30px;}\n.ss-cast-design .atelier-overlap .strip-docket::before{content:\"\";position:absolute;top:9px;bottom:9px;left:10px;width:9px;background:radial-gradient(circle at 4px 5px,#6a594d 0 2px,transparent 2.5px) 0 0/9px 15px repeat-y;border-right:1px dashed #99816a;pointer-events:none;}\n.ss-cast-design .atelier-overlap .docket-label{border-bottom:1px dashed #99816a;padding-bottom:7px;margin-bottom:8px;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#c4b2930e 0 1px,transparent 1px 5px),#12110f;color:#f8efda;}\n/* Cyber: a segmented communications instrument, not a tinted rectangle. */\n.ss-cast-design .atelier-overlap .strip-cyber{--telemetry:#8fd8c7;--telemetry-edge:#42665e;--telemetry-shell:#10191d;--telemetry-field:#060a0c;background:var(--telemetry-shell);border:1px solid var(--telemetry-edge);border-inline:6px solid var(--telemetry-edge);padding:10px 14px 8px;box-shadow:inset 0 0 0 3px var(--telemetry-field),0 7px 18px #0008;clip-path:polygon(0 9px,9px 0,calc(100% - 9px) 0,100% 9px,100% calc(100% - 9px),calc(100% - 9px) 100%,9px 100%,0 calc(100% - 9px));}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{background:var(--telemetry-field);color:var(--telemetry);border-bottom:1px solid var(--telemetry-edge);padding:6px 7px;gap:6px;flex-wrap:wrap;letter-spacing:.09em;}\n.ss-cast-design .atelier-overlap .cyber-pulse{background:var(--telemetry);}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{background:var(--telemetry-field);border-inline:2px solid var(--telemetry-edge);padding:8px 10px;font-family:ui-monospace,monospace;font-weight:500;line-height:1.55;color:#e2f8ef;}\n.ss-cast-design .atelier-overlap .cyber-rail{display:flex;justify-content:flex-end;align-items:center;gap:10px;color:var(--telemetry);font:10px/1.2 ui-monospace,monospace;margin-top:6px;}\n.ss-cast-design .atelier-overlap .cyber-rail::before{content:\"\";height:4px;flex:1;background:repeating-linear-gradient(90deg,var(--telemetry-edge) 0 9px,transparent 9px 13px);}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber{--telemetry:#174f48;--telemetry-edge:#74968f;--telemetry-shell:#dbe8e5;--telemetry-field:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber .cyber-top-telemetry{color:var(--telemetry);}\n/* Capsule: real portrait medallion, fixed circular shape even with long prose. */\n.ss-cast-design .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#111319,#090a0d 65%);border:1px solid #777e89;border-radius:34px;padding:12px 19px 13px 13px;gap:13px;align-items:center;box-shadow:inset 0 1px 0 #ffffff24,0 8px 20px #0008;}\n.ss-cast-design .atelier-overlap .capsule-badge{width:52px;height:52px;flex:0 0 52px;background:var(--cast-badge-image,none) center 6%/200% auto no-repeat,radial-gradient(circle at 50% 30%,#677481,#272c35);border:2px solid #d1d7df;box-shadow:0 0 0 3px #080a0e,0 5px 12px #0008;}\n.ss-cast-design .atelier-overlap .capsule-name{color:#d5dce5;letter-spacing:.09em;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#fff,#dce1e7);border-color:#9da5b0;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .capsule-name{color:#333a44;}\n/* Origami: folded ribbon ends and a layered crease, with a flat safe text field. */\n.ss-cast-design .atelier-overlap .strip-origami{--fold-face:#111218;--fold-edge:#777f8e;--fold-back:#3e4859;isolation:isolate;background:var(--fold-face);border:0;border-block:1px solid var(--fold-edge);width:calc(100% - 44px);padding:12px 19px 17px;box-shadow:0 8px 15px #0006;}\n.ss-cast-design .atelier-overlap .strip-origami::before,.ss-cast-design .atelier-overlap .strip-origami::after{content:\"\";position:absolute;z-index:-1;top:8px;bottom:-9px;width:22px;background:linear-gradient(140deg,var(--fold-back) 0 48%,var(--fold-edge) 49% 51%,var(--fold-back) 52%,var(--fold-edge) 53% 55%,var(--fold-back) 56%);clip-path:polygon(0 0,100% 10px,100% calc(100% - 10px),0 100%,5px 50%);pointer-events:none;}\n.ss-cast-design .atelier-overlap .strip-origami::before{left:-17px;}\n.ss-cast-design .atelier-overlap .strip-origami::after{right:-17px;transform:scaleX(-1);}\n.ss-cast-design .atelier-overlap .origami-crest{position:relative;left:auto;top:auto;display:table;max-width:100%;margin:-22px 0 8px;padding:5px 15px;background:linear-gradient(120deg,#ded8c8 0 80%,#a69a82 81%);color:#211e1a;clip-path:polygon(0 0,100% 0,calc(100% - 10px) 100%,0 100%);letter-spacing:.08em;box-shadow:none;}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{border-top:1px solid var(--fold-edge);padding-top:8px;font-weight:500;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-origami{--fold-face:#fff;--fold-edge:#9d9587;--fold-back:#c1b4a0;}\n@container(max-width:350px){\n .ss-cast-design .atelier-overlap .strip-capsule{padding:10px 13px;gap:10px;}\n .ss-cast-design .atelier-overlap .capsule-badge{width:40px;height:40px;flex-basis:40px;}\n .ss-cast-design .atelier-overlap .strip-origami{width:calc(100% - 38px);padding-inline:12px;}\n .ss-cast-design .atelier-overlap .strip-cyber{padding-inline:8px;}\n .ss-cast-design[data-cast-preset=\"manga-sfx\"] .manga-floating-card{padding-inline:13px;}\n}\n\n/* Cast atmosphere compositor: background paint only, separate actor light. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated {\n  --world:var(--cast-atmosphere-wash),var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);\n}\n/* The world stage also contains dialogue and actors: grade only its background paint.\n   Other scene presets already have dedicated scenery elements. Preserve their intrinsic filters. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world{background-image:none;isolation:isolate}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world::before{content:\"\";position:absolute;inset:0;z-index:-1;pointer-events:none;background-image:var(--world);background-size:cover;background-position:center;filter:var(--cast-atmosphere-scene,none);border-radius:inherit}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo{filter:var(--cast-atmosphere-scene,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .film-cell{filter:var(--cast-atmosphere-scene,none) contrast(1.1) brightness(.85)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-world{filter:var(--cast-atmosphere-scene,none) grayscale(1) contrast(1.15) brightness(.92)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo-rebellion{filter:var(--cast-atmosphere-scene,none) saturate(.9) contrast(.96)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none) grayscale(1) contrast(1.12)}\n/* No continuous effects, no layout animations, no full-card/dialogue filters. */\n@media (prefers-reduced-motion:no-preference){\n .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{transition:filter 180ms ease-out}\n @starting-style { .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{filter:none} .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .comic-actor img[data-cast-asset]{filter:grayscale(1) contrast(1.12)} }\n .ss-cast-design[data-cast-atmosphere-animation=\"true\"] .atelier-curated .actor img[data-cast-asset]{animation:ss-cast-atmosphere-reveal 220ms ease-out both}\n}\n@keyframes ss-cast-atmosphere-reveal{from{opacity:.82}to{opacity:1}}\n";
+const CAST_PRESENTATION_CSS = "@keyframes vnBlink{\n      from { opacity: 0.2; transform: rotate(45deg) scale(0.8); }\n      to { opacity: 1; transform: rotate(45deg) scale(1.2); }\n    }\n.ss-cast-design .square-editorial-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 96px 1fr;\n      gap: 24px;\n      align-items: center;\n      padding: 10px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);}\n.ss-cast-design .square-editorial-avatar{width: 96px;\n      height: 96px;\n      position: relative;\n      border-radius: 4px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.4);}\n.ss-cast-design .square-editorial-avatar img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-editorial-avatar::after{content: \"\";\n      position: absolute;\n      bottom: 0; left: 0; right: 0;\n      height: 3px;\n      background: var(--cast-color);}\n.ss-cast-design .square-editorial-content{position: relative;}\n.ss-cast-design .square-editorial-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 6px;}\n.ss-cast-design .square-editorial-cite{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .square-manga-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 18px;}\n.ss-cast-design .square-manga-frame{width: 88px;\n      height: 88px;\n      flex-shrink: 0;\n      border: 3px solid #000000;\n      box-shadow: 4px 4px 0px var(--cast-color);\n      background: #000000;\n      overflow: hidden;}\n.ss-cast-design .square-manga-frame img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .square-manga-balloon{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #111111;\n      border: 3px solid #111111;\n      border-radius: 14px;\n      padding: 16px 20px;\n      box-shadow: 4px 4px 0px #111111;}\n.ss-cast-design .square-manga-balloon::before{content: \"\";\n      position: absolute;\n      left: -14px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 9px 12px 9px 0;\n      border-color: transparent #111111 transparent transparent;}\n.ss-cast-design .square-manga-balloon::after{content: \"\";\n      position: absolute;\n      left: -9px;\n      top: 50%;\n      transform: translateY(-50%);\n      border-style: solid;\n      border-width: 7px 10px 7px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .square-manga-header{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 2px;}\n.ss-cast-design .square-manga-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-chamfered-card{margin: 36px 0;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 18px 24px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      display: flex;\n      align-items: center;\n      gap: 20px;\n      position: relative;\n      clip-path: polygon(18px 0%, 100% 0%, 100% 100%, 18px 100%, 0% 50%);}\n.ss-cast-design .tag-chamfered-grommet{width: 14px;\n      height: 14px;\n      border-radius: 50%;\n      border: 3px solid #888888;\n      background: #17151a;\n      flex-shrink: 0;\n      margin-left: -4px;}\n.ss-cast-design .tag-chamfered-photo-4-3{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      border: 1px solid #c2bba8;\n      overflow: hidden;\n      flex-shrink: 0;}\n.ss-cast-design .tag-chamfered-photo-4-3 img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-chamfered-info{flex: 1;}\n.ss-cast-design .tag-chamfered-title{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: #666666;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .tag-chamfered-title span{color: var(--cast-color);}\n.ss-cast-design .tag-chamfered-speech{font-family: \"Newsreader\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .tag-slide-mount-card{margin: 36px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .tag-slide-mount-frame{background: #f1ede4;\n      padding: 10px 10px 22px 10px;\n      border-radius: 4px;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.5);\n      flex-shrink: 0;\n      width: 130px;\n      transform: rotate(-2deg);}\n.ss-cast-design .tag-slide-mount-img{width: 110px;\n      height: 82.5px;\n      aspect-ratio: 4 / 3;\n      overflow: hidden;\n      background: #000000;}\n.ss-cast-design .tag-slide-mount-img img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 25% 12%;}\n.ss-cast-design .tag-slide-mount-caption{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.68rem;\n      color: #333333;\n      text-align: center;\n      margin-top: 6px;}\n.ss-cast-design .tag-slide-mount-quote-pane{flex: 1;}\n.ss-cast-design .tag-slide-mount-header{font-family: \"Fira Code\", monospace;\n      font-size: 0.72rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .tag-slide-mount-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.4;}\n@media (max-width: 768px){.ss-cast-design .square-editorial-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card{flex-direction: column;\n        grid-template-columns: 1fr;\n        text-align: center;}.ss-cast-design .square-editorial-avatar,.ss-cast-design .square-manga-frame,.ss-cast-design .tag-chamfered-photo-4-3,.ss-cast-design .tag-slide-mount-frame{margin: 0 auto;}.ss-cast-design .square-manga-balloon::before,.ss-cast-design .square-manga-balloon::after{display: none;}}\n.ss-cast-design .persona-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: stretch;\n      filter: drop-shadow(6px 6px 0px rgba(0, 0, 0, 0.7));\npadding: 9px 12px;\nmax-width: min(100%,520px);}\n.ss-cast-design .persona-avatar-wrap{flex: 0 0 105px;\n      position: relative;\n      background: #000000;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      overflow: hidden;\n      z-index: 2;}\n.ss-cast-design .persona-avatar-wrap img{width: 130%;\n      height: 130%;\n      margin-left: -15%;\n      margin-top: -10%;\n      object-fit: cover;\n      object-position: 30% 15%;\n      transform: skew(8deg);\n      filter: contrast(115%) saturate(110%);}\n.ss-cast-design .persona-emotion-stamp{position: absolute;\n      bottom: 2px;\n      right: 0px;\n      background: #ffffff;\n      color: #000;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 0.65rem;\n      padding: 1px 5px;\n      text-transform: uppercase;\n      letter-spacing: 0.5px;}\n.ss-cast-design .persona-bubble{flex: 1;\n      margin-left: -12px;\n      background: #111;\n      border: 3px solid #fff;\n      transform: skew(-8deg);\n      padding: 13px 18px 13px 24px;\n      display: flex;\n      flex-direction: column;\n      justify-content: center;\n      position: relative;\n      box-shadow: inset 4px 0 0 var(--cast-color);}\n.ss-cast-design .persona-speaker-ribbon{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 4px;\n      display: flex;\n      align-items: center;\n      gap: 8px;}\n.ss-cast-design .persona-speaker-ribbon::after{content: \"\";\n      flex: 1;\n      height: 2px;\n      background: linear-gradient(90deg, var(--cast-color), transparent);}\n.ss-cast-design .persona-dialogue{transform: skew(8deg);\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 1.1rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;}\n.ss-cast-design .manga-panel-card{margin: 28px 0;\n      display: flex;\n      align-items: flex-end;\n      gap: 18px;}\n.ss-cast-design .manga-avatar-circ{width: 80px;\n      height: 80px;\n      border-radius: 50%;\n      border: 3px solid #1a1a1a;\n      box-shadow: 3px 3px 0 var(--cast-color);\n      overflow: hidden;\n      flex-shrink: 0;\n      background: #000;}\n.ss-cast-design .manga-avatar-circ img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 12%;}\n.ss-cast-design .manga-bubble-wrap{flex: 1;\n      position: relative;\n      background: #ffffff;\n      color: #121212;\n      border: 3px solid #121212;\n      border-radius: 20px;\n      padding: 16px 22px;\n      box-shadow: 4px 4px 0px var(--cast-color);}\n.ss-cast-design .manga-bubble-wrap::before{content: \"\";\n      position: absolute;\n      bottom: 16px;\n      left: -14px;\n      border-style: solid;\n      border-width: 10px 14px 10px 0;\n      border-color: transparent #121212 transparent transparent;}\n.ss-cast-design .manga-bubble-wrap::after{content: \"\";\n      position: absolute;\n      bottom: 18px;\n      left: -9px;\n      border-style: solid;\n      border-width: 8px 11px 8px 0;\n      border-color: transparent #ffffff transparent transparent;}\n.ss-cast-design .manga-name-tag{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-weight: 800;\n      font-size: 0.75rem;\n      background: var(--cast-color);\n      color: #29232d;\n      padding: 2px 8px;\n      border-radius: 4px;\n      margin-bottom: 6px;\n      text-transform: uppercase;}\n.ss-cast-design .manga-state-badge{font-size: 0.7rem;\n      font-weight: 700;\n      color: #555;\n      margin-left: 6px;}\n.ss-cast-design .manga-text{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .cinematic-cutscene{margin: 32px 0;\n      position: relative;\n      background: #000000;\n      border-radius: 8px;\n      overflow: hidden;\n      border-top: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      border-bottom: 2px solid color-mix(in srgb, var(--cast-color) 40.0%, transparent);\n      height: 140px;\n      display: flex;\n      align-items: center;}\n.ss-cast-design .cinematic-bg-art{position: absolute;\n      left: 0;\n      top: 0;\n      width: 45%;\n      height: 100%;\n      mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);\n      -webkit-mask-image: linear-gradient(to right, rgba(0,0,0,1) 40%, rgba(0,0,0,0) 100%);}\n.ss-cast-design .cinematic-bg-art img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: center 15%;\n      filter: brightness(0.85) contrast(1.1);}\n.ss-cast-design .cinematic-content{position: relative;\n      z-index: 2;\n      margin-left: auto;\n      width: 75%;\n      padding: 0 32px 0 0;\n      text-align: right;}\n.ss-cast-design .cinematic-speaker{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      margin-bottom: 6px;\n      text-transform: uppercase;\n      font-weight: 700;}\n.ss-cast-design .cinematic-subtext{font-family: \"Outfit\", sans-serif;\n      font-size: 1.15rem;\n      font-weight: 400;\n      color: #ffffff;\n      text-shadow: 0 2px 8px rgba(0,0,0,0.8);\n      font-style: italic;}\n@keyframes bounceArrow{\n      from { transform: translateY(0); }\n      to { transform: translateY(5px); }\n    }\n.ss-cast-design .editorial-quote-card{margin: 34px 0;\n      display: grid;\n      grid-template-columns: 100px 1fr;\n      gap: 24px;\n      padding: 16px 0;\n      border-top: 1px solid var(--border-subtle);\n      border-bottom: 1px solid var(--border-subtle);\n      align-items: center;}\n.ss-cast-design .editorial-portrait{position: relative;\n      height: 120px;\n      border-radius: 6px;\n      overflow: hidden;\n      box-shadow: 0 6px 18px rgba(0,0,0,0.3);}\n.ss-cast-design .editorial-portrait img{width: 100%;\n      height: 100%;\n      object-fit: cover;\n      object-position: 20% 12%;}\n.ss-cast-design .editorial-portrait-badge{position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      background: rgba(0,0,0,0.7);\n      backdrop-filter: blur(4px);\n      text-align: center;\n      font-size: 0.65rem;\n      font-family: \"Inter\", sans-serif;\n      font-weight: 700;\n      color: var(--cast-color);\n      padding: 2px 0;\n      text-transform: uppercase;}\n.ss-cast-design .editorial-main{position: relative;}\n.ss-cast-design .editorial-marks{font-family: \"Playfair Display\", serif;\n      font-size: 3.5rem;\n      color: var(--cast-color);\n      opacity: 0.35;\n      line-height: 0;\n      position: absolute;\n      top: 10px;\n      left: -14px;\n      pointer-events: none;}\n.ss-cast-design .editorial-quote-text{font-family: \"Playfair Display\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: var(--text-main);\n      line-height: 1.4;\n      margin-bottom: 8px;}\n.ss-cast-design .editorial-cite{font-size: 0.82rem;\n      color: var(--text-muted);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      font-weight: 600;}\n.ss-cast-design .editorial-cite span{color: var(--cast-color);}\n.ss-cast-design .manga-sfx-card{margin: 8px auto;\n      position: relative;\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      padding: 5px 9px 17px;\n      min-height: 0;\n      background: none;\nflex-direction: column;}\n.ss-cast-design .manga-kanji-sfx{position: absolute;\n      left: 60px;\n      top: 30px;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 5rem;\n      font-weight: 900;\n      color: var(--cast-color);\n      opacity: 0.15;\n      line-height: 1;\n      pointer-events: none;\n      letter-spacing: -2px;\n      text-shadow: 0 0 20px var(--cast-color);}\n.ss-cast-design .manga-figure-center{position: relative;\n      height: 245px;\n      z-index: 2;\nwidth: min(100%,240px);\ndisplay: flex;\njustify-content: center;\nalign-items: flex-end;}\n.ss-cast-design .manga-figure-center img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 12px 24px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .manga-floating-card{position: relative;\n      right: auto;\n      bottom: auto;\n      max-width: 100%;\n      background: #ffffff;\n      color: #19171d;\n      border: 3px solid #19171d;\n      border-radius: 14px;\n      padding: 15px 20px 17px;\n      box-shadow: 5px 6px 0 var(--cast-color);\n      z-index: 3;\nmargin: -27px auto 0;\nwidth: calc(100% - 8px);\ntext-align: left;}\n.ss-cast-design .manga-floating-card::before{content: \"?!\";\n      position: absolute;\n      top: -16px;\n      right: 18px;\n      background: var(--cast-color);\n      color: #ffffff;\n      font-family: \"Outfit\", sans-serif;\n      font-weight: 900;\n      font-size: 1rem;\n      padding: 2px 10px;\n      border-radius: 4px;\n      border: 2px solid #19171d;\n      transform: rotate(6deg);}\n.ss-cast-design .manga-speaker-name{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 800;\n      color: #555;\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;}\n.ss-cast-design .manga-dialogue-bold{font-family: \"Inter\", sans-serif;\n      font-size: 1.05rem;\n      font-weight: 700;\n      color: #19171d;\n      line-height: 1.4;}\n.ss-cast-design .versus-select-card{margin: 8px auto;\n      max-width: min(100%,550px);\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .versus-figure-stage{position: relative;\n      height: 300px;\n      width: 100%;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      overflow: visible;\nisolation: isolate;}\n.ss-cast-design .versus-figure-stage::before{content: \"\";\n      position: absolute;\n      top: 0;\n      width: 150px;\n      height: 100%;\n      background: linear-gradient(135deg, var(--cast-color) 0%, rgba(255, 255, 255, 0.1) 100%);\n      transform: rotate(20deg);\n      opacity: .23;\n      z-index: 0;}\n.ss-cast-design .versus-full-img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      position: relative;\n      z-index: 3;\n      filter: drop-shadow(0 10px 20px rgba(0,0,0,0.8));\nmax-width: 100%;}\n.ss-cast-design .versus-banner-dock{width: 97%;\n      position: relative;\n      z-index: 2;\n      margin-top: -18px;\n      background: #1b1920;\n      border-top: 3px solid var(--cast-color);\n      border-bottom: 2px solid #fff;\n      padding: 9px 15px;\n      clip-path: polygon(0 0, 100% 0, 97% 100%, 3% 100%);\n      box-shadow: 0 10px 25px rgba(0,0,0,0.6);}\n.ss-cast-design .versus-name-row{display: flex;\n      justify-content: space-between;\n      align-items: center;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.8rem;\n      font-weight: 900;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .versus-voice-quote{font-family: \"Outfit\", sans-serif;\n      font-size: 0.96rem;\n      font-weight: 700;\n      color: #ffffff;\n      text-transform: uppercase;\n      letter-spacing: .015em;\n      text-align: center;\nline-height: 1.45;}\n.ss-cast-design .vhs-sub-card{margin: 8px auto;\n      max-width: 100%;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .vhs-figure-pane{position: relative;\n      height: 265px;\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\nwidth: 100%;}\n.ss-cast-design .vhs-figure-pane img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 20px rgba(0,0,0,0.7));}\n.ss-cast-design .vhs-tracking-header{position: absolute;\n      top: 10px;\n      left: 10px;\n      font-family: \"VT323\", monospace;\n      font-size: 1.1rem;\n      color: var(--cast-color);\n      letter-spacing: 1px;\n      text-shadow: 0 0 8px var(--cast-color);}\n.ss-cast-design .vhs-sub-floating{margin-top: -24px;\n      position: relative;\n      z-index: 3;\n      text-align: center;\n      padding: 10px 14px 12px;\nmax-width: 100%;\nwidth: calc(100% - 24px);\nbackground: transparent;\nborder-block: 0;}\n.ss-cast-design .vhs-speaker-tag{font-family: \"Outfit\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 2px;\n      margin-bottom: 2px;}\n.ss-cast-design .vhs-yellow-sub{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 800;\n      color: #ffe600;\n      text-shadow: 2px 2px 0px #000000, -2px -2px 0px #000000, 2px -2px 0px #000000, -2px 2px 0px #000000, 0 4px 10px rgba(0,0,0,0.8);\n      line-height: 1.4;}\n.ss-cast-design .synth-stage{position: relative;\n      height: 260px;\n      width: min(100%,460px);\n      display: flex;\n      justify-content: center;\n      align-items: flex-end;\n      line-height: 0;\nbackground: linear-gradient(180deg,transparent 40%,color-mix(in srgb,var(--cast-color) 13%,transparent) 100%);\nborder-bottom: 1px solid color-mix(in srgb,var(--cast-color) 65%,transparent);\noverflow: hidden;}\n.ss-cast-design .synth-stage::after{content: \"\";\n      position: absolute;\n      bottom: 0;\n      left: 0;\n      right: 0;\n      height: 36px;\n      background: repeating-linear-gradient(100deg,transparent 0 27px,color-mix(in srgb,var(--cast-color) 28%,transparent) 28px 29px),repeating-linear-gradient(0deg,transparent 0 10px,color-mix(in srgb,var(--cast-color) 20%,transparent) 11px 12px);\n      box-shadow: 0 -6px 22px color-mix(in srgb,var(--cast-color) 15%,transparent);}\n.ss-cast-design .synth-stage img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      position: relative;\n      z-index: 2;\n      filter: drop-shadow(0 6px 14px rgba(0,0,0,0.8));}\n.ss-cast-design .synth-dialogue-under{margin-top: 2px;\n      text-align: center;\n      width: 100%;\n      padding: 9px 12px;}\n.ss-cast-design .synth-speaker-chip{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.72rem;\n      font-weight: 800;\n      letter-spacing: 2px;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      margin-bottom: 4px;}\n.ss-cast-design .synth-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #ffffff;\n      line-height: 1.4;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.7);}\n.ss-cast-design .editorial-dissolve-card{margin: 36px 0;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 22px;\n      align-items: center;\n      padding: 10px 0;}\n.ss-cast-design .editorial-dissolve-figure{height: 220px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 65%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 65%, transparent 100%);}\n.ss-cast-design .editorial-dissolve-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .editorial-dissolve-content{padding-left: 10px;\n      border-left: 3px solid var(--cast-color);}\n.ss-cast-design .editorial-dissolve-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;\n      margin-bottom: 6px;}\n.ss-cast-design .editorial-dissolve-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-style: italic;\n      color: var(--text-main);\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-box{margin: 36px 0;\n      background: #ffffff;\n      border: 3px solid #111111;\n      border-radius: 6px;\n      padding: 18px 24px;\n      display: grid;\n      grid-template-columns: 1fr 130px;\n      gap: 20px;\n      align-items: center;\n      box-shadow: 5px 5px 0px #111111;}\n.ss-cast-design .manga-panel-dialogue-col{display: flex;\n      flex-direction: column;\n      justify-content: center;}\n.ss-cast-design .manga-panel-name-chip{display: inline-block;\n      font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: #111111;\n      border-bottom: 2px solid var(--cast-color);\n      padding-bottom: 2px;\n      margin-bottom: 8px;\n      text-transform: uppercase;\n      letter-spacing: 1px;}\n.ss-cast-design .manga-panel-quote{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.2rem;\n      font-weight: 700;\n      color: #111111;\n      line-height: 1.45;}\n.ss-cast-design .manga-panel-figure-col{height: 190px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .manga-panel-figure-col img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-card{margin: 40px 0;\n      position: relative;\n      background: var(--bg-card);\n      border: 1px solid var(--border-subtle);\n      border-radius: 12px;\n      padding: 26px 30px;\n      display: grid;\n      grid-template-columns: 140px 1fr;\n      gap: 24px;\n      align-items: center;\n      box-shadow: 0 14px 32px rgba(0,0,0,0.25);}\n.ss-cast-design .lookbook-figure-wrap{height: 210px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .lookbook-figure-wrap img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .lookbook-quote-wrap{position: relative;}\n.ss-cast-design .lookbook-quote-wrap::before{content: \"“\";\n      position: absolute;\n      top: -30px;\n      left: -12px;\n      font-family: \"Newsreader\", serif;\n      font-size: 4.5rem;\n      color: var(--cast-color);\n      opacity: 0.25;\n      line-height: 1;\n      pointer-events: none;}\n.ss-cast-design .lookbook-quote-text{font-family: \"Newsreader\", serif;\n      font-size: 1.35rem;\n      font-style: italic;\n      font-weight: 500;\n      color: var(--text-main);\n      line-height: 1.45;\n      margin-bottom: 8px;}\n.ss-cast-design .lookbook-caption{font-family: \"Outfit\", sans-serif;\n      font-size: 0.78rem;\n      font-weight: 700;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1.5px;}\n.ss-cast-design .open-horizon-card{margin: 8px auto;\n      max-width: 480px;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      position: relative;}\n.ss-cast-design .open-horizon-figure{height: 234px;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      position: relative;\n      line-height: 0;}\n.ss-cast-design .open-horizon-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      vertical-align: bottom;\n      filter: drop-shadow(0 10px 18px rgba(0,0,0,0.6));}\n.ss-cast-design .open-horizon-rule{width: 65%;\n      height: 1px;\n      background: linear-gradient(90deg,transparent,color-mix(in srgb,var(--cast-color) 26%,transparent),transparent);\n      box-shadow: none;}\n.ss-cast-design .open-horizon-quote-pane{margin-top: 5px;\n      text-align: center;\n      width: 100%;\n      padding: 3px 12px;}\n.ss-cast-design .open-horizon-speaker{font-family: \"Space Grotesk\", sans-serif;\n      font-size: 0.75rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .open-horizon-dialogue{font-family: \"Outfit\", sans-serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;\n      text-shadow: 0 2px 10px rgba(0,0,0,0.8);}\n.ss-cast-design .shonen-burst-card{margin: 8px auto;\n      display: flex;\n      align-items: flex-end;\n      gap: 0;\n      position: relative;\nmax-width: 100%;\npadding: 10px 12px 16px;}\n.ss-cast-design .shonen-burst-figure{height: 260px;\n      width: auto;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: none;\n      -webkit-mask-image: none;\noverflow: visible;\nflex: 0 0 clamp(105px,28%,188px);\nmin-width: 0;\nposition: relative;\nz-index: 1;\njustify-content: center;}\n.ss-cast-design .shonen-burst-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;\nmax-width: 100%;}\n.ss-cast-design .shonen-burst-balloon{flex: 1 1 0;\n      position: relative;\n      background: none;\n      color: #ffffff;\n      padding: 21px 23px 23px;\n      border: 0;\n      box-shadow: none;\n      clip-path: none;\nmargin-bottom: 22px;\nmin-width: 0;\nisolation: isolate;\nmargin: 0 0 14px -24px;\nz-index: 2;}\n.ss-cast-design .shonen-burst-tag{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.9rem;\n      color: var(--cast-color);\n      text-transform: uppercase;\n      letter-spacing: 1px;\n      margin-bottom: 4px;\n      transform: rotate(-2deg);\n      display: inline-block;}\n.ss-cast-design .shonen-burst-text{font-family: \"Plus Jakarta Sans\", sans-serif;\n      font-size: 1.35rem;\n      font-weight: 800;\n      color: #ffffff;\n      line-height: 1.3;\n      text-transform: uppercase;}\n.ss-cast-design .tarot-arch-card{margin: 8px auto;\n      max-width: 430px;\n      position: relative;\n      display: flex;\n      flex-direction: column;\n      align-items: center;\n      background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--cast-color) 15.0%, transparent) 0%, transparent 70%);\n      padding: 12px 0 14px;}\n.ss-cast-design .tarot-arch-frame{position: relative;\n      width: min(240px,75%);\n      height: 270px;\n      border-radius: 120px 120px 0 0;\n      border: 2px solid var(--cast-color);\n      border-bottom: none;\n      display: flex;\n      align-items: flex-end;\n      justify-content: center;\n      box-shadow: 0 0 25px var(--cast-subtle);\noverflow: hidden;\nisolation: isolate;}\n.ss-cast-design .tarot-arch-frame::before{content: \"\";\n      position: absolute;\n      top: 18px;\n      font-family: \"Cinzel\", serif;\n      font-size: 0.65rem;\n      color: var(--cast-color);\n      letter-spacing: 2px;\n      font-weight: 700;\ntext-shadow: none;}\n.ss-cast-design .tarot-arch-frame img{height: 100%;\n      width: auto;\n      object-fit: contain;\n      filter: drop-shadow(0 8px 18px rgba(0,0,0,0.8));\nmax-width: 100%;\nobject-position: center bottom;}\n.ss-cast-design .tarot-quote-dock{margin-top: 10px;\n      text-align: center;\n      width: 100%;\n      padding: 0 10px;\nposition: relative;\nz-index: 2;}\n.ss-cast-design .tarot-name-ribbon{font-family: \"Cinzel\", serif;\n      font-size: 0.85rem;\n      font-weight: 800;\n      color: var(--cast-color);\n      letter-spacing: 3px;\n      text-transform: uppercase;\n      margin-bottom: 6px;}\n.ss-cast-design .tarot-speech{font-family: \"Cinzel\", serif;\n      font-size: 1.25rem;\n      font-weight: 600;\n      color: #ffffff;\n      line-height: 1.45;}\n.ss-cast-design .washi-scrap-card{margin: 40px 0;\n      display: flex;\n      align-items: center;\n      gap: 24px;}\n.ss-cast-design .washi-scrap-figure{height: 200px;\n      width: 130px;\n      flex-shrink: 0;\n      display: flex;\n      align-items: flex-end;\n      mask-image: linear-gradient(to bottom, black 70%, transparent 100%);\n      -webkit-mask-image: linear-gradient(to bottom, black 70%, transparent 100%);}\n.ss-cast-design .washi-scrap-figure img{height: 100%;\n      width: auto;\n      object-fit: contain;}\n.ss-cast-design .washi-scrap-note{flex: 1;\n      background: #faf6ee;\n      color: #1a1a1a;\n      padding: 24px 28px;\n      border-radius: 2px;\n      box-shadow: 4px 6px 20px rgba(0,0,0,0.5);\n      position: relative;\n      transform: rotate(1deg);}\n.ss-cast-design .washi-scrap-note::before{content: \"\";\n      position: absolute;\n      top: -12px;\n      left: 30px;\n      width: 70px;\n      height: 22px;\n      background: var(--cast-color);\n      opacity: 0.75;\n      transform: rotate(-3deg);\n      box-shadow: 0 2px 5px rgba(0,0,0,0.2);}\n.ss-cast-design .washi-scrap-speaker{font-family: \"Permanent Marker\", cursive;\n      font-size: 0.85rem;\n      color: #333333;\n      margin-bottom: 4px;}\n.ss-cast-design .washi-scrap-quote{font-family: \"Newsreader\", serif;\n      font-size: 1.3rem;\n      font-weight: 600;\n      color: #111111;\n      line-height: 1.4;}\n.ss-cast-design .manga{width:min(100%,458px);background:#f5f1eb;color:#28252a;border:1.5px solid #2d2b31;box-shadow:4px 4px 0 #0002;overflow:hidden;border-radius:3px}\n.ss-cast-design .manga .head{border-bottom:2px solid #2b292b;display:flex;gap:12px;align-items:center;justify-content:space-between;min-height:29px;padding:5px 11px 4px;font:700 10px/1.2 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.08em}\n.ss-cast-design .manga .head .panel-lines{display:flex;align-items:center;gap:3px}\n.ss-cast-design .manga .head .panel-lines span{height:8px;background:#363039;width:2px;transform:skew(-17deg)}\n.ss-cast-design .manga .manga-core{display:grid;grid-template-columns:125px minmax(0,1fr);align-items:stretch;min-height:146px}\n.ss-cast-design .manga .manga-photo{min-height:145px;overflow:hidden;position:relative;border-right:2px solid #312c32;background:repeating-radial-gradient(circle at 80% 27%,#25232a25 0 1px,transparent 1px 7px),#e5e1db}\n.ss-cast-design .manga .manga-photo .crop-frame{position:absolute;inset:0}\n.ss-cast-design .manga .manga-photo img{width:100%;height:100%;object-fit:cover;object-position:50% 50%}\n.ss-cast-design .manga .manga-copy{display:flex;align-items:center;padding:11px 14px;min-width:0;background:#28252e}\n.ss-cast-design .manga .quoted{font:italic 600 var(--quote-size)/1.42 Georgia,serif;color:var(--speaker);display:block;margin:0;text-wrap:pretty}\n.ss-cast-design .manga .foot{border-top:1.5px solid #312c32;display:flex;min-height:23px;align-items:center;justify-content:space-between;padding:3px 8px 3px 11px;font:9px system-ui,sans-serif;letter-spacing:.09em;color:#777078}\n.ss-cast-design .manga .foot .expression{color:#fff;background:#332f35;border-radius:2px;padding:3px 8px;font:700 9px/1.1 system-ui,sans-serif;text-transform:uppercase;letter-spacing:.06em}\n.ss-cast-design .manga .foot .mark{font:12px Georgia,serif;letter-spacing:.05em}\n.ss-cast-design .manga.variant-chapter .head{background:#e8e1e5;border-bottom-color:#383038}\n.ss-cast-design .manga.variant-chapter .head:before{content:\"CH.\";font:700 8px/1 system-ui,sans-serif;letter-spacing:.05em;color:#524953;margin-right:-5px}\n.ss-cast-design .manga.variant-chapter .foot{background:#ede7e9}\n.ss-cast-design .polaroid{width:min(100%,442px);display:grid;grid-template-columns:142px minmax(0,1fr);gap:18px;padding:8px 2px;background:transparent;border:0;border-radius:0;align-items:center;box-shadow:none}\n.ss-cast-design .polaroid .instant{position:relative;padding:8px 8px 5px;background:#faf5ef;color:#53414f;box-shadow:0 5px 16px #0005;transform:rotate(-3deg);border-radius:2px;min-width:0}\n.ss-cast-design .polaroid .instant:after{content:\"\";position:absolute;width:28px;height:11px;top:-8px;left:calc(50% - 14px);background:#e2c7b597;transform:rotate(6deg);box-shadow:0 0 0 1px #fff2}\n.ss-cast-design .polaroid .photo{height:119px;overflow:hidden;position:relative;background:linear-gradient(140deg,#a9a3ae,#c3bbbf 55%,#a6b0bd)}\n.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover}\n.ss-cast-design .polaroid .photo-name{font:italic 13px/1.1 \"Segoe Print\",\"Bradley Hand\",Georgia,serif;text-align:center;min-height:19px;padding-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-.025em}\n.ss-cast-design .polaroid .polaroid-quote{min-width:0;padding:0 5px 0 0;position:relative}\n.ss-cast-design .polaroid .polaroid-quote:before{content:\"\";display:block;width:29px;height:1px;background:var(--look-accent);opacity:.7;margin:0 0 10px}\n.ss-cast-design .polaroid .quoted{color:var(--speaker);font:italic var(--quote-size)/1.48 Georgia,serif;margin:0;text-wrap:pretty}\n.ss-cast-design .polaroid.variant-below{width:min(100%,355px);display:flex;flex-direction:column;gap:9px;padding:9px 2px 3px}\n.ss-cast-design .polaroid.variant-below .instant{width:151px;margin:0 auto}\n.ss-cast-design .polaroid.variant-below .polaroid-quote{width:100%;padding:5px 7px;text-align:center}\n.ss-cast-design .polaroid.variant-below .polaroid-quote:before{margin:0 auto 9px}\n.ss-cast-design .lineup-entry .compare-art .polaroid{max-width:380px}\n.ss-cast-design .lineup-entry .compare-art .manga{max-width:400px}\n.ss-cast-design .moonlit{width:min(100%,455px);text-align:center;padding:4px 0 8px;background:none;border:0;box-shadow:none}\n.ss-cast-design .moonlit-portrait{position:relative;display:flex;justify-content:center;align-items:flex-end;isolation:isolate;margin:0 auto;width:max-content;max-width:100%;min-height:0}\n.ss-cast-design .moonlit-portrait:before{content:\"\";position:absolute;inset:3% -21% 3%;z-index:-2;pointer-events:none;background:radial-gradient(ellipse 45% 42% at 52% 38%,color-mix(in srgb,var(--look-accent),transparent 77%),transparent 95%),radial-gradient(ellipse 50% 45% at 50% 58%,#b9c6ed13,transparent);filter:blur(13px)}\n.ss-cast-design .moonlit-portrait .moonlight{position:absolute;z-index:-1;top:6%;left:50%;transform:translateX(-50%);width:calc(var(--image-size) * .95);height:calc(var(--image-size) * .95);border:1px solid color-mix(in srgb,var(--look-accent),transparent 42%);border-radius:50%;background:radial-gradient(circle at 45% 45%,color-mix(in srgb,var(--look-accent),transparent 91%),transparent 71%);box-shadow:0 0 0 13px color-mix(in srgb,var(--look-accent),transparent 95%),0 0 37px color-mix(in srgb,var(--look-accent),transparent 80%);pointer-events:none}\n.ss-cast-design .moonlit-portrait .moonlight:before{content:\"\";position:absolute;inset:-16px;border-radius:50%;border:1px solid color-mix(in srgb,var(--look-accent),transparent 89%)}\n.ss-cast-design .moonlit-portrait .mooncut{position:relative;width:var(--image-size);overflow:hidden}\n.ss-cast-design .moonlit .moon-caption{width:min(100%,430px);margin:5px auto 0;padding:0 12px}\n.ss-cast-design .moonlit .moon-name{font:10px system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;color:var(--look-accent);margin:0 0 4px}\n.ss-cast-design .moonlit .quoted{font:italic 500 var(--quote-size)/1.56 Georgia,serif;margin:0 auto;max-width:390px;text-wrap:pretty;text-shadow:0 0 18px color-mix(in srgb,var(--look-accent),transparent 90%)}\n.ss-cast-design .moonlit.variant-glow .moonlight{border-color:color-mix(in srgb,var(--look-accent),transparent 63%);background:radial-gradient(circle at 50% 43%,color-mix(in srgb,var(--look-accent),transparent 79%) 0%,transparent 76%);box-shadow:0 0 0 15px color-mix(in srgb,var(--look-accent),transparent 97%),0 0 57px color-mix(in srgb,var(--look-accent),transparent 75%)}\n.ss-cast-design .moonlit.variant-glow .moonlight:before{inset:-24px;border-top-color:color-mix(in srgb,var(--look-accent),transparent 64%);border-bottom-color:transparent;transform:rotate(-19deg)}\n.ss-cast-design .lineup-entry .compare-art .moonlit{max-width:340px}\n/* Canonical Cast Material Edition components. One image and one native dialogue\n   slot per composition. No generic left-edge accent rails. Speaker color affects\n   MATERIAL, not the authored dialogue (which the host paints independently). */\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema){\n --m-ink:#17121b;--m-blend:color-mix(in srgb,var(--cast-voice) 18%,#1d1720);--m-edge:color-mix(in srgb,var(--cast-voice) 54%,#b4abb9);--m-soft:color-mix(in srgb,var(--cast-voice) 10%,#201b24);--m-panel-strong:color-mix(in srgb,var(--cast-voice) 18%,#1a151d);--m-panel-mid:color-mix(in srgb,var(--cast-voice) 12%,#14111a);--m-panel-soft:color-mix(in srgb,var(--cast-voice) 7%,#0d0b10);--m-copy:#f1eaf3;--m-ui:#d8cfde;\n width:100%;max-width:100%;position:relative;isolation:isolate;color:var(--m-copy);overflow-wrap:anywhere;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) img{display:block;width:100%;height:100%;object-fit:contain;object-position:center bottom;}\n.ss-cast-design :is(.r-vn-hero,.r-popout,.r-angle,.r-messenger,.r-badge,.r-comms,.r-rpg,.r-standee,.r-folio,.r-mecha,.r-terminal,.r-cinema) [data-swarm-cast-dialogue]{line-height:1.48;font-size:13px;font-weight:500;}\n/* VN HERO · proscenium scene with a wide lacquer script strip. */\n.ss-cast-design .r-vn-hero{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#171019);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#120e16);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 3%,#09070d);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c3b5c4);min-height:306px;display:flex;align-items:flex-end;padding:0 14px 16px;background:radial-gradient(ellipse at 34% 34%,color-mix(in srgb,var(--cast-voice) 9%,transparent),transparent 54%);}\n.ss-cast-design .r-vn-stage{position:absolute;inset:16px 24px 54px;border-top:1px solid color-mix(in srgb,var(--m-edge) 42%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--cast-voice) 8%,transparent),transparent 40%),radial-gradient(circle at 32% 54%,color-mix(in srgb,var(--cast-voice) 12%,transparent),transparent 52%);}\n.ss-cast-design .r-vn-light{position:absolute;inset:18px 52px 70px 118px;clip-path:polygon(10% 0,100% 0,86% 100%,0 100%);background:linear-gradient(102deg,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 72%);opacity:.55;}\n.ss-cast-design .r-vn-figure{position:absolute;z-index:2;left:24px;bottom:58px;width:208px;height:248px;pointer-events:none;filter:drop-shadow(0 10px 18px #000a);}\n.ss-cast-design .r-vn-script{position:relative;z-index:3;width:100%;margin-top:204px;min-height:84px;padding:21px 22px 16px 180px;background:transparent;box-shadow:0 12px 26px #0007;}\n.ss-cast-design .r-vn-script::before{content:\"\";position:absolute;inset:0;background:linear-gradient(108deg,var(--m-surface-top),var(--m-surface-mid) 45%,var(--m-surface-bottom));clip-path:polygon(0 14px,18px 0,100% 0,calc(100% - 18px) 100%,0 100%);}\n.ss-cast-design .r-vn-script::after{content:\"\";position:absolute;inset:4px 7px;border-top:1px solid color-mix(in srgb,var(--m-edge) 78%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);pointer-events:none;}\n.ss-cast-design .r-vn-speaker{position:absolute;z-index:4;top:-14px;left:170px;max-width:calc(100% - 186px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:900 10px/1.25 system-ui,sans-serif;letter-spacing:.14em;padding:6px 14px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 82%,white),var(--m-edge));color:#18131a;clip-path:polygon(0 0,100% 0,94% 100%,0 100%);box-shadow:4px 4px 0 #0006;}\n.ss-cast-design .r-vn-speaker small{font-size:9px;opacity:.78;letter-spacing:.08em;}\n.ss-cast-design .r-vn-speech{position:relative;z-index:1;}\n/* CORNER POP-OUT · pinned memo with a folded dog-ear and pasted-note energy. */\n.ss-cast-design .r-popout{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#19151b);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#120f15);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 4%,#0a0910);--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#cdc0c8);display:grid;grid-template-columns:34% minmax(0,1fr);align-items:end;min-height:260px;padding:20px 4px 12px;}\n.ss-cast-design .r-popout-figure{position:relative;z-index:3;height:232px;margin-right:-34px;filter:drop-shadow(6px 10px 14px #0009);}\n.ss-cast-design .r-popout-note{position:relative;z-index:2;min-height:142px;margin:0 2px 16px 0;padding:24px 20px 18px 34px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));clip-path:polygon(0 18px,18px 0,calc(100% - 42px) 0,100% 26px,100% calc(100% - 14px),calc(100% - 18px) 100%,0 100%);box-shadow:0 14px 24px #0009;transform:rotate(-1.25deg);}\n.ss-cast-design .r-popout-note::before{content:\"\";position:absolute;inset:0;border:1px solid color-mix(in srgb,var(--m-edge) 38%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-popout-note::after{content:\"\";position:absolute;top:0;right:0;width:40px;height:26px;background:linear-gradient(135deg,color-mix(in srgb,var(--m-edge) 78%,white),color-mix(in srgb,var(--m-edge) 36%,#6b5b69));clip-path:polygon(0 0,100% 100%,100% 0);box-shadow:-3px 3px 0 #0004;}\n.ss-cast-design .r-popout-pin{position:absolute;top:12px;left:14px;width:13px;height:13px;border-radius:50%;background:radial-gradient(circle at 34% 34%,#fff,color-mix(in srgb,var(--m-edge) 84%,#e3d9e4) 36%,color-mix(in srgb,var(--m-edge) 48%,#66596b) 72%);box-shadow:0 1px 0 #0006;}\n.ss-cast-design .r-popout-label{font:900 10px system-ui,sans-serif;letter-spacing:.12em;color:#f7eef8;text-transform:uppercase;margin:0 0 10px 10px;}\n.ss-cast-design .r-popout-label small{color:color-mix(in srgb,var(--m-edge) 30%,#f4eef8);font-size:9px;}\n/* ANGLED CUTOUT · graphic slanted banner, more poster sash than dialogue card. */\n.ss-cast-design .r-angle{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#201822);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 7%,#141018);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 36%,#c9bfcd);display:grid;grid-template-columns:35% minmax(0,1fr);align-items:center;gap:0;min-height:254px;padding:0 6px;background:linear-gradient(110deg,transparent 0 26%,color-mix(in srgb,var(--cast-voice) 11%,transparent) 44%,transparent 85%);}\n.ss-cast-design .r-angle-swash{position:absolute;left:132px;right:34px;top:26px;bottom:24px;background:linear-gradient(96deg,color-mix(in srgb,var(--cast-voice) 11%,transparent),transparent 74%);clip-path:polygon(10% 0,100% 0,88% 100%,0 100%);pointer-events:none;}\n.ss-cast-design .r-angle-art{height:244px;position:relative;z-index:2;filter:drop-shadow(5px 7px 10px #0008);}\n.ss-cast-design .r-angle-panel{position:relative;z-index:3;margin-left:-22px;min-height:146px;display:flex;flex-direction:column;justify-content:center;padding:26px 30px 22px 40px;background:linear-gradient(144deg,var(--m-surface-top),var(--m-surface-mid) 52%,var(--m-surface-bottom));clip-path:polygon(0 16px,85% 0,100% 0,92% 100%,12px 100%);box-shadow:0 12px 28px #0007;}\n.ss-cast-design .r-angle-panel::before{content:\"\";position:absolute;left:-18px;top:18px;bottom:18px;width:24px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 20%,transparent),transparent 74%);clip-path:polygon(100% 0,0 50%,100% 100%);}\n.ss-cast-design .r-angle-label{font:900 10px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.16em;margin-bottom:10px;color:color-mix(in srgb,var(--m-edge) 32%,#f4eef8);}\n/* TECH MESSENGER · tiny portrait, asymmetric chat tail and message chrome. */\n.ss-cast-design .r-messenger{--m-surface-top:color-mix(in srgb,var(--cast-voice) 12%,#1c161e);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 11%,#18121c);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 5%,#0f0d14);--m-edge:color-mix(in srgb,var(--cast-voice) 56%,#c9b6c8);display:grid;grid-template-columns:64px minmax(0,1fr);gap:13px;align-items:end;padding:12px 4px 15px;}\n.ss-cast-design .r-messenger-avatar{height:64px;width:64px;border-radius:50%;padding:4px;background:radial-gradient(circle at 50% 20%,var(--m-soft),#100e14);border:2px solid var(--m-edge);overflow:hidden;box-shadow:0 4px 15px #0007;}\n.ss-cast-design .r-messenger-thread{position:relative;padding:12px 15px 9px;border-radius:17px 17px 17px 5px;background:linear-gradient(155deg,var(--m-surface-top),var(--m-surface-mid) 58%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 47%,transparent);box-shadow:0 8px 18px #0006;}\n.ss-cast-design .r-messenger-thread::before{content:\"\";position:absolute;bottom:0;left:-10px;width:14px;height:16px;clip-path:polygon(100% 0,100% 100%,0 100%);background:var(--m-surface-mid);}\n.ss-cast-design .r-messenger-top{display:flex;gap:6px;justify-content:space-between;align-items:baseline;margin-bottom:6px;font:700 11px system-ui,sans-serif;color:var(--m-copy);}\n.ss-cast-design .r-messenger-top small{color:color-mix(in srgb,var(--m-edge) 65%,#aaa);font:600 8px system-ui,sans-serif;text-transform:uppercase;}\n.ss-cast-design .r-messenger-footer{font:600 8px system-ui,sans-serif;letter-spacing:.12em;text-align:right;margin-top:7px;color:var(--m-ui);}\n.ss-cast-design .r-messenger-footer span{color:var(--m-edge);}\n/* AGENCY LANYARD · cream laminated pass, metal clip, photo and dark inset quote. */\n.ss-cast-design .r-badge{--m-surface-top:color-mix(in srgb,var(--cast-voice) 5%,#f0e9df);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 8%,#ded4c9);--m-quote-top:color-mix(in srgb,var(--cast-voice) 12%,#211920);--m-quote-bottom:#100d12;--m-edge:color-mix(in srgb,var(--cast-voice) 24%,#d0c5b8);width:min(100%,425px);padding:8px 0 12px;margin:auto;color:#30252b;}\n.ss-cast-design .r-badge-tether{height:24px;position:relative;z-index:2;display:flex;justify-content:center;}\n.ss-cast-design .r-badge-tether::before{content:\"\";width:26px;height:22px;border:5px solid #a5a2ab;border-radius:9px 9px 3px 3px;background:linear-gradient(#c8c4cc,#7e7b82);box-shadow:0 2px 0 #0005;}\n.ss-cast-design .r-badge-tether span{position:absolute;bottom:-6px;width:35px;height:10px;background:#66636b;border:2px solid #c1bac6;border-radius:3px;}\n.ss-cast-design .r-badge-plastic{position:relative;z-index:1;padding:15px 16px 9px;background:linear-gradient(125deg,var(--m-surface-top),var(--m-surface-bottom) 90%);border-radius:8px;border:1px solid #f9f4ed;box-shadow:0 12px 20px #0007,inset 0 1px #fff;}\n.ss-cast-design .r-badge-head{display:flex;justify-content:space-between;align-items:center;font:900 10px system-ui,sans-serif;letter-spacing:.17em;color:#4b3843;padding-bottom:8px;border-bottom:2px solid #84707a;}\n.ss-cast-design .r-badge-head b{color:var(--m-edge);font-size:16px;}\n.ss-cast-design .r-badge-main{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;padding:10px 0;}\n.ss-cast-design .r-badge-photo{height:92px;background:#292129;border:3px solid white;box-shadow:0 1px 3px #0004;overflow:hidden;}\n.ss-cast-design .r-badge-photo img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-badge-info{display:grid;align-content:center;gap:4px;text-transform:uppercase;}\n.ss-cast-design .r-badge-info small{font:700 9px system-ui,sans-serif;color:#745e6b;letter-spacing:.1em;}\n.ss-cast-design .r-badge-info strong{font:900 18px system-ui,sans-serif;color:#2b212a;}\n.ss-cast-design .r-badge-info span{font:700 10px system-ui,sans-serif;color:#6d4e62;}\n.ss-cast-design .r-badge-caption{padding:10px 12px;background:linear-gradient(160deg,var(--m-quote-top),var(--m-quote-bottom) 78%);color:#fff;border:1px solid color-mix(in srgb,var(--m-edge) 34%,transparent);border-radius:2px;box-shadow:inset 0 0 0 1px #ffffff08;}\n.ss-cast-design .r-badge-serial{display:flex;justify-content:space-between;gap:8px;padding-top:7px;font:600 8px ui-monospace,monospace;letter-spacing:.08em;color:#63515d;}\n.ss-cast-design .r-badge-serial span{font-weight:900;letter-spacing:0;}\n/* CYBER COMMS · die-cut monitor frame and luminous voice screen. */\n.ss-cast-design .r-comms{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#152021);--m-surface-bottom:#070d0e;--m-edge:color-mix(in srgb,var(--cast-voice) 47%,#a6c4c1);padding:10px 15px 12px;background:radial-gradient(circle at 30% 35%,color-mix(in srgb,var(--cast-voice) 10%,transparent),transparent 55%),var(--m-surface-bottom);border:1px solid color-mix(in srgb,var(--m-edge) 64%,#35414b);clip-path:polygon(0 13px,13px 0,100% 0,100% calc(100% - 13px),calc(100% - 13px) 100%,0 100%);font-family:ui-monospace,monospace;}\n.ss-cast-design .r-comms::before{content:\"\";position:absolute;inset:4px;border:1px dashed color-mix(in srgb,var(--m-edge) 27%,transparent);clip-path:inherit;pointer-events:none;}\n.ss-cast-design .r-comms-header{display:flex;justify-content:space-between;gap:12px;padding:3px 0 8px;border-bottom:1px solid var(--m-edge);font:700 9px ui-monospace,monospace;letter-spacing:.035em;color:color-mix(in srgb,var(--m-edge) 42%,#f2edf6);}\n.ss-cast-design .r-comms-header b{color:var(--m-edge);}\n.ss-cast-design .r-comms-body{display:grid;grid-template-columns:92px minmax(0,1fr);gap:17px;padding:13px 0;align-items:center;}\n.ss-cast-design .r-comms-screen{height:110px;border:1px solid var(--m-edge);background:repeating-linear-gradient(0deg,transparent 0 4px,#fff1 5px 6px),radial-gradient(circle at 50% 40%,var(--m-soft),#080b0e);padding:3px;overflow:hidden;}\n.ss-cast-design .r-comms-screen img{object-fit:cover;object-position:center 14%;filter:contrast(1.08);}\n.ss-cast-design .r-comms-voice{padding:8px 2px;font:500 12px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-comms-footer{display:flex;justify-content:space-between;padding-top:5px;border-top:1px solid color-mix(in srgb,var(--m-edge) 36%,transparent);font:700 8px ui-monospace,monospace;color:var(--m-edge);}\n/* 16-BIT RPG · pixel border, double inset frame and inset sprite. */\n.ss-cast-design .r-rpg{--m-surface-top:color-mix(in srgb,var(--cast-voice) 9%,#131020);--m-surface-bottom:#09080f;--m-edge:color-mix(in srgb,var(--cast-voice) 48%,#e0d5e9);padding:6px 8px 11px;}\n.ss-cast-design .r-rpg-battle{display:grid;grid-template-columns:89px minmax(0,1fr);gap:12px;min-height:134px;padding:14px;background:linear-gradient(135deg,var(--m-surface-top),var(--m-surface-bottom));border:4px solid #e5dcf2;box-shadow:inset 0 0 0 4px #151221,inset 0 0 0 6px color-mix(in srgb,var(--m-edge) 78%,#eee),5px 6px 0 #06050c;image-rendering:pixelated;}\n.ss-cast-design .r-rpg-portrait{height:104px;border:2px solid #c9b9d7;background:color-mix(in srgb,var(--cast-voice) 10%,#16121d);overflow:hidden;}\n.ss-cast-design .r-rpg-portrait img{object-fit:cover;object-position:center 12%;}\n.ss-cast-design .r-rpg-dialogue{align-self:center;position:relative;padding-bottom:12px;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-rpg-dialogue strong{display:block;font:700 10px ui-monospace,monospace;letter-spacing:.07em;color:var(--m-copy);margin-bottom:10px;}\n.ss-cast-design .r-rpg-dialogue strong small{font-size:8px;color:var(--m-edge);}\n.ss-cast-design .r-rpg-prompt{position:absolute;right:0;bottom:-5px;color:var(--m-edge);font:700 12px ui-monospace,monospace;}\n/* VN STANDEE · scenic cutout with a rigid display placard and inset caption window. */\n.ss-cast-design .r-standee{--m-surface-top:color-mix(in srgb,var(--cast-voice) 10%,#18121c);--m-surface-mid:color-mix(in srgb,var(--cast-voice) 6%,#110e16);--m-surface-bottom:#0b0910;--m-edge:color-mix(in srgb,var(--cast-voice) 40%,#c6b4c8);min-height:262px;display:grid;grid-template-columns:41% minmax(0,1fr);align-items:end;padding:16px 6px;}\n.ss-cast-design .r-standee-scene{position:absolute;inset:20px 10px 16px;background:linear-gradient(160deg,transparent 38%,color-mix(in srgb,var(--cast-voice) 12%,transparent) 96%),radial-gradient(circle at 26% 60%,var(--m-soft),transparent 56%);border-top:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);border-bottom:1px solid color-mix(in srgb,var(--m-edge) 28%,transparent);}\n.ss-cast-design .r-standee-art{position:relative;z-index:2;height:238px;filter:drop-shadow(5px 6px 11px #000a);margin-right:-12px;}\n.ss-cast-design .r-standee-dialogue{position:relative;z-index:1;min-height:138px;padding:18px 16px 18px 16px;margin:0 4px 14px 0;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 12%,#17131c),color-mix(in srgb,var(--m-edge) 4%,#0f0d14));border:1px solid color-mix(in srgb,var(--m-edge) 48%,transparent);box-shadow:0 10px 20px #0007,inset 0 0 0 1px #ffffff10;}\n.ss-cast-design .r-standee-dialogue::after{content:\"\";position:absolute;left:18px;right:18px;bottom:-8px;height:8px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 10%,#1f1a24),#0e0b11);clip-path:polygon(8px 0,100% 0,calc(100% - 8px) 100%,0 100%);}\n.ss-cast-design .r-standee-plaque{position:absolute;top:-14px;left:14px;padding:6px 13px;background:linear-gradient(180deg,color-mix(in srgb,var(--m-edge) 78%,white),var(--m-edge));color:#17111b;font:900 11px system-ui,sans-serif;letter-spacing:.07em;box-shadow:3px 3px 0 #0007;}\n.ss-cast-design .r-standee-plaque small{font-size:8px;opacity:.7;}\n.ss-cast-design .r-standee-window{min-height:96px;padding:18px 14px 14px;margin-top:8px;background:linear-gradient(132deg,var(--m-surface-top),var(--m-surface-mid) 56%,var(--m-surface-bottom));border:1px solid color-mix(in srgb,var(--m-edge) 58%,transparent);box-shadow:inset 0 0 0 4px #ffffff07;}\n/* GOTHIC FOLIO · engraved cream vellum and an inset ink quotation. */\n.ss-cast-design .r-folio{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#e0d3bb);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#c4b49d);--m-quote-top:color-mix(in srgb,var(--cast-voice) 10%,#241b22);--m-quote-bottom:#191218;--m-edge:color-mix(in srgb,var(--cast-voice) 18%,#a48970);padding:13px;background:linear-gradient(133deg,var(--m-surface-top),var(--m-surface-bottom));color:#261b22;box-shadow:0 11px 25px #0008;}\n.ss-cast-design .r-folio-border{padding:16px;display:grid;grid-template-columns:31% minmax(0,1fr);gap:16px;align-items:center;border:3px double #5c4b40;outline:1px solid #f9e9d1;outline-offset:3px;min-height:188px;}\n.ss-cast-design .r-folio-art{height:160px;overflow:hidden;clip-path:ellipse(49% 48% at 50% 50%);background:radial-gradient(circle,#7c665e,#2c2429);border:2px solid #6d5648;}\n.ss-cast-design .r-folio-art img{object-fit:cover;object-position:center 14%;filter:sepia(.12);}\n.ss-cast-design .r-folio-script{min-width:0;text-align:center;}\n.ss-cast-design .r-folio-rule{font:20px Georgia,serif;color:#705642;}\n.ss-cast-design .r-folio-script h3{font:700 21px Georgia,serif;letter-spacing:.035em;color:#2b1d27;margin:0;}\n.ss-cast-design .r-folio-script small{display:block;font:700 9px Georgia,serif;letter-spacing:.16em;text-transform:uppercase;color:#6c4d4a;margin:3px 0 10px;}\n.ss-cast-design .r-folio-quote{padding:9px 10px;background:linear-gradient(145deg,var(--m-quote-top),var(--m-quote-bottom) 82%);border:1px solid #85716a;box-shadow:2px 3px 0 #0002;text-align:left;}\n/* MECHA HUD · an armored angular telemetry console, rather than chat card. */\n.ss-cast-design .r-mecha{--m-surface-top:color-mix(in srgb,var(--cast-voice) 8%,#171c20);--m-surface-bottom:color-mix(in srgb,var(--cast-voice) 6%,#101519);--m-edge:color-mix(in srgb,var(--cast-voice) 44%,#b6c5cb);padding:12px 16px 14px;background:linear-gradient(145deg,var(--m-surface-top),var(--m-surface-bottom) 74%);clip-path:polygon(0 15px,25px 0,100% 0,100% calc(100% - 16px),calc(100% - 26px) 100%,0 100%);border-top:3px solid color-mix(in srgb,var(--m-edge) 85%,#eee);box-shadow:inset 0 0 0 4px #ffffff08;}\n.ss-cast-design .r-mecha-status{display:flex;justify-content:space-between;gap:8px;align-items:center;padding-bottom:8px;border-bottom:2px solid color-mix(in srgb,var(--m-edge) 55%,#444);font:700 9px ui-monospace,monospace;letter-spacing:.08em;color:var(--m-copy);}\n.ss-cast-design .r-mecha-status b{color:var(--m-edge);}\n.ss-cast-design .r-mecha-body{display:grid;grid-template-columns:121px minmax(0,1fr);gap:13px;align-items:center;padding-top:12px;}\n.ss-cast-design .r-mecha-optic{height:146px;display:grid;place-items:center;background:radial-gradient(circle,var(--m-soft),#11161b 70%);clip-path:polygon(20% 0,80% 0,100% 22%,100% 78%,80% 100%,20% 100%,0 78%,0 22%);padding:5px;}\n.ss-cast-design .r-mecha-reticle{height:100%;width:100%;background:repeating-linear-gradient(0deg,transparent 0 9px,#fff1 10px 11px);border:1px solid var(--m-edge);}\n.ss-cast-design .r-mecha-reticle img{object-fit:cover;object-position:center 14%;}\n.ss-cast-design .r-mecha-speech{padding:11px 8px;border-block:1px solid color-mix(in srgb,var(--m-edge) 50%,transparent);font:500 12px ui-monospace,monospace;}\n.ss-cast-design .r-mecha-speech small{display:block;margin-top:12px;color:var(--m-edge);font:700 8px ui-monospace,monospace;}\n/* TERMINAL CONSOLE · shell window with phosphor text and true code pane. */\n.ss-cast-design .r-terminal{--m-surface-top:color-mix(in srgb,var(--cast-voice) 4%,#111811);--m-surface-bottom:#080b09;--m-edge:color-mix(in srgb,var(--cast-voice) 30%,#a1cbaa);background:linear-gradient(160deg,var(--m-surface-top),var(--m-surface-bottom));border:1px solid #5e645e;border-radius:5px;overflow:hidden;box-shadow:0 10px 24px #0009;font-family:ui-monospace,monospace;}\n.ss-cast-design .r-terminal-header{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#25292a;padding:8px 11px;color:#c6d6cb;font:500 10px ui-monospace,monospace;border-bottom:1px solid #525e56;}\n.ss-cast-design .r-terminal-lights{display:flex;gap:5px;}\n.ss-cast-design .r-terminal-lights i{width:8px;height:8px;border-radius:50%;background:#cf665d;}\n.ss-cast-design .r-terminal-lights i:nth-child(2){background:#dbc76f;}\n.ss-cast-design .r-terminal-lights i:nth-child(3){background:#75b88e;}\n.ss-cast-design .r-terminal-content{display:grid;grid-template-columns:91px minmax(0,1fr);gap:15px;align-items:center;padding:14px;}\n.ss-cast-design .r-terminal-pfp{height:110px;padding:3px;border:1px dashed #6c8575;background:#14211a;overflow:hidden;}\n.ss-cast-design .r-terminal-pfp img{object-fit:cover;object-position:center 17%;}\n.ss-cast-design .r-terminal-log{font:11px/1.6 ui-monospace,monospace;}\n.ss-cast-design .r-terminal-prompt{display:block;color:color-mix(in srgb,var(--cast-voice) 25%,#c5e9cd);font:600 10px ui-monospace,monospace;margin-bottom:7px;}\n.ss-cast-design .r-terminal-cursor{color:#93e5ab;font-size:12px;}\n/* CINEMATIC BLEED · widescreen matte and atmospheric rim, minimal chrome. */\n.ss-cast-design .r-cinema{--m-surface-top:color-mix(in srgb,var(--cast-voice) 15%,#1a1118);--m-surface-bottom:#050409;--m-edge:color-mix(in srgb,var(--cast-voice) 35%,#d3bfce);min-height:245px;background:radial-gradient(ellipse at 26% 45%,var(--m-surface-top),var(--m-surface-bottom) 74%);overflow:hidden;display:grid;grid-template-columns:45% minmax(0,1fr);align-items:center;border-top:12px solid #020104;border-bottom:12px solid #020104;}\n.ss-cast-design .r-cinema-sheen{position:absolute;inset:0;background:linear-gradient(100deg,transparent 30%,#040309bb 65%);pointer-events:none;}\n.ss-cast-design .r-cinema-figure{height:224px;position:relative;z-index:1;mask-image:linear-gradient(to right,#000 65%,transparent);}\n.ss-cast-design .r-cinema-caption{position:relative;z-index:2;padding:22px 24px 18px 2px;text-shadow:0 2px 8px #000;}\n.ss-cast-design .r-cinema-caption span{display:block;font:700 10px system-ui,sans-serif;letter-spacing:.17em;text-transform:uppercase;color:color-mix(in srgb,var(--m-edge) 40%,#f5eff8);margin-bottom:12px;}\n.ss-cast-design .r-cinema-caption [data-swarm-cast-dialogue]{font:500 14px/1.5 Georgia,serif;}\n/* Component-width safeguards: preserve silhouettes, keep readable captions. */\n@container (max-width:370px){\n.ss-cast-design .r-vn-hero{min-height:245px;padding-inline:4px;}.ss-cast-design .r-vn-stage{inset:14px 8px 48px;}.ss-cast-design .r-vn-light{inset:18px 22px 66px 84px;}.ss-cast-design .r-vn-figure{height:198px;width:140px;left:5px;bottom:54px;}.ss-cast-design .r-vn-script{padding:18px 10px 12px 123px;min-height:78px;}.ss-cast-design .r-vn-speaker{left:118px;max-width:calc(100% - 128px);}\n.ss-cast-design .r-popout{grid-template-columns:30% minmax(0,1fr);min-height:220px;}.ss-cast-design .r-popout-figure{height:199px;margin-right:-18px;}.ss-cast-design .r-popout-note{padding:18px 10px 12px 20px;transform:rotate(-.8deg);}\n.ss-cast-design .r-angle{grid-template-columns:28% minmax(0,1fr);min-height:205px;}.ss-cast-design .r-angle-swash{left:82px;right:14px;top:20px;bottom:18px;}.ss-cast-design .r-angle-art{height:205px;}.ss-cast-design .r-angle-panel{margin-left:-12px;padding:18px 14px 17px 24px;min-height:132px;}\n.ss-cast-design .r-badge-plastic{padding-inline:10px;}.ss-cast-design .r-badge-main{grid-template-columns:70px minmax(0,1fr);}.ss-cast-design .r-badge-info strong{font-size:15px;}\n.ss-cast-design .r-standee{grid-template-columns:33% minmax(0,1fr);}.ss-cast-design .r-standee-art{height:205px;}.ss-cast-design .r-standee-dialogue{padding:18px 10px 12px 10px;min-height:124px;}.ss-cast-design .r-standee-window{padding:15px 10px 12px;}\n.ss-cast-design .r-mecha-body{grid-template-columns:80px minmax(0,1fr);gap:7px;}.ss-cast-design .r-mecha-optic{height:115px;}\n.ss-cast-design .r-comms-body,.ss-cast-design .r-terminal-content{grid-template-columns:67px minmax(0,1fr);gap:10px;}.ss-cast-design .r-comms-screen,.ss-cast-design .r-terminal-pfp{height:96px;}\n.ss-cast-design .r-folio{padding:8px;}.ss-cast-design .r-folio-border{grid-template-columns:25% minmax(0,1fr);gap:8px;padding:10px;}.ss-cast-design .r-folio-art{height:132px;}.ss-cast-design .r-folio-script h3{font-size:17px;}\n.ss-cast-design .r-cinema{grid-template-columns:36% minmax(0,1fr);}.ss-cast-design .r-cinema-caption{padding-right:12px;}\n}\n\n.ss-cast-design{display:block;max-width:100%;width:min(100%,var(--cast-stage-width,560px));box-sizing:border-box;margin:12px auto;line-height:normal;--cast-voice:var(--lumiverse-prose-dialogue,#b9b2bf);--cast-color:color-mix(in srgb,var(--cast-voice) 30%,#b6afbb);--cast-border:color-mix(in srgb,var(--cast-color) 42%,transparent);--cast-subtle:color-mix(in srgb,var(--cast-color) 12%,transparent);--cast-glow:color-mix(in srgb,var(--cast-color) 26%,transparent);--bg-page:#15151b;--bg-card:#191820;--text-main:var(--lumiverse-text,#f6f1f7);--text-muted:#c8bfce;--text-paragraph:inherit;--speaker:var(--lumiverse-prose-dialogue,inherit);--quote-size:15px;--image-size:210px;--look-accent:var(--cast-color);overflow-wrap:anywhere;container-type:inline-size;}\n.ss-cast-design *{box-sizing:border-box;min-width:0}\n.ss-cast-design [data-cast-asset]{max-width:100%;}\n/* Only an explicitly enabled crop overrides the source preset's focal point.\n   The high-specificity, !important position wins original donated rules like\n   .cyber-avatar-box img { object-position:25% 10% } without changing defaults. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] [data-cast-asset]{object-position:var(--cast-crop-x,50%) var(--cast-crop-y,20%)!important;scale:var(--cast-crop-scale,1);}\n/* Crop belongs to the image bay, not the standee's full painted page. */\n.ss-cast-design[data-cast-crop-enabled=\"true\"] :has(> [data-cast-asset]){overflow:clip;}\n.ss-cast-design [data-swarm-cast-dialogue]{overflow-wrap:anywhere;white-space:normal;min-width:0;font-size:var(--cast-dialogue-size,inherit);}\n.ss-cast-design .cast-look{max-width:100%;margin:0 auto;}\n.ss-cast-design .mooncut img{width:var(--image-size);height:auto;display:block;}\n.ss-cast-design .manga .manga-photo img,.ss-cast-design .polaroid .photo img{width:100%;height:100%;object-fit:cover;}\n.ss-cast-design [hidden]{display:none!important}\n.ss-cast-design{overflow-x:clip}\n.ss-cast-design .cinematic-cutscene{height:auto;min-height:140px;padding-top:14px;padding-bottom:14px}\n.ss-cast-design .cinematic-content{padding-top:10px;padding-bottom:10px}\n.ss-cast-design .manga .quoted{color:var(--speaker)}\n.ss-cast-design .polaroid .quoted{color:var(--speaker)}\n.ss-cast-design .moonlit .quoted{color:var(--speaker)}\n.ss-cast-design :is(.overlap-vn-stage,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.tag-lanyard-card,.tag-chamfered-card,.tag-slide-mount-card,.persona-card,.cyber-hud-card,.manga-panel-card,.cinematic-cutscene,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.manga-sfx-card,.versus-select-card,.vhs-sub-card,.synth-stage,.editorial-dissolve-card,.gothic-card,.cockpit-hud-card,.manga-panel-box,.terminal-console-card,.lookbook-card,.open-horizon-card,.bleed-letterbox-card,.shonen-burst-card,.tarot-arch-card,.washi-scrap-card){margin:8px auto;}\n@container (max-width:350px){.ss-cast-design .overlap-popout-card,.ss-cast-design .overlap-angled-card,.ss-cast-design .square-editorial-card,.ss-cast-design .square-tech-card,.ss-cast-design .square-manga-card,.ss-cast-design .tag-lanyard-body,.ss-cast-design .tag-chamfered-card,.ss-cast-design .tag-slide-mount-card,.ss-cast-design .persona-card,.ss-cast-design .cyber-hud-card,.ss-cast-design .manga-panel-card,.ss-cast-design .editorial-quote-card,.ss-cast-design .vn-standee-card,.ss-cast-design .editorial-dissolve-card,.ss-cast-design .gothic-card,.ss-cast-design .cockpit-hud-body,.ss-cast-design .manga-panel-box,.ss-cast-design .terminal-body,.ss-cast-design .lookbook-card,.ss-cast-design .bleed-letterbox-card,.ss-cast-design .shonen-burst-card,.ss-cast-design .washi-scrap-card{grid-template-columns:1fr;flex-direction:column;gap:10px;text-align:center;}\n.ss-cast-design .manga .manga-core{grid-template-columns:100px minmax(0,1fr)}.ss-cast-design .polaroid{grid-template-columns:112px minmax(0,1fr);gap:12px}\n.ss-cast-design .overlap-popout-body,.ss-cast-design .overlap-angled-banner{padding:12px 16px}.ss-cast-design .editorial-dissolve-figure,.ss-cast-design .gothic-figure-pane,.ss-cast-design .cockpit-avatar-pane{max-height:160px}}\n\n.ss-cast-quick-picker{\n  --cq-bg:var(--lumiverse-surface-raised,var(--lumiverse-surface,var(--lumiverse-fill,#1c1a22)));\n  --cq-field:color-mix(in srgb,var(--cq-text) 6%,var(--cq-bg));\n  --cq-text:var(--lumiverse-text,#f3edf3);\n  --cq-muted:var(--lumiverse-text-muted,#afa6b3);\n  --cq-border:var(--lumiverse-border,#59515d);\n  --cq-accent:var(--lumiverse-accent,var(--lumiverse-primary,#b8a6c5));\n  position:fixed;z-index:2147482000;display:flex;flex-direction:column;gap:0;\n  width:min(306px,calc(100vw - 16px));max-height:min(445px,calc(100dvh - 16px));\n  padding:12px;border:1px solid var(--cq-border);border-radius:12px;\n  background:var(--cq-bg);color:var(--cq-text);box-shadow:0 18px 45px #0009;\n  font:12px/1.5 system-ui,sans-serif;isolation:isolate;\n}\n.ss-cast-quick-picker *{box-sizing:border-box}\n.ss-cast-quick-picker [hidden]{display:none!important}\n.ss-cast-quick-picker header{display:flex;justify-content:space-between;align-items:center;gap:9px;margin:0;padding:0;color:var(--cq-text);background:none;border:0;position:static;min-height:0}\n.ss-cast-quick-picker header strong{font:600 13px/1.3 system-ui,sans-serif}\n.ss-cast-quick-close{border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);cursor:pointer;font-size:19px;line-height:23px;height:27px;width:29px}\n.ss-cast-quick-picker p{margin:4px 0 9px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-tabs{display:grid;grid-template-columns:1fr 1fr;gap:3px;margin:10px 0;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--cq-text) 5%,var(--cq-bg));border:1px solid var(--cq-border)}\n.ss-cast-quick-tab{border:0;border-radius:6px;background:transparent;color:var(--cq-muted);padding:6px;font-weight:650;cursor:pointer}\n.ss-cast-quick-tab[aria-selected=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cq-accent) 32%,var(--cq-border))}\n.ss-cast-quick-panel{min-height:0;display:flex;flex-direction:column;overflow:hidden;flex:1 1 auto}\n.ss-cast-quick-filter-row{display:flex;gap:6px;align-items:flex-start}\n.ss-cast-quick-filter-row select{min-width:0;flex:1}\n.ss-cast-quick-search-toggle{width:35px;height:33px;flex:0 0 35px;display:grid;place-items:center;border:1px solid var(--cq-border);background:var(--cq-field);border-radius:7px;color:var(--cq-text);cursor:pointer}\n.ss-cast-quick-search-toggle[aria-expanded=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg))}\n.ss-cast-quick-position{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 8px;font-size:10px;color:var(--cq-muted)}\n.ss-cast-quick-position-choices{display:flex;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--cq-border);background:var(--cq-field)}\n.ss-cast-quick-position-choices button{padding:5px 8px;border:0;background:transparent;color:var(--cq-muted);border-radius:5px;cursor:pointer;font-size:10px}\n.ss-cast-quick-position-choices button[aria-pressed=true]{background:color-mix(in srgb,var(--cq-accent) 20%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-bottom{display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--cq-border);margin-top:8px;padding-top:7px}\n.ss-cast-quick-open-member{display:flex;align-items:center;justify-content:center;gap:7px;min-height:29px;border:1px solid var(--cq-border);border-radius:7px;background:var(--cq-field);color:var(--cq-text);font-size:11px;cursor:pointer}\n.ss-cast-quick-open-member:hover{border-color:var(--cq-accent)}\n.ss-cast-quick-picker select,.ss-cast-quick-picker input[type=search]{width:100%;border:1px solid var(--cq-border);background:var(--cq-field);color:var(--cq-text);border-radius:7px;padding:7px 9px;margin-bottom:7px;outline-offset:2px}\n.ss-cast-quick-picker select:focus-visible,.ss-cast-quick-picker input:focus-visible,.ss-cast-quick-picker button:focus-visible{outline:2px solid var(--cq-accent);outline-offset:2px}\n.ss-cast-quick-list{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;gap:2px;padding-right:2px}\n.ss-cast-quick-choice{display:flex;gap:9px;align-items:center;min-height:32px;text-align:left;background:none;color:var(--cq-text);border:1px solid transparent;border-radius:7px;padding:5px 7px;cursor:pointer;font:12px/1.3 system-ui,sans-serif}\n.ss-cast-quick-choice:hover,.ss-cast-quick-choice:focus-visible{background:color-mix(in srgb,var(--cq-accent) 9%,var(--cq-bg));border-color:color-mix(in srgb,var(--cq-accent) 28%,var(--cq-border))}\n.ss-cast-quick-choice[aria-current=true]{background:color-mix(in srgb,var(--cq-accent) 15%,var(--cq-bg));color:var(--cq-text)}\n.ss-cast-quick-check{display:grid;place-items:center;flex:0 0 17px;width:17px;height:17px;border-radius:5px;color:var(--cq-muted);background:var(--cq-field);border:1px solid var(--cq-border);font-size:12px}\n.ss-cast-quick-choice[aria-current=true] .ss-cast-quick-check{background:color-mix(in srgb,var(--cq-accent) 30%,var(--cq-bg));color:var(--cq-text);border-color:var(--cq-accent)}\n.ss-cast-quick-status{margin:7px 0 0!important;min-height:0;color:var(--cq-muted)!important}\n.ss-cast-quick-crop{gap:7px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}\n.ss-cast-quick-toggle{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;cursor:pointer}\n.ss-cast-quick-toggle input{accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-well{position:relative;width:100%;height:142px;flex:0 0 142px;overflow:hidden;border:1px solid var(--cq-border);border-radius:10px;background:radial-gradient(ellipse at 50% 40%,color-mix(in srgb,var(--cq-accent) 12%,transparent),transparent 72%),repeating-conic-gradient(color-mix(in srgb,var(--cq-text) 4%,transparent) 0 25%,transparent 0 50%) 50% / 16px 16px,var(--cq-field);touch-action:none;cursor:grab;user-select:none;isolation:isolate}\n.ss-cast-quick-crop-well[data-enabled=false]{cursor:default}\n.ss-cast-quick-crop-well:active[data-enabled=true]{cursor:grabbing}\n.ss-cast-quick-crop-well img{display:block;width:100%;height:100%;object-fit:cover;object-position:var(--cast-quick-x,50%) var(--cast-quick-y,20%);transform:scale(var(--cast-quick-zoom,1));transform-origin:center center;pointer-events:none}\n.ss-cast-quick-crop-well small{position:absolute;bottom:5px;left:50%;transform:translateX(-50%);padding:3px 6px;border-radius:4px;background:#0008;color:#fff;font-size:9px;letter-spacing:.09em;white-space:nowrap;pointer-events:none}\n.ss-cast-quick-crop-fields{display:grid;gap:6px}\n.ss-cast-quick-crop-field{display:grid;gap:2px;font-size:10px;color:var(--cq-text)}\n.ss-cast-quick-crop-field>span{display:flex;justify-content:space-between;gap:8px}\n.ss-cast-quick-crop-field output{color:var(--cq-muted);font-variant-numeric:tabular-nums}\n.ss-cast-quick-crop-field input{width:100%;margin:0;accent-color:var(--cq-accent)}\n.ss-cast-quick-crop-field input:disabled{opacity:.42}\n.ss-cast-quick-crop-actions{display:flex;justify-content:flex-end}\n.ss-cast-quick-reset{border:1px solid var(--cq-border);color:var(--cq-text);background:var(--cq-field);padding:5px 9px;border-radius:7px;cursor:pointer;font-size:11px}\n\n.ss-cast-design .atelier-curated .photo{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;}\n.ss-cast-design .atelier-curated .scene-shade{position: absolute;\n  inset: 0;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .stage.world{background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  position: relative;}\n.ss-cast-design .atelier-curated .corner-cinematic{min-height: 360px;\n  position: relative;\n  isolation: isolate;\n  padding: 38px 34px 20px;\n  display: grid;\n  align-items: end;\n  background: radial-gradient(ellipse at 42% 57%, #c49b9a24, transparent 65%);}\n.ss-cast-design .atelier-curated .corner-doodle{position: absolute;\n  left: 8%;\n  top: 3%;\n  transform: rotate(-9deg);\n  color: #ddc1aa8d;\n  font: italic 18px Georgia, serif;}\n.ss-cast-design .atelier-curated .corner-page{position: relative;\n  min-height: 285px;\n  width: 96%;\n  margin: 10px auto 4px;\n  transform: rotate(-3deg);\n  background: linear-gradient(135deg, #f0dab7, #dbbc9b 72%, #b88f7e);\n  box-shadow: 12px 18px 0 #0003, 5px 10px 18px #0007;\n  clip-path: polygon(0 0, calc(100% - 57px) 0, 100% 57px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-page:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(180deg, transparent 0 29px, #9b766a22 30px 31px);\n  opacity: .75;}\n.ss-cast-design .atelier-curated .corner-fold{position: absolute;\n  right: 0;\n  top: 0;\n  width: 57px;\n  height: 57px;\n  background: linear-gradient(142deg, #c49b86, #f2d9b8);\n  clip-path: polygon(0 0, 0 100%, 100% 100%);}\n.ss-cast-design .atelier-curated .corner-tape{position: absolute;\n  z-index: 4;\n  left: 10%;\n  top: -14px;\n  width: 88px;\n  height: 23px;\n  background: #e6e1c499;\n  border-inline: 1px dashed #fff8;\n  transform: rotate(9deg);}\n.ss-cast-design .atelier-curated .corner-heading{position: absolute;\n  z-index: 1;\n  left: 9%;\n  top: 26px;\n  transform: rotate(-1deg);\n  font: italic 25px Georgia, serif;\n  color: #503a41;}\n.ss-cast-design .atelier-curated .corner-heading small{display: block;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #805c59;\n  margin-top: 7px;}\n.ss-cast-design .atelier-curated .corner-sprite{position: absolute;\n  z-index: 3;\n  right: 5%;\n  bottom: 0;\n  width: 45%;\n  height: 307px;\n  transform: rotate(4deg);\n  filter: drop-shadow(-10px 9px 7px #0006);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .corner-mini{position: relative;\n  z-index: 5;\n  width: 75%;\n  margin: 137px 0 15px 5%;\n  padding: 16px 20px 17px;\n  background: linear-gradient(145deg, #ffe4cf, #f1bfc0 70%, #e3aab4);\n  color: #382730;\n  box-shadow: 4px 7px 0 #8e6a6252, 9px 13px 10px #0003;\n  transform: rotate(3deg);\n  clip-path: polygon(0 0, calc(100% - 17px) 0, 100% 17px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-curated .corner-mini:before{content: \"✦\";\n  position: absolute;\n  right: 13px;\n  top: 12px;\n  font-size: 16px;\n  color: #b67d7d;}\n.ss-cast-design .atelier-curated .corner-mini-label{font: 900 10px ui-monospace, monospace;\n  letter-spacing: .04em;\n  text-transform: uppercase;\n  color: #633e50;\n  margin: 0 18px 7px 0;}\n.ss-cast-design .atelier-curated .corner-mini .quote{color: color-mix(in srgb, var(--atelier-voice) 36%, #352638);\n  font-size: 12px;\n  line-height: 1.52;\n  font-weight: 700;}\n.ss-cast-design .atelier-curated .corner-mini-stamp{font: 9px ui-monospace, monospace;\n  color: #6e4e58;\n  letter-spacing: .1em;\n  margin-top: 11px;}\n.ss-cast-design .atelier-curated .corner-page-mark{position: absolute;\n  left: 7%;\n  bottom: 8px;\n  font: italic 15px Georgia, serif;\n  color: #77535a;}\n.ss-cast-design .atelier-curated .angle-cinematic{min-height: 346px;\n  position: relative;\n  isolation: isolate;\n  overflow: hidden;\n  background: #090a0e;}\n.ss-cast-design .atelier-curated .angle-cinematic:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: repeating-linear-gradient(119deg, transparent 0 29px, #fff1 30px 32px, transparent 33px 53px);}\n.ss-cast-design .atelier-curated .angle-blade{position: absolute;\n  z-index: 1;\n  left: -5%;\n  top: 24px;\n  width: 112%;\n  height: 255px;\n  background: color-mix(in srgb, var(--atelier-voice) 75%, #f1e9e1);\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);\n  transform: rotate(-3deg);}\n.ss-cast-design .atelier-curated .angle-blade:before{content: \"\";\n  position: absolute;\n  inset: 12px;\n  background: #090a0f;\n  clip-path: polygon(0 18%, 68% 0, 99% 33%, 89% 61%, 21% 100%, 0 81%);}\n.ss-cast-design .atelier-curated .angle-noise{position: absolute;\n  z-index: 1;\n  top: 62px;\n  left: 7%;\n  color: #ffffff22;\n  font: 900 90px/.9 system-ui;\n  letter-spacing: -.09em;\n  transform: rotate(-11deg);}\n.ss-cast-design .atelier-curated .angle-sprite{position: absolute;\n  z-index: 3;\n  right: 3%;\n  bottom: 0;\n  width: 40%;\n  height: 325px;\n  filter: drop-shadow(-9px 6px 0 #000d);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .angle-number{position: absolute;\n  z-index: 4;\n  top: 27px;\n  left: 5%;\n  padding: 5px 10px;\n  background: #eee7e5;\n  color: #18141b;\n  font: 900 12px ui-monospace, monospace;\n  transform: rotate(-6deg);}\n.ss-cast-design .atelier-curated .angle-label{position: absolute;\n  z-index: 4;\n  left: 8%;\n  top: 91px;\n  transform: rotate(-5deg);\n  color: #f6edf2;\n  font: 900 12px ui-monospace, monospace;\n  letter-spacing: .13em;\n  text-transform: uppercase;\n  text-shadow: 0 2px #000;}\n.ss-cast-design .atelier-curated .angle-speech{position: relative;\n  z-index: 5;\n  width: 78%;\n  margin: 178px auto 40px 2%;\n  padding: 23px 17% 24px 24px;\n  transform: rotate(-4deg);\n  background: #f2e5df;\n  clip-path: polygon(0 10%, 89% 0, 100% 30%, 93% 88%, 9% 100%, 0 81%);\n  box-shadow: 7px 8px 0 #000;\n  min-height: 93px;}\n.ss-cast-design .atelier-curated .angle-speech:before{content: \"\";\n  position: absolute;\n  left: 11px;\n  top: 17px;\n  height: 4px;\n  width: 52px;\n  background: color-mix(in srgb, var(--atelier-voice) 78%, #070912);}\n.ss-cast-design .atelier-curated .angle-speech .quote{color: #191521;\n  font-size: 14px;\n  font-weight: 800;\n  line-height: 1.48;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content: \"“\";\n  color: color-mix(in srgb, var(--atelier-voice) 70%, #1e1721);\n  font-size: 22px;}\n.ss-cast-design .atelier-curated .angle-corner-mark{position: absolute;\n  z-index: 6;\n  right: 2%;\n  bottom: 16px;\n  background: var(--atelier-voice);\n  color: #0b0c12;\n  padding: 5px 8px;\n  font: 900 10px ui-monospace, monospace;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .vn{min-height: 345px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .vn .scene-shade{background: linear-gradient(180deg, transparent 40%, #030408e0 80%, #030408 100%);}\n.ss-cast-design .atelier-curated .vn-top{position: absolute;\n  top: 18px;\n  left: 18px;\n  padding: 5px 9px;\n  background: #0d0f1999;\n  border-left: 2px solid var(--atelier-voice);\n  color: #dfd8dc;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .16em;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .vn-actor{left: 6%;\n  bottom: 0;\n  height: 320px;\n  width: 32%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .vn-script{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 4;\n  padding: 18px 24px 22px 34%;\n  background: linear-gradient(180deg, transparent, #080910f2 26%, #05060bee);\n  border-top: 1px solid #ffffff26;}\n.ss-cast-design .atelier-curated .vn-name{display: block;\n  font: 800 12px ui-monospace, monospace;\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-curated .vn-name small{color: #8c8290;\n  font-weight: 500;\n  margin-left: 8px;\n  font-size: 10px;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f7eff3;\n  text-shadow: 0 1px 3px #000;}\n.ss-cast-design .atelier-curated .afterglow-cinema{min-height: 352px;\n  overflow: hidden;\n  border-top: 13px solid #030508;\n  border-bottom: 13px solid #030508;\n  box-shadow: 0 16px 23px #000a;}\n.ss-cast-design .atelier-curated .afterglow-cinema .scene-shade{background: linear-gradient(90deg, #02040a7c, transparent 65%), linear-gradient(0deg, #020205ed, #06090a55 31%, transparent 68%);}\n.ss-cast-design .atelier-curated .afterglow-kicker{position: absolute;\n  top: 18px;\n  left: 19px;\n  color: #f7d2b3;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .15em;\n  text-shadow: 0 1px 3px #000;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 6%;\n  bottom: 0;\n  height: 300px;\n  width: 36%;\n  z-index: 2;\n  position: absolute;\n  filter: drop-shadow(5px 9px 9px #000e);}\n.ss-cast-design .atelier-curated .postcard-original{min-height: 360px;\n  padding: 18px;\n  background: linear-gradient(145deg, #eacfa6, #bba181);\n  box-shadow: 0 12px 24px #0008;\n  transform: rotate(-1deg);\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-original:before{content: \"\";\n  position: absolute;\n  inset: 8px;\n  border: 1px solid #8e7667;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{position: absolute;\n  inset: 18px 18px 107px;\n  border: 7px solid #eee0be;\n  box-shadow: 0 5px 10px #0003;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(0deg, #12101d91, transparent 65%);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-stamp{position: absolute;\n  z-index: 3;\n  right: 29px;\n  top: 29px;\n  background: #f7e9bf;\n  color: #65535b;\n  border: 3px dotted #bcb099;\n  padding: 8px;\n  font: 800 10px Georgia, serif;\n  transform: rotate(8deg);}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 5%;\n  bottom: 22px;\n  height: 290px;\n  width: 38%;\n  z-index: 3;\n  position: absolute;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-date{position: absolute;\n  bottom: 19px;\n  left: 16px;\n  color: #695665;\n  font: italic 18px Georgia, serif;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .rain{min-height: 348px;\n  overflow: hidden;}\n.ss-cast-design .atelier-curated .rain .scene-shade{background: linear-gradient(180deg, #09121a88, #05080eeb);}\n.ss-cast-design .atelier-curated .rain-frame{position: absolute;\n  inset: 0;\n  border: 1px solid #ffffff1a;\n  background: repeating-linear-gradient(90deg, transparent 0 120px, #ffffff0d 121px 122px);\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .rain-number{position: absolute;\n  top: 16px;\n  left: 16px;\n  z-index: 4;\n  padding: 5px 8px;\n  background: #0a111a;\n  color: #7ab8e0;\n  border: 1px solid #234157;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .13em;}\n.ss-cast-design .atelier-curated .rain-actor{right: 8%;\n  bottom: 0;\n  height: 300px;\n  width: 34%;\n  z-index: 2;\n  position: absolute;}\n.ss-cast-design .atelier-curated .film{min-height: 350px;\n  background: #080709;\n  overflow: hidden;\n  position: relative;}\n.ss-cast-design .atelier-curated .film-strip{display: flex;\n  gap: 10px;\n  padding: 18px 12px;\n  position: absolute;\n  inset: 0;\n  background: #050406;}\n.ss-cast-design .atelier-curated .film-cell{flex: 1;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  border: 4px solid #141118;\n  border-radius: 2px;\n  filter: contrast(1.1) brightness(.85);\n  position: relative;}\n.ss-cast-design .atelier-curated .film-cell:after{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(180deg, transparent 40%, #000c);}\n.ss-cast-design .atelier-curated .film-index{position: absolute;\n  top: 24px;\n  left: 20px;\n  z-index: 4;\n  color: #d1b490;\n  font: 800 9px ui-monospace, monospace;\n  letter-spacing: .14em;}\n.ss-cast-design .atelier-curated .film-actor{left: 12%;\n  bottom: 0;\n  height: 310px;\n  width: 32%;\n  z-index: 3;\n  position: absolute;\n  filter: drop-shadow(4px 8px 12px #000);}\n.ss-cast-design .atelier-curated .afterglow-letterbox{min-height: 338px;\n  position: relative;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before,.ss-cast-design .atelier-curated .afterglow-letterbox:after{content: \"\";\n  position: absolute;\n  left: 0;\n  right: 0;\n  height: 38px;\n  background: #090a0f;\n  z-index: 4;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:before{top: 0;}\n.ss-cast-design .atelier-curated .afterglow-letterbox:after{bottom: 0;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{left: 5%;\n  bottom: 26px;\n  width: 30%;\n  height: 285px;\n  position: absolute;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comicbw{min-height: 338px;\n  position: relative;\n  overflow: hidden;\n  filter: grayscale(1);}\n.ss-cast-design .atelier-curated .comic-world{position: absolute;\n  inset: 0;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: grayscale(1) contrast(1.15) brightness(.92);}\n.ss-cast-design .atelier-curated .comic-world:before{content: \"\";\n  position: absolute;\n  inset: 0;\n  background: radial-gradient(#fff3 0.8px, transparent 1px);\n  background-size: 5px 5px;\n  mix-blend-mode: multiply;\n  opacity: .45;}\n.ss-cast-design .atelier-curated .comic-frame{position: absolute;\n  inset: 16px;\n  border: 6px solid #0d0e13;\n  box-shadow: 0 0 0 2px #f5f5f7 inset;\n  z-index: 2;\n  pointer-events: none;}\n.ss-cast-design .atelier-curated .comic-kicker{position: absolute;\n  left: 28px;\n  top: 22px;\n  z-index: 5;\n  background: #fff;\n  color: #111;\n  padding: 6px 10px;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;\n  box-shadow: 4px 4px 0 #111;}\n.ss-cast-design .atelier-curated .comic-actor{position: absolute;\n  left: 4%;\n  bottom: 0;\n  width: 28%;\n  height: 304px;\n  z-index: 3;}\n.ss-cast-design .atelier-curated .comic-burst{position: absolute;\n  right: 4%;\n  bottom: 24px;\n  z-index: 5;\n  width: 50%;\n  padding: 16px 18px;\n  background: #fff;\n  color: #111;\n  clip-path: polygon(8% 0, 100% 0, 100% 86%, 86% 100%, 0 100%, 0 12%);\n  box-shadow: 8px 8px 0 #111;}\n.ss-cast-design .atelier-curated .comic-burst .meta-name{display: block;\n  margin-bottom: 8px;\n  color: #111;\n  font: 800 10px ui-monospace, monospace;\n  letter-spacing: .12em;}\n.ss-cast-design .atelier-curated .comic-burst .quote{color: #111;\n  font-weight: 700;\n  font-size: 13px;\n  line-height: 1.45;}\n.ss-cast-design .atelier-curated .postcard-rebellion{min-height: 350px;\n  padding: 18px;\n  background: #1e1816;\n  position: relative;}\n.ss-cast-design .atelier-curated .postcard-photo-rebellion{position: absolute;\n  inset: 18px;\n  background-image: var(--world);\n  background-size: cover;\n  background-position: center;\n  filter: saturate(.9) contrast(.96);}\n.ss-cast-design .atelier-curated .postcard-rebellion:before{content: \"\";\n  position: absolute;\n  inset: 18px;\n  border: 16px solid #f1e6d8;\n  box-shadow: 0 0 0 1px #cabfad, 0 16px 24px #0008;\n  pointer-events: none;\n  z-index: 2;}\n.ss-cast-design .atelier-curated .postcard-stamp-rebellion{position: absolute;\n  top: 34px;\n  right: 34px;\n  z-index: 5;\n  background: #ede4d7;\n  color: #5a4e4c;\n  border: 1px solid #b8a898;\n  padding: 8px 10px;\n  font: 700 9px ui-monospace, monospace;\n  letter-spacing: .12em;\n  transform: rotate(5deg);}\n.ss-cast-design .atelier-curated .postcard-actor-tall{position: absolute;\n  left: 8%;\n  bottom: 20px;\n  width: 32%;\n  height: 326px;\n  z-index: 4;}\n@container  (max-width: 480px) {.ss-cast-design .atelier-curated .corner-cinematic{padding: 34px 5px 16px; min-height: 340px;}.ss-cast-design .atelier-curated .corner-page{width: 96%;}.ss-cast-design .atelier-curated .corner-heading{font-size: 22px;}.ss-cast-design .atelier-curated .corner-mini{width: 78%; padding: 13px 19px 16px 13px; margin-left: 2%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 11px;}.ss-cast-design .atelier-curated .corner-sprite{right: 0; width: 48%; height: 268px;}.ss-cast-design .atelier-curated .angle-sprite{width: 46%; height: 292px; right: 0;}.ss-cast-design .atelier-curated .angle-speech{width: 88%; padding: 20px 20% 21px 15px; margin-top: 180px;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 12px;}.ss-cast-design .atelier-curated .angle-label{top: 82px; font-size: 10px;}.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{right: 0; width: 46%; height: 285px;}.ss-cast-design .atelier-curated .postcard-original{min-height: 355px; padding: 12px;}.ss-cast-design .atelier-curated .postcard-original .postcard-photo{inset: 15px 13px 100px;}.ss-cast-design .atelier-curated .postcard-original .postcard-actor{left: 0; width: 43%; height: 276px;}.ss-cast-design .atelier-curated .rain-actor{width: 45%;}.ss-cast-design .atelier-curated .film-actor{width: 40%; left: 4%;}.ss-cast-design .atelier-curated .comic-burst{width: 62%; right: 2%;}.ss-cast-design .atelier-curated .comic-actor{width: 34%;}.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{width: 36%; height: 290px;}}\n@container  (max-width: 350px) {.ss-cast-design .atelier-curated .corner-mini{width: 83%;}.ss-cast-design .atelier-curated .corner-sprite{width: 46%;}.ss-cast-design .atelier-curated .corner-mini .quote{font-size: 10px;}.ss-cast-design .atelier-curated .angle-speech{width: 93%; padding-right: 22%;}.ss-cast-design .atelier-curated .angle-speech .quote{font-size: 11px;}.ss-cast-design .atelier-curated .vn-script{padding-left: 105px;}.ss-cast-design .atelier-curated .comic-burst .quote{font-size: 11px;}}\n.ss-cast-design .atelier-overlap .stage-canvas{position: relative;\n  height: 380px;\n  overflow: hidden;\n  background: #0e0d14;\n  display: flex;\n  align-items: flex-end;\n  justify-content: center;}\n.ss-cast-design .atelier-overlap .stage-actor{position: absolute;\n  bottom: 0;\n  height: 345px;\n  width: 44%;\n  z-index: 2;\n  pointer-events: none;\n  transition: transform .2s ease;}\n.ss-cast-design .atelier-overlap .stage-actor img{width: 100%;\n  height: 100%;\n  object-fit: contain;\n  object-position: bottom center;\n  display: block;\n  filter: drop-shadow(0 14px 24px rgba(0, 0, 0, 0.75));}\n.ss-cast-design .atelier-overlap .strip-materia{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 20px;\n  z-index: 5;\n  background: rgba(22, 20, 32, 0.65);\n  backdrop-filter: blur(20px) saturate(180%);\n  -webkit-backdrop-filter: blur(20px) saturate(180%);\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-top: 1px solid rgba(255, 255, 255, 0.32);\n  border-radius: 14px;\n  padding: 16px 20px;\n  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.15);}\n.ss-cast-design .atelier-overlap .materia-pill{display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  background: rgba(255, 255, 255, 0.08);\n  border: 1px solid rgba(255, 255, 255, 0.12);\n  padding: 3px 9px 3px 7px;\n  border-radius: 20px;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .materia-dot{width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  box-shadow: 0 0 6px var(--atelier-voice);}\n.ss-cast-design .atelier-overlap .materia-name{font: 800 10px var(--font-mono);\n  letter-spacing: .12em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .materia-expr{font: 500 10px var(--font-mono);\n  color: var(--text-faint);}\n.ss-cast-design .atelier-overlap .strip-materia .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #ffffff;\n  font-weight: 500;\n  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);}\n.ss-cast-design .atelier-overlap .strip-console{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(180deg, rgba(14, 13, 20, 0.94) 0%, #08070d 100%);\n  border-top: 2px solid var(--atelier-voice);\n  padding: 16px 26px 22px;\n  box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.7);}\n.ss-cast-design .atelier-overlap .console-tab{position: absolute;\n  left: 26px;\n  top: -26px;\n  background: var(--atelier-voice);\n  color: #080c14;\n  padding: 4px 18px 4px 14px;\n  font: 900 11px var(--font-mono);\n  letter-spacing: .15em;\n  text-transform: uppercase;\n  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 0 100%);\n  display: flex;\n  align-items: baseline;\n  gap: 8px;}\n.ss-cast-design .atelier-overlap .console-tab small{font-size: 9px;\n  font-weight: 600;\n  color: rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .strip-console .quote-render{font-size: 14px;\n  line-height: 1.52;\n  color: #f3f0f7;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-washi{position: absolute;\n  left: 24px;\n  right: 24px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(145deg, #f6ede2, #e8dbc9);\n  color: #2b2326;\n  border-radius: 4px;\n  padding: 18px 22px 16px;\n  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.55), 0 2px 4px rgba(0, 0, 0, 0.3);\n  transform: rotate(-0.75deg);}\n.ss-cast-design .atelier-overlap .washi-tape-strip{position: absolute;\n  left: 18px;\n  top: -12px;\n  width: 76px;\n  height: 22px;\n  background: rgba(220, 205, 175, 0.75);\n  border-left: 2px dashed rgba(255, 255, 255, 0.6);\n  border-right: 2px dashed rgba(255, 255, 255, 0.6);\n  transform: rotate(3deg);\n  box-shadow: 0 1px 4px rgba(0,0,0,0.15);}\n.ss-cast-design .atelier-overlap .washi-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .washi-speaker{font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #68484f;}\n.ss-cast-design .atelier-overlap .washi-stamp{font: 700 9px var(--font-mono);\n  letter-spacing: .12em;\n  color: #9c7b82;}\n.ss-cast-design .atelier-overlap .strip-washi .quote-render{font-family: var(--font-serif);\n  font-size: 14px;\n  line-height: 1.48;\n  font-style: italic;\n  font-weight: 600;\n  color: #2b2326;}\n.ss-cast-design .atelier-overlap .strip-manga{position: absolute;\n  left: 18px;\n  right: 18px;\n  bottom: 18px;\n  z-index: 5;\n  background: #ffffff;\n  color: #000000;\n  border: 3px solid #000000;\n  box-shadow: 6px 6px 0 #000000;\n  padding: 16px 22px;\n  clip-path: polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%);}\n.ss-cast-design .atelier-overlap .manga-notch{position: absolute;\n  left: 24px;\n  top: -14px;\n  width: 0;\n  height: 0;\n  border-left: 10px solid transparent;\n  border-right: 10px solid transparent;\n  border-bottom: 14px solid #000000;}\n.ss-cast-design .atelier-overlap .manga-header{display: flex;\n  align-items: baseline;\n  gap: 8px;\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .manga-name{font: 900 13px var(--font-sans);\n  letter-spacing: -.01em;\n  text-transform: uppercase;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .manga-expr{font: 700 9px var(--font-mono);\n  letter-spacing: .1em;\n  color: #555555;}\n.ss-cast-design .atelier-overlap .strip-manga .quote-render{font-size: 13px;\n  line-height: 1.45;\n  font-weight: 800;\n  color: #000000;}\n.ss-cast-design .atelier-overlap .strip-cyber{position: absolute;\n  left: 16px;\n  right: 16px;\n  bottom: 16px;\n  z-index: 5;\n  background: rgba(10, 14, 22, 0.88);\n  border: 1px solid var(--atelier-voice);\n  border-left: 4px solid var(--atelier-voice);\n  padding: 14px 18px;\n  box-shadow: 0 0 18px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .14em;\n  color: var(--atelier-voice);\n  margin-bottom: 8px;\n  padding-bottom: 4px;\n  border-bottom: 1px dashed rgba(56, 189, 248, 0.28);}\n.ss-cast-design .atelier-overlap .cyber-telemetry-status{display: flex;\n  align-items: center;\n  gap: 5px;}\n.ss-cast-design .atelier-overlap .cyber-pulse{width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  animation: cast-atelier-pulse 1.4s infinite ease-in-out;}\n@keyframes cast-atelier-pulse{\n  0%, 100% { opacity: 1; transform: scale(1); }\n  50% { opacity: 0.3; transform: scale(0.7); }\n}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.5;\n  color: #e0f2fe;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-swiss{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: #000000;\n  border-top: 1px solid #ffffff;\n  padding: 16px 28px 20px;}\n.ss-cast-design .atelier-overlap .swiss-masthead{display: flex;\n  justify-content: space-between;\n  align-items: baseline;\n  margin-bottom: 8px;}\n.ss-cast-design .atelier-overlap .swiss-name{font: 900 13px var(--font-sans);\n  letter-spacing: .18em;\n  text-transform: uppercase;\n  color: #ffffff;}\n.ss-cast-design .atelier-overlap .swiss-issue{font: 700 8px var(--font-mono);\n  letter-spacing: .18em;\n  color: #888888;}\n.ss-cast-design .atelier-overlap .strip-swiss .quote-render{font-family: var(--font-serif);\n  font-size: 15px;\n  line-height: 1.45;\n  font-style: italic;\n  color: #f5f5f5;}\n.ss-cast-design .atelier-overlap .strip-capsule{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(180deg, #252136 0%, #1a1728 100%);\n  border: 1px solid #484168;\n  border-radius: 40px;\n  padding: 14px 22px 14px 18px;\n  display: flex;\n  align-items: center;\n  gap: 16px;\n  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(0, 0, 0, 0.4);}\n.ss-cast-design .atelier-overlap .capsule-badge{width: 44px;\n  height: 44px;\n  border-radius: 50%;\n  background: var(--atelier-voice);\n  color: #0b111a;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  font: 900 16px var(--font-mono);\n  flex-shrink: 0;\n  box-shadow: 0 4px 10px var(--cast-glow);}\n.ss-cast-design .atelier-overlap .capsule-content{flex: 1;\n  min-width: 0;}\n.ss-cast-design .atelier-overlap .capsule-name{display: block;\n  font: 800 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: var(--atelier-voice);\n  margin-bottom: 2px;}\n.ss-cast-design .atelier-overlap .strip-capsule .quote-render{font-size: 13px;\n  line-height: 1.45;\n  color: #ffffff;\n  font-weight: 500;}\n.ss-cast-design .atelier-overlap .strip-docket{position: absolute;\n  left: 20px;\n  right: 20px;\n  bottom: 18px;\n  z-index: 5;\n  background: #f1ebd8;\n  color: #1e181c;\n  padding: 16px 22px 14px;\n  box-shadow: 0 10px 24px rgba(0,0,0,0.6);\n  border-radius: 2px;\n  clip-path: polygon(\n    0% 4px, 3% 0px, 8% 5px, 14% 1px, 20% 4px, 26% 0px, 32% 5px, 38% 1px, \n    44% 4px, 50% 0px, 56% 5px, 62% 1px, 68% 4px, 74% 0px, 80% 5px, 86% 1px, \n    92% 4px, 97% 0px, 100% 4px, 100% 100%, 0% 100%\n  );}\n.ss-cast-design .atelier-overlap .docket-stamp{position: absolute;\n  right: 18px;\n  top: 10px;\n  border: 2px solid #8e3b4a;\n  color: #8e3b4a;\n  font: 900 8px var(--font-mono);\n  letter-spacing: .12em;\n  padding: 2px 6px;\n  border-radius: 2px;\n  transform: rotate(4deg);}\n.ss-cast-design .atelier-overlap .docket-label{font: 800 9px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  color: #5c4749;\n  margin-bottom: 4px;}\n.ss-cast-design .atelier-overlap .strip-docket .quote-render{font-family: var(--font-mono);\n  font-size: 12.5px;\n  line-height: 1.48;\n  font-weight: 600;\n  color: #21191d;}\n.ss-cast-design .atelier-overlap .strip-origami{position: absolute;\n  left: 14px;\n  right: 14px;\n  bottom: 22px;\n  z-index: 5;\n  background: linear-gradient(135deg, #2b223c 0%, #1e182e 100%);\n  border: 1px solid #4a3c68;\n  padding: 16px 24px;\n  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.65);}\n.ss-cast-design .atelier-overlap .origami-crest{position: absolute;\n  left: 24px;\n  top: -14px;\n  background: color-mix(in srgb, var(--atelier-voice) 80%, #ffffff);\n  color: #0b0f19;\n  font: 900 10px var(--font-mono);\n  letter-spacing: .14em;\n  text-transform: uppercase;\n  padding: 4px 12px;\n  clip-path: polygon(10% 0, 100% 0, 90% 100%, 0 100%);\n  box-shadow: 0 4px 8px rgba(0,0,0,0.4);}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{font-size: 13.5px;\n  line-height: 1.5;\n  color: #f1edfb;\n  font-weight: 600;\n  margin-top: 4px;}\n.ss-cast-design .atelier-overlap .strip-cinema{position: absolute;\n  left: 0;\n  right: 0;\n  bottom: 0;\n  z-index: 5;\n  background: linear-gradient(0deg, rgba(8, 7, 12, 0.98) 0%, rgba(8, 7, 12, 0.85) 65%, transparent 100%);\n  padding: 38px 30px 24px;}\n.ss-cast-design .atelier-overlap .cinema-beam{position: absolute;\n  left: 30px;\n  right: 30px;\n  top: 24px;\n  height: 1px;\n  background: linear-gradient(90deg, transparent, var(--atelier-voice), transparent);\n  opacity: .8;}\n.ss-cast-design .atelier-overlap .cinema-meta{display: flex;\n  justify-content: space-between;\n  align-items: center;\n  font: 700 9px var(--font-mono);\n  letter-spacing: .16em;\n  color: var(--atelier-voice);\n  margin-bottom: 6px;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{font-size: 14.5px;\n  line-height: 1.55;\n  color: #ffffff;\n  font-weight: 600;\n  text-align: center;\n  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);}\n@container  (max-width: 460px) {.ss-cast-design .atelier-overlap .stage-actor{width: 58%;\n    height: 310px;}.ss-cast-design .atelier-overlap .strip-materia{left: 12px; right: 12px; bottom: 12px; padding: 12px 14px;}.ss-cast-design .atelier-overlap .strip-console{padding: 14px 18px 18px;}.ss-cast-design .atelier-overlap .strip-washi{left: 14px; right: 14px; bottom: 14px; padding: 14px 16px;}.ss-cast-design .atelier-overlap .strip-manga{left: 10px; right: 10px; bottom: 10px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cyber{left: 10px; right: 10px; bottom: 10px; padding: 10px 14px;}.ss-cast-design .atelier-overlap .strip-swiss{padding: 12px 18px 16px;}.ss-cast-design .atelier-overlap .strip-capsule{left: 10px; right: 10px; bottom: 14px; padding: 10px 14px; gap: 10px;}.ss-cast-design .atelier-overlap .capsule-badge{width: 36px; height: 36px; font-size: 13px;}.ss-cast-design .atelier-overlap .strip-docket{left: 10px; right: 10px; bottom: 12px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-origami{left: 8px; right: 8px; bottom: 14px; padding: 12px 16px;}.ss-cast-design .atelier-overlap .strip-cinema{padding: 30px 16px 18px;}.ss-cast-design .atelier-overlap .strip-cinema .cinema-beam{left: 16px; right: 16px;}.ss-cast-design .atelier-overlap .quote-render{font-size: 12px !important;}}\n/* Runtime adaptation of the submitted designs: natural-height speech, scene assets,\n   and isolated selectors. The original doctype remains the visual reference. */\n.ss-cast-design :is(.atelier-curated,.atelier-overlap){--atelier-voice:color-mix(in srgb,var(--cast-voice) 70%,#b6afbb);--font-sans:system-ui,sans-serif;--font-mono:ui-monospace,monospace;--font-serif:Georgia,serif;--text-faint:#aaa4b3;--world:var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);display:block;position:relative;isolation:isolate;color:#f5eff5;line-height:1.5;}\n.ss-cast-design .atelier-overlap .stage-canvas{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:auto;min-height:0;overflow:visible;background:none;padding:0 0 10px;}\n.ss-cast-design .atelier-overlap .stage-actor{position:relative;bottom:auto;width:min(74%,270px);height:clamp(200px,60cqw,300px);flex:none;}\n.ss-cast-design .atelier-overlap .stage-actor img{filter:drop-shadow(0 8px 12px #0006);}\n.ss-cast-design .atelier-overlap [class^=\"strip-\"]{position:relative;inset:auto;width:calc(100% - 24px);max-width:100%;margin:-43px auto 0;flex:none;min-width:0;overflow-wrap:anywhere;}\n.ss-cast-design .atelier-overlap :is(.strip-console,.strip-swiss,.strip-cinema){width:100%;}\n.ss-cast-design .atelier-overlap .strip-manga{clip-path:none;border-radius:0 9px 0 0;}\n.ss-cast-design .atelier-overlap .strip-materia{background:color-mix(in srgb,var(--atelier-voice) 10%,#161420b8);}\n.ss-cast-design .atelier-overlap .strip-docket{padding-top:24px;}\n.ss-cast-design .atelier-overlap .docket-label{padding-right:72px;}\n.ss-cast-design .atelier-overlap .quote-render{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-overlap .strip-cinema .quote-render{text-align:center;}\n.ss-cast-design .atelier-curated :where(.corner-mini) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated :where(.angle-speech) .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;overflow-wrap:anywhere;text-align:left;}\n.ss-cast-design .atelier-curated .vn-script .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .comic-burst .quote{font-size:var(--cast-dialogue-size,14px);line-height:1.5;text-align:left;}\n.ss-cast-design .atelier-curated .stage{display:flex;flex-direction:column;justify-content:flex-end;position:relative;isolation:isolate;}\n.ss-cast-design .atelier-curated .stage.world{background-color:#161419;}\n.ss-cast-design .atelier-curated :is(.vn-script,.comic-burst){position:relative;inset:auto;flex:none;}\n.ss-cast-design .atelier-curated .vn-script{margin:220px 0 0;width:100%;padding-left:28%;}\n.ss-cast-design .atelier-curated .comic-burst{align-self:flex-end;margin:205px 4% 24px 0;width:50%;clip-path:polygon(8% 0,100% 0,100% calc(100% - 16px),calc(100% - 16px) 100%,0 100%,0 16px);}\n.ss-cast-design .atelier-curated .angle-speech{clip-path:polygon(0 10px,89% 0,100% 30px,93% calc(100% - 10px),9% 100%,0 calc(100% - 16px));padding-top:30px;}\n.ss-cast-design .atelier-curated .angle-speech .quote:before{content:none;}\n.ss-cast-design .atelier-curated .corner-mini{background:linear-gradient(145deg,#ffe4cf,color-mix(in srgb,var(--atelier-voice) 24%,#f1d1c0));}\n.ss-cast-design .atelier-curated .comicbw{filter:none;}\n.ss-cast-design .atelier-curated .comic-actor img{filter:grayscale(1) contrast(1.12);}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .comic-burst{width:62%;margin-right:2%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:24%;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .corner-cinematic{padding-inline:4px;}\n .ss-cast-design .atelier-curated .angle-speech{padding-right:16%;}\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;}\n .ss-cast-design .atelier-curated .comic-burst{width:74%;}\n}\n@media(prefers-reduced-motion:reduce){.ss-cast-design .atelier-overlap .cyber-pulse{animation:none;}}\n/* Authored dialogue paint is immutable. Only switch the local material when\n   that paint would disappear on its default light/dark backing. Uncolored\n   dialogue keeps the exact original stationery and monochrome treatment. */\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap :is(.washi-speaker,.washi-stamp,.docket-label){color:#dcc4b5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .docket-stamp{color:#f3aaae;border-color:#f3aaae;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga{background:#080808;color:#fff;border-color:#f7f7f7;box-shadow:6px 6px 0 #777;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-manga :is(.manga-name,.manga-expr){color:#fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .manga-notch{border-bottom-color:#f7f7f7;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini{background:linear-gradient(145deg,color-mix(in srgb,var(--atelier-voice) 14%,#25151c),#1c1119);color:#f6e4d5;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .corner-mini :is(.corner-mini-label,.corner-mini-stamp){color:#f1ccbb;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .angle-speech{background:color-mix(in srgb,var(--atelier-voice) 12%,#110f13);box-shadow:7px 8px 0 #dfd4cf;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst{background:#090909;color:white;box-shadow:8px 8px 0 #fff;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-curated .comic-burst .meta-name{color:#fff;}\n/* Dark explicit ink gets a pale local caption field; scenery remains intact. */\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-console,.strip-swiss,.strip-cinema){background:linear-gradient(135deg,#fffcf9,#eae6e8);color:#18141b;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.materia-name,.materia-expr,.cyber-top-telemetry,.swiss-name,.swiss-issue,.capsule-name,.cinema-meta){color:#312d36;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap :is(.strip-materia,.strip-cinema) .quote-render{text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script{background:linear-gradient(180deg,#f7f1e9d9,#f7f1e9);color:#211b21;text-shadow:none;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated :is(.vn-name,.vn-name small){color:#403443;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-curated .vn-script .quote{text-shadow:none;}\n\n/* Stage blocking: actor dimensions stay independent of dialogue length,\n   but their lower edge follows the growing scenic frame. */\n.ss-cast-design .atelier-curated .vn-actor{width:46%;height:320px;top:auto;bottom:0;left:2%;}\n.ss-cast-design .atelier-curated .vn-script{margin-top:232px;padding-left:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:2%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:24px;padding-right:36%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-top{left:auto;right:18px;border-left:0;border-right:2px solid var(--atelier-voice);}\n.ss-cast-design .atelier-curated .stage>.actor{top:auto;}\n.ss-cast-design .atelier-curated .rain-actor{bottom:0;}\n.ss-cast-design .atelier-curated .film-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .comic-actor{bottom:22px;}\n.ss-cast-design .atelier-curated .afterglow-actor-letterbox{bottom:38px;}\n.ss-cast-design .atelier-curated .afterglow-cinema .afterglow-actor{bottom:0;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-photo{bottom:18px;}\n.ss-cast-design .atelier-curated .postcard-original .postcard-actor{bottom:25px;}\n.ss-cast-design .atelier-curated .postcard-rebellion .postcard-actor-tall{bottom:34px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-stamp{left:29px;right:auto;transform:rotate(-8deg);}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{left:auto;right:12%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-index{left:auto;right:20px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .afterglow-actor-letterbox{left:auto;right:5%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-actor{left:auto;right:4%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{align-self:flex-start;margin-left:4%;margin-right:0;clip-path:polygon(0 0,92% 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px));}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-kicker{left:auto;right:28px;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-rebellion .postcard-actor-tall{left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-stamp-rebellion{left:34px;right:auto;transform:rotate(-5deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:6%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-kicker{left:auto;right:19px;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .scene-shade{background:linear-gradient(270deg,#02040a7c,transparent 65%),linear-gradient(0deg,#020205ed,#06090a55 45%,transparent);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-actor{left:8%;right:auto;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .rain-number{left:auto;right:16px;}\n/* The stage's minimum height is the scenic floor, not an extra spacer\n   above every line of dialogue. Captions consume available height first;\n   only truly long speech grows the stage. The actor follows its lower edge. */\n.ss-cast-design .atelier-curated .stage :is(.vn-script,.comic-burst){margin-top:64px;}\n/* On narrow VN cards the caption spans the actor bay. Keep space for the\n   illustration and let the script expand rather than covering the face. */\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .stage .vn-script{margin-top:232px;}\n}\n/* The two graphic panels have right-hand actors in Auto. Keep readable text\n   and artwork intact when moving to the opposite side. */\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.corner-sprite,.angle-sprite){right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-sprite{transform:rotate(-4deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-heading{left:auto;right:9%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-mini{margin-left:auto;margin-right:5%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .corner-page-mark{left:auto;right:7%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{margin-left:auto;margin-right:2%;padding-left:17%;padding-right:24px;transform:rotate(4deg);clip-path:polygon(0 30px,11% 0,100% 10px,100% calc(100% - 16px),91% 100%,7% calc(100% - 10px));}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated :is(.angle-label,.angle-number,.angle-noise){left:auto;right:8%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-corner-mark{right:auto;left:2%;}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-blade{transform:scaleX(-1) rotate(-3deg);}\n.ss-cast-design[data-cast-side=\"left\"] .atelier-overlap .stage-actor{align-self:flex-start;}\n.ss-cast-design[data-cast-side=\"right\"] .atelier-overlap .stage-actor{align-self:flex-end;}\n@container (max-width:480px){\n .ss-cast-design .atelier-curated .vn-actor{width:51%;height:310px;left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-actor{left:auto;right:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .film-actor{right:4%;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .comic-burst{margin-left:2%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .afterglow-cinema .afterglow-actor{left:0;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .postcard-original .postcard-actor{right:0;}\n}\n@container (max-width:350px){\n .ss-cast-design .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design[data-cast-side=\"right\"] .atelier-curated .vn-script{padding-left:16px;padding-right:16px;}\n .ss-cast-design .atelier-curated .vn-actor{width:62%;}\n .ss-cast-design[data-cast-side=\"left\"] .atelier-curated .angle-speech{padding-left:16%;padding-right:15px;}\n}\n\n/* Each caption owns its typography, material and blocking. The root selector\n   is deliberately the stable preset ID, never a global .quote or .meta-name.\n   Only the underlying scene/actor mechanics remain shared. */\n/* VN: character tab and an understated mood tag on the script rail. */\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;margin-bottom:8px;font:750 15px/1.25 system-ui,sans-serif;letter-spacing:0;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name>span{border-radius:5px 5px 0 0;background:color-mix(in srgb,var(--atelier-voice) 16%,#10121a);border-bottom:2px solid var(--atelier-voice);padding:3px 10px;color:#f4f1f6;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"] .vn-name small{margin:0;font:500 10px/1.4 system-ui,sans-serif;letter-spacing:0;color:#c3c2ce;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name>span{background:#e7dfe4;color:#30252c;}\n.ss-cast-design[data-cast-preset=\"vn-hero\"][data-cast-ink=\"dark\"] .vn-name small{color:#594e55;}\n/* Afterglow: cinema subtitles, centered serif type on a soft optical matte. */\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{position:relative;z-index:4;flex:none;margin:64px 32% 25px 5%;padding:12px 10px 14px;background:linear-gradient(90deg,transparent,#080a10b8 17%,#080a10b8 83%,transparent);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .meta-name{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:5px;margin-bottom:6px;color:#fff5e9;font:700 11px/1.3 Georgia,serif;letter-spacing:.065em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression{font:italic 400 10px/1.3 Georgia,serif;letter-spacing:0;text-transform:none;opacity:.9;}.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-expression::before{content:\"·\";padding-right:5px;font-style:normal;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption .quote{font:500 var(--cast-dialogue-size,17px)/1.42 Georgia,serif;color:#fff4e8;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .scene-shade{background:linear-gradient(0deg,#02040abf,transparent 65%);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:32%;margin-right:5%;}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .afterglow-caption{background:linear-gradient(90deg,#f4ede2c9,#fff9ef,#f4ede2c9);}\n.ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-ink=\"dark\"] .meta-name{color:#2d2424;}\n/* Rainbound: a suspended architectural sign, with fasteners and glazing. */\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain .scene-shade{background:linear-gradient(125deg,#0a222c65,#07131e24 55%,#07131e5c);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-frame{inset:9px;border:6px solid #132c37bd;box-shadow:inset 0 0 0 1px #d0e3e655; background:repeating-linear-gradient(90deg,transparent 0 31%,#55737f95 31.4%,#b4c6cbaa 32%,#29444f99 33%,transparent 33.5% 34%),repeating-linear-gradient(104deg,transparent 0 38px,#e3f6ff0b 39px 41px,transparent 42px 56px);}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{position:relative;z-index:4;flex:none;margin:64px 36% 40px 7%;padding:23px 15px 20px;min-height:136px;background:linear-gradient(160deg,#102933f2,#11202bee);border:1px solid #a2c4c98c;border-top:5px solid #d4e2db;box-shadow:0 8px 18px #0009;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before,.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{content:\"\";position:absolute;top:7px;width:5px;height:5px;border-radius:50%;background:#b5d2d3;box-shadow:0 0 0 1px #0004;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::before{left:7px;}.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign::after{right:7px;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .meta-name{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;margin-bottom:9px;color:#d8eff0;font:750 12px/1.3 system-ui,sans-serif;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .scene-expression{font:600 9px/1.3 ui-monospace,monospace;letter-spacing:.035em;padding:2px 5px;border:1px solid #a2c4c95c;border-radius:2px;color:#b6d0d3;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#e3f3f5;text-align:left;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:36%;margin-right:7%;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .rain-sign{background:linear-gradient(155deg,#e8f3f2,#c6dcdf);border-color:#8baeb2;border-top-color:#4b737d;}\n.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-ink=\"dark\"] .scene-expression{color:#23424b;}\n/* Memory: three exposures with perforated celluloid rails and a film-leader caption. */\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip{padding:35px 10px 31px;gap:6px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{content:\"\";position:absolute;left:10px;right:10px;height:8px;background:repeating-linear-gradient(90deg,#d6c6ae 0 13px,transparent 13px 29px);z-index:2;pointer-events:none;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::before{top:12px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-strip::after{bottom:10px;opacity:.68;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-index{top:24px;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{position:relative;inset:auto;z-index:4;flex:none;align-self:flex-end;margin:64px 5% 24px 0;width:59%;padding:12px 14px 14px;background:linear-gradient(110deg,#16111beF,#100d12f5);border-top:1px solid #d2b798;border-bottom:1px solid #d2b798;box-shadow:0 8px 15px #0008;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:3px 8px;margin-bottom:7px;color:#f0d5b4;font:700 10px/1.35 ui-monospace,monospace;letter-spacing:.12em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-expression{font:500 9px/1.3 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:#d5bda8;border:1px dashed currentColor;padding:2px 5px;}.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .scene-speaker{font:700 13px/1.2 Georgia,serif;letter-spacing:.04em;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption .quote{font:550 var(--cast-dialogue-size,14px)/1.5 system-ui,sans-serif;color:#f1e9e0;text-align:left;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-side=\"right\"] .film-caption{align-self:flex-start;margin-left:5%;margin-right:0;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .film-caption{background:linear-gradient(110deg,#f4e9d8,#e0d2bb);border-color:#876a4e;}\n.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .meta-name,.ss-cast-design[data-cast-preset=\"memory-filmstrip\"][data-cast-ink=\"dark\"] .scene-expression{color:#64452d;}\n/* Postcard: actual writing paper, italic inscription, printed stamp. No slogan. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{position:relative;z-index:4;flex:none;margin:64px 3% 9px 32%;padding:15px 17px 16px;background:linear-gradient(110deg,#fff8e7f5,#e5d8bfe8);border-radius:1px 13px 3px 1px;box-shadow:3px 5px 0 #806f5b60,0 6px 14px #0004;transform:rotate(1deg);min-height:100px;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .meta-name{display:flex;align-items:baseline;gap:5px 9px;flex-wrap:wrap;margin-bottom:6px;color:#594035;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression{font:italic 400 11px/1.3 Georgia,serif;opacity:.9;}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::before{content:\"(\";}.ss-cast-design[data-cast-preset=\"postcard-original\"] .scene-expression::after{content:\")\";}\n.ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note .quote{font:italic 600 var(--cast-dialogue-size,16px)/1.45 Georgia,serif;color:#30231f;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:32%;border-radius:13px 1px 1px 3px;transform:rotate(-1deg);}\n/* Bright authored ink uses smoked stationery, not a generic black dialogue panel. */\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .postcard-note{background:repeating-linear-gradient(0deg,#e7ca9a0c 0 1px,transparent 1px 23px),linear-gradient(115deg,#382b24f5,#211a17f5);box-shadow:3px 5px 0 #b69a7866,0 5px 13px #0006;border:1px solid #d5b8947a;}\n.ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-ink=\"light\"] .meta-name{color:#f0dcc3;}\n/* Letterbox variant: conventional centered subtitle + small speaker slug,\n   intentionally distinct from Afterglow's serif optical caption. */\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 44px 33%;padding:8px 12px 13px;background:linear-gradient(0deg,#08090de8,#090b1255);text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .meta-name{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 7px;font:650 10px/1.35 system-ui,sans-serif;color:#ebe8e5;letter-spacing:.035em;margin:0 auto 7px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-speaker{background:#141720e8;padding:3px 7px;border-radius:2px;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression{font:500 9px/1.3 system-ui,sans-serif;opacity:.85;}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::before{content:\"[\";}.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .scene-expression::after{content:\"]\";}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .quote{font:600 var(--cast-dialogue-size,15px)/1.48 system-ui,sans-serif;color:#fff;text-align:center;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:33%;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .afterglow-caption-letterbox{background:linear-gradient(0deg,#fcf7ee,#e9e1d5de);}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .meta-name{color:#332b29;}\n.ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-ink=\"dark\"] .scene-speaker{background:#ddd4c6;}\n/* Postal Note: translucent folded letter, separate from the printed postcard. */\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{position:relative;inset:auto;z-index:5;flex:none;margin:64px 4% 12px 30%;padding:17px 17px 18px;background:linear-gradient(135deg,#fff9ebf0,#e6dbc9d9);border-top:2px solid #e5d9c8;border-radius:0 16px 3px 0;transform:rotate(-1deg);box-shadow:0 8px 12px #0005;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .meta-name{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 9px;margin-bottom:7px;padding-bottom:5px;border-bottom:1px dashed #a58d775e;color:#594342;font:italic 700 15px/1.25 Georgia,serif;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .scene-expression{font:650 9px/1.3 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase;transform:rotate(-3deg);border:1px solid currentColor;border-radius:2px;padding:3px 6px;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .quote{font:italic 500 var(--cast-dialogue-size,16px)/1.42 Georgia,serif;color:#342c2d;text-align:left;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:30%;border-radius:16px 0 0 3px;transform:rotate(1deg);}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .postcard-note-rebellion{background:linear-gradient(145deg,#48332beF,#211917ee);border-top-color:#b99c7e;}\n.ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-ink=\"light\"] .meta-name{color:#e9d9c7;}\n/* Graphic establishing shot: retain ink burst, replace repeated metadata strip. */\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .comic-burst .meta-name{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;font:900 14px/1.2 system-ui,sans-serif;letter-spacing:.015em;text-transform:uppercase;}\n.ss-cast-design[data-cast-preset=\"comic-establishing-redux\"] .scene-expression{font:700 9px/1.3 ui-monospace,monospace;border:1px solid currentColor;padding:2px 4px;}\n/* Narrow cards: widen the individual caption instead of imposing a shared box. */\n@container(max-width:480px){\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{min-height:110px;margin-right:29%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:29%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:63%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"] .postcard-note{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-original\"][data-cast-side=\"right\"] .postcard-note{margin-left:3%;margin-right:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"] .postcard-note-rebellion{margin-left:24%;}\n .ss-cast-design[data-cast-preset=\"postcard-rebellion\"][data-cast-side=\"right\"] .postcard-note-rebellion{margin-left:4%;margin-right:24%;}\n}\n@container(max-width:350px){\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"] .afterglow-caption{margin-right:22%;padding-inline:5px;}\n .ss-cast-design[data-cast-preset=\"afterglow-cinema\"][data-cast-side=\"left\"] .afterglow-caption{margin-left:22%;margin-right:5%;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"] .rain-sign{margin-right:17%;padding-inline:11px;}\n .ss-cast-design[data-cast-preset=\"rainbound-platform\"][data-cast-side=\"left\"] .rain-sign{margin-left:17%;margin-right:7%;}\n .ss-cast-design[data-cast-preset=\"memory-filmstrip\"] .film-caption{width:74%;padding-inline:10px;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"] .afterglow-caption-letterbox{margin-left:20%;}\n .ss-cast-design[data-cast-preset=\"afterglow-letterbox\"][data-cast-side=\"right\"] .afterglow-caption-letterbox{margin-left:4%;margin-right:20%;}\n}\n\n/* Matte bars must not occupy the atmosphere compositor's ::before layer. */\n.ss-cast-design .atelier-curated .afterglow-letterbox::before,.ss-cast-design .atelier-curated .afterglow-letterbox::after{content:none;}\n.ss-cast-design .atelier-curated .afterglow-letterbox .letterbox-mattes{position:absolute;inset:0;z-index:4;pointer-events:none;box-shadow:inset 0 38px #090a0f,inset 0 -38px #090a0f;}\n\n/* Open-caption readability (1.0.53): paint only, no new plates or geometry.\n   A tight contact shadow protects glyph edges over skin; a softer second\n   layer separates the text from busy scenery. Explicit dark ink already\n   receives a pale caption surface and must not inherit these shadows. */\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-script,.afterglow-caption,.afterglow-caption-letterbox,.rain-sign,.film-caption) [data-swarm-cast-dialogue],\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.strip-materia,.strip-cinema) [data-swarm-cast-dialogue]{text-shadow:0 1px 1px #000e,0 0 3px #000c,0 2px 5px #0008;}\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-curated :is(.vn-name,.vn-script .vn-name small,.afterglow-caption .meta-name,.afterglow-caption-letterbox .meta-name,.rain-sign .meta-name,.film-caption .meta-name),\n.ss-cast-design:not([data-cast-ink=\"dark\"]) .atelier-overlap :is(.materia-name,.materia-expr,.cinema-meta){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n/* These scene labels sit on scenery regardless of the caption ink mode. */\n.ss-cast-design .atelier-curated :is(.vn-top,.afterglow-kicker,.film-index){text-shadow:0 1px 1px #000e,0 0 3px #000a;}\n\n/* Overlap art direction: keep the cast silhouette and the material independent\n   of authored dialogue paint. All quote boxes grow in flow. */\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{margin-left:0;margin-right:-24px;}\n.ss-cast-design .shonen-burst-balloon::before,.ss-cast-design .shonen-burst-balloon::after{content:\"\";position:absolute;inset:0;z-index:-2;pointer-events:none;clip-path:polygon(0 14px,13px 0,calc(100% - 26px) 3px,calc(100% - 13px) 0,calc(100% - 10px) 11px,100% 19px,calc(100% - 7px) 34%,100% 43%,calc(100% - 6px) 57%,100% calc(100% - 18px),calc(100% - 21px) 100%,12px calc(100% - 3px),0 calc(100% - 16px),6px 67%,0 57%,7px 41%);background:#f7f3e9;}\n.ss-cast-design .shonen-burst-balloon::after{inset:3px;z-index:-1;background:#08080a;}\n.ss-cast-design .shonen-burst-tag{color:#f7f3e9;font-family:system-ui,sans-serif;font-weight:900;font-style:italic;letter-spacing:.07em;transform:none;border-bottom:2px solid var(--cast-color);padding-bottom:4px;margin-bottom:7px;}\n.ss-cast-design .shonen-burst-text{font-size:var(--cast-dialogue-size,14px);line-height:1.44;font-weight:800;text-align:left;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::before{background:#17171a;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-balloon::after{background:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .shonen-burst-tag{color:#17171a;}\n/* Graphic speed-line accents sit outside the reading field and mirror with the actor. */\n.ss-cast-design .shonen-burst-card::before{content:\"\";position:absolute;z-index:0;top:12%;bottom:12%;left:0;width:29%;opacity:.65;background:repeating-linear-gradient(145deg,transparent 0 19px,var(--cast-color) 19px 21px,transparent 21px 25px);clip-path:polygon(0 4%,97% 21%,82% 80%,0 100%,0 77%,63% 52%,0 26%);pointer-events:none;}\n.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:auto;right:0;transform:scaleX(-1);}\n/* At narrow widths, preserve a genuine overlap instead of a 90px text column. */\n@container (max-width:430px){\n .ss-cast-design .shonen-burst-card{flex-direction:column;align-items:center;padding-inline:8px;}\n .ss-cast-design .shonen-burst-card::before,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-card::before{left:10%;right:auto;top:8px;bottom:auto;height:180px;width:80%;}\n .ss-cast-design[data-cast-preset=\"shonen-burst\"] .shonen-burst-figure{flex:none;width:min(70%,200px);height:218px;}\n .ss-cast-design .shonen-burst-balloon,.ss-cast-design[data-cast-side=\"right\"] .shonen-burst-balloon{flex:none;width:100%;margin:-28px 0 0;padding:19px 20px 21px;}\n}\n/* Manga SFX retains its pop-out punctuation and graphic offset shadow. */\n.ss-cast-design .manga-dialogue-bold{font-size:var(--cast-dialogue-size,14px);line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-floating-card{background:#08080a;border-color:#f5f1ea;}\n.ss-cast-design[data-cast-ink=\"light\"] .manga-speaker-name{color:#f5f1ea;}\n.ss-cast-design .manga-floating-card::before{background:#f4efe8;color:#17171a;border-color:#17171a;}\n/* OVA: bare outlined subtitles, with only the speaker metadata on a plaque. */\n.ss-cast-design .vhs-tracking-header{z-index:4;max-width:calc(100% - 20px);overflow-wrap:anywhere;text-shadow:0 1px 2px #000,1px 0 #000,-1px 0 #000,0 -1px #000;font-size:11px;}\n.ss-cast-design .vhs-speaker-tag{display:inline-block;background:#efede8;color:#111;padding:3px 8px;margin:0 0 6px;border-radius:2px;letter-spacing:.08em;}\n.ss-cast-design .vhs-yellow-sub{--ova-outline:#08080a;font-size:var(--cast-dialogue-size,14px);text-shadow:1px 1px var(--ova-outline),-1px -1px var(--ova-outline),1px -1px var(--ova-outline),-1px 1px var(--ova-outline),0 2px 5px #0009;line-height:1.5;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-yellow-sub{--ova-outline:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .vhs-speaker-tag{background:#151519;color:#fff;}\n/* Paper stationery, with two genuine stock treatments (not voice washes). */\n.ss-cast-design .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#8e76530a 0 1px,transparent 1px 5px),linear-gradient(135deg,#fff8ec,#e8d9c1);border:1px solid #c5b497;padding:16px 19px 18px;}\n.ss-cast-design .atelier-overlap .washi-tape-strip{background:repeating-linear-gradient(125deg,#b5a17c9c 0 5px,#e5d7b59c 5px 10px);width:82px;}\n.ss-cast-design .atelier-overlap .washi-meta{gap:8px;flex-wrap:wrap;border-bottom:1px solid #9e89736b;padding-bottom:5px;}\n.ss-cast-design .atelier-overlap .washi-stamp{color:#6f554c;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-washi{background:repeating-linear-gradient(0deg,#d4c5a60d 0 1px,transparent 1px 5px),linear-gradient(135deg,#10100e,#191510);border-color:#98876b;color:#f6e6cd;}\n.ss-cast-design .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#8e76530d 0 1px,transparent 1px 5px),#f8efda;padding:23px 20px 16px 30px;}\n.ss-cast-design .atelier-overlap .strip-docket::before{content:\"\";position:absolute;top:9px;bottom:9px;left:10px;width:9px;background:radial-gradient(circle at 4px 5px,#6a594d 0 2px,transparent 2.5px) 0 0/9px 15px repeat-y;border-right:1px dashed #99816a;pointer-events:none;}\n.ss-cast-design .atelier-overlap .docket-label{border-bottom:1px dashed #99816a;padding-bottom:7px;margin-bottom:8px;}\n.ss-cast-design[data-cast-ink=\"light\"] .atelier-overlap .strip-docket{background:repeating-linear-gradient(0deg,#c4b2930e 0 1px,transparent 1px 5px),#12110f;color:#f8efda;}\n/* Cyber: a segmented communications instrument, not a tinted rectangle. */\n.ss-cast-design .atelier-overlap .strip-cyber{--telemetry:#8fd8c7;--telemetry-edge:#42665e;--telemetry-shell:#10191d;--telemetry-field:#060a0c;background:var(--telemetry-shell);border:1px solid var(--telemetry-edge);border-inline:6px solid var(--telemetry-edge);padding:10px 14px 8px;box-shadow:inset 0 0 0 3px var(--telemetry-field),0 7px 18px #0008;clip-path:polygon(0 9px,9px 0,calc(100% - 9px) 0,100% 9px,100% calc(100% - 9px),calc(100% - 9px) 100%,9px 100%,0 calc(100% - 9px));}\n.ss-cast-design .atelier-overlap .cyber-top-telemetry{background:var(--telemetry-field);color:var(--telemetry);border-bottom:1px solid var(--telemetry-edge);padding:6px 7px;gap:6px;flex-wrap:wrap;letter-spacing:.09em;}\n.ss-cast-design .atelier-overlap .cyber-pulse{background:var(--telemetry);}\n.ss-cast-design .atelier-overlap .strip-cyber .quote-render{background:var(--telemetry-field);border-inline:2px solid var(--telemetry-edge);padding:8px 10px;font-family:ui-monospace,monospace;font-weight:500;line-height:1.55;color:#e2f8ef;}\n.ss-cast-design .atelier-overlap .cyber-rail{display:flex;justify-content:flex-end;align-items:center;gap:10px;color:var(--telemetry);font:10px/1.2 ui-monospace,monospace;margin-top:6px;}\n.ss-cast-design .atelier-overlap .cyber-rail::before{content:\"\";height:4px;flex:1;background:repeating-linear-gradient(90deg,var(--telemetry-edge) 0 9px,transparent 9px 13px);}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber{--telemetry:#174f48;--telemetry-edge:#74968f;--telemetry-shell:#dbe8e5;--telemetry-field:#fff;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-cyber .cyber-top-telemetry{color:var(--telemetry);}\n/* Capsule: real portrait medallion, fixed circular shape even with long prose. */\n.ss-cast-design .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#111319,#090a0d 65%);border:1px solid #777e89;border-radius:34px;padding:12px 19px 13px 13px;gap:13px;align-items:center;box-shadow:inset 0 1px 0 #ffffff24,0 8px 20px #0008;}\n.ss-cast-design .atelier-overlap .capsule-badge{width:52px;height:52px;flex:0 0 52px;background:var(--cast-badge-image,none) center 6%/200% auto no-repeat,radial-gradient(circle at 50% 30%,#677481,#272c35);border:2px solid #d1d7df;box-shadow:0 0 0 3px #080a0e,0 5px 12px #0008;}\n.ss-cast-design .atelier-overlap .capsule-name{color:#d5dce5;letter-spacing:.09em;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-capsule{background:linear-gradient(145deg,#fff,#dce1e7);border-color:#9da5b0;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .capsule-name{color:#333a44;}\n/* Origami: folded ribbon ends and a layered crease, with a flat safe text field. */\n.ss-cast-design .atelier-overlap .strip-origami{--fold-face:#111218;--fold-edge:#777f8e;--fold-back:#3e4859;isolation:isolate;background:var(--fold-face);border:0;border-block:1px solid var(--fold-edge);width:calc(100% - 44px);padding:12px 19px 17px;box-shadow:0 8px 15px #0006;}\n.ss-cast-design .atelier-overlap .strip-origami::before,.ss-cast-design .atelier-overlap .strip-origami::after{content:\"\";position:absolute;z-index:-1;top:8px;bottom:-9px;width:22px;background:linear-gradient(140deg,var(--fold-back) 0 48%,var(--fold-edge) 49% 51%,var(--fold-back) 52%,var(--fold-edge) 53% 55%,var(--fold-back) 56%);clip-path:polygon(0 0,100% 10px,100% calc(100% - 10px),0 100%,5px 50%);pointer-events:none;}\n.ss-cast-design .atelier-overlap .strip-origami::before{left:-17px;}\n.ss-cast-design .atelier-overlap .strip-origami::after{right:-17px;transform:scaleX(-1);}\n.ss-cast-design .atelier-overlap .origami-crest{position:relative;left:auto;top:auto;display:table;max-width:100%;margin:-22px 0 8px;padding:5px 15px;background:linear-gradient(120deg,#ded8c8 0 80%,#a69a82 81%);color:#211e1a;clip-path:polygon(0 0,100% 0,calc(100% - 10px) 100%,0 100%);letter-spacing:.08em;box-shadow:none;}\n.ss-cast-design .atelier-overlap .strip-origami .quote-render{border-top:1px solid var(--fold-edge);padding-top:8px;font-weight:500;}\n.ss-cast-design[data-cast-ink=\"dark\"] .atelier-overlap .strip-origami{--fold-face:#fff;--fold-edge:#9d9587;--fold-back:#c1b4a0;}\n@container(max-width:350px){\n .ss-cast-design .atelier-overlap .strip-capsule{padding:10px 13px;gap:10px;}\n .ss-cast-design .atelier-overlap .capsule-badge{width:40px;height:40px;flex-basis:40px;}\n .ss-cast-design .atelier-overlap .strip-origami{width:calc(100% - 38px);padding-inline:12px;}\n .ss-cast-design .atelier-overlap .strip-cyber{padding-inline:8px;}\n .ss-cast-design[data-cast-preset=\"manga-sfx\"] .manga-floating-card{padding-inline:13px;}\n}\n\n/* Cast atmosphere compositor: background paint only, separate actor light. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated {\n  --world:var(--cast-atmosphere-wash),var(--cast-world,none),linear-gradient(145deg,color-mix(in srgb,var(--cast-color) 17%,#131217),#08080c);\n}\n/* The world stage also contains dialogue and actors: grade only its background paint.\n   Other scene presets already have dedicated scenery elements. Preserve their intrinsic filters. */\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world{background-image:none;isolation:isolate}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .stage.world::before{content:\"\";position:absolute;inset:0;height:auto;z-index:-1;pointer-events:none;background-image:var(--world);background-size:cover;background-position:center;filter:var(--cast-atmosphere-scene,none);border-radius:inherit}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo{filter:var(--cast-atmosphere-scene,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .film-cell{filter:var(--cast-atmosphere-scene,none) contrast(1.1) brightness(.85)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-world{filter:var(--cast-atmosphere-scene,none) grayscale(1) contrast(1.15) brightness(.92)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .postcard-photo-rebellion{filter:var(--cast-atmosphere-scene,none) saturate(.9) contrast(.96)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none)}\n.ss-cast-design[data-cast-atmosphere] .atelier-curated .comic-actor img[data-cast-asset]{filter:var(--cast-atmosphere-actor,none) grayscale(1) contrast(1.12)}\n/* No continuous effects, no layout animations, no full-card/dialogue filters. */\n@media (prefers-reduced-motion:no-preference){\n .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{transition:filter 180ms ease-out}\n @starting-style { .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .actor img[data-cast-asset]{filter:none} .ss-cast-design[data-cast-atmosphere-transition=\"true\"] .atelier-curated .comic-actor img[data-cast-asset]{filter:grayscale(1) contrast(1.12)} }\n .ss-cast-design[data-cast-atmosphere-animation=\"true\"] .atelier-curated .actor img[data-cast-asset]{animation:ss-cast-atmosphere-reveal 220ms ease-out both}\n}\n@keyframes ss-cast-atmosphere-reveal{from{opacity:.82}to{opacity:1}}\n";
 const CAST_PRESENTATION_SIDE_CSS = ".ss-cast-design[data-cast-side=\"left\"],\n.ss-cast-design[data-cast-side=\"right\"] {display:block;max-width:100%;width:min(100%,var(--cast-stage-width,560px))}\n.ss-cast-design[data-cast-side=\"left\"] {margin-left:0!important;margin-right:auto!important}\n.ss-cast-design[data-cast-side=\"right\"] {margin-left:auto!important;margin-right:0!important}\n.ss-cast-design[data-cast-side=\"left\"] .ss-cast-preset-inner>*,\n.ss-cast-design[data-cast-side=\"left\"] .ss-cast-preset-inner>.cast-look {margin-left:0!important;margin-right:auto!important}\n.ss-cast-design[data-cast-side=\"right\"] .ss-cast-preset-inner>*,\n.ss-cast-design[data-cast-side=\"right\"] .ss-cast-preset-inner>.cast-look {margin-left:auto!important;margin-right:0!important}\n/* Image-left horizontal layouts: switch the image to the right by reversing\n   the layout flow. Children retain normal left-to-right text direction. */\n.ss-cast-design[data-cast-side=\"right\"] :is(.manga-core,.polaroid,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.persona-card,.cyber-body,.manga-panel-card,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.editorial-dissolve-card,.gothic-card,.cockpit-hud-body,.terminal-body,.lookbook-card,.bleed-letterbox-card,.shonen-burst-card,.washi-scrap-card,.tag-chamfered-card) {direction:rtl}\n.ss-cast-design[data-cast-side=\"right\"] :is(.manga-core,.polaroid,.overlap-popout-card,.overlap-angled-card,.square-editorial-card,.square-tech-card,.square-manga-card,.persona-card,.cyber-body,.manga-panel-card,.retro-rpg-box,.editorial-quote-card,.vn-standee-card,.editorial-dissolve-card,.gothic-card,.cockpit-hud-body,.terminal-body,.lookbook-card,.bleed-letterbox-card,.shonen-burst-card,.washi-scrap-card,.tag-chamfered-card)>* {direction:ltr}\n/* These presets are drawn with artwork on the right by default. */\n.ss-cast-design[data-cast-side=\"left\"] :is(.manga-panel-box,.terminal-console-card) {direction:rtl}\n.ss-cast-design[data-cast-side=\"left\"] :is(.manga-panel-box,.terminal-console-card)>* {direction:ltr}\n/* A cutout must remain in front of the speech plate when the overlap flips. */\n.ss-cast-design[data-cast-side=\"right\"] .overlap-popout-figure,\n.ss-cast-design[data-cast-side=\"right\"] .overlap-angled-figure {margin-right:0;margin-left:-26px}\n.ss-cast-design[data-cast-side=\"right\"] .overlap-popout-body,\n.ss-cast-design[data-cast-side=\"right\"] .overlap-angled-banner {padding-left:24px;padding-right:46px}\n/* Nameplates remain legible and quotes are never mirrored. */\n.ss-cast-design[data-cast-side=\"left\"] [data-swarm-cast-dialogue],\n.ss-cast-design[data-cast-side=\"right\"] [data-swarm-cast-dialogue] {direction:ltr;unicode-bidi:normal}\n/* A few cinematic compositions position their art absolutely or stack it over\n   a plate. Move the ART BAY, never flip the image or its speech text. */\n.ss-cast-design[data-cast-side=\"left\"] .overlap-vn-figure {left:0;right:auto}\n.ss-cast-design[data-cast-side=\"right\"] .overlap-vn-figure {right:0;left:auto}\n.ss-cast-design[data-cast-side=\"right\"] :is(.tag-lanyard-body,.tag-slide-mount-card){direction:rtl}\n.ss-cast-design[data-cast-side=\"right\"] :is(.tag-lanyard-body,.tag-slide-mount-card)>*{direction:ltr}\n.ss-cast-design[data-cast-side=\"right\"] .cinematic-bg-art{left:auto;right:0;mask-image:linear-gradient(to left,#000 40%,transparent 100%);-webkit-mask-image:linear-gradient(to left,#000 40%,transparent 100%)}\n.ss-cast-design[data-cast-side=\"right\"] .cinematic-content{margin-left:0;margin-right:auto;padding-left:32px;padding-right:0;text-align:left}\n/* Manga SFX is an illustrated unit, not three independently positioned widgets.\n   Stage Left/Right moves the outer preset; never recompose its artwork, card\n   and SFX mark. This preserves gallery geometry at real message widths. */\n.ss-cast-design[data-cast-side=\"left\"] :is(.versus-figure-stage,.vhs-figure-pane,.open-horizon-figure){justify-content:flex-start}\n.ss-cast-design[data-cast-side=\"right\"] :is(.versus-figure-stage,.vhs-figure-pane,.open-horizon-figure){justify-content:flex-end}\n.ss-cast-design[data-cast-side=\"left\"] .tarot-arch-frame{align-self:flex-start}\n.ss-cast-design[data-cast-side=\"right\"] .tarot-arch-frame{align-self:flex-end}\n\n/* Material Edition: stage side flips the finished *scene arrangement*, without\n   mirroring portraits, lettering, or changing the authored caption color. */\n.ss-cast-design[data-cast-side=\"right\"] :is(.r-popout,.r-angle,.r-messenger,.r-badge-main,.r-comms-body,.r-rpg-battle,.r-standee,.r-folio-border,.r-mecha-body,.r-terminal-content,.r-cinema){direction:rtl;}\n.ss-cast-design[data-cast-side=\"right\"] :is(.r-popout,.r-angle,.r-messenger,.r-badge-main,.r-comms-body,.r-rpg-battle,.r-standee,.r-folio-border,.r-mecha-body,.r-terminal-content,.r-cinema)>*{direction:ltr;}\n.ss-cast-design[data-cast-side=\"right\"] .r-popout-figure{margin-right:0;margin-left:-40px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-popout-note{padding-left:18px;padding-right:38px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-angle-panel{margin-left:0;margin-right:-17px;padding-left:24px;padding-right:40px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-messenger-thread{border-radius:17px 17px 5px 17px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-messenger-thread::before{left:auto;right:-10px;transform:scaleX(-1);}\n.ss-cast-design[data-cast-side=\"right\"] .r-standee-art{margin-right:0;margin-left:-15px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-cinema-figure{mask-image:linear-gradient(to left,#000 65%,transparent);}\n.ss-cast-design[data-cast-side=\"right\"] .r-vn-figure{left:auto;right:26px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-vn-script{padding-left:18px;padding-right:190px;}\n.ss-cast-design[data-cast-side=\"right\"] .r-vn-speaker{left:auto;right:188px;max-width:calc(100% - 200px);}\n@container (max-width:370px){\n .ss-cast-design[data-cast-side=\"right\"] .r-vn-figure{right:5px;}\n .ss-cast-design[data-cast-side=\"right\"] .r-vn-script{padding-left:11px;padding-right:125px;}\n .ss-cast-design[data-cast-side=\"right\"] .r-vn-speaker{right:124px;max-width:calc(100% - 133px);}\n .ss-cast-design[data-cast-side=\"right\"] .r-popout-figure{margin-left:-20px;}\n .ss-cast-design[data-cast-side=\"right\"] .r-popout-note{padding-left:10px;padding-right:24px;}\n}\n";
 function castPresentationTemplate(style, options, escape) {
     const preset = CAST_PRESENTATION_INDEX.get(style);
@@ -957,6 +1001,61 @@ function castPresentationTemplate(style, options, escape) {
     const badgeStyle = style === 'overlap-capsule' && badgeSrc ? `--cast-badge-image:url(${JSON.stringify(badgeSrc)});` : '';
     const badgeAttr = defaultSrc ? ` data-cast-default-image="${safe(defaultSrc)}"` : '';
     return `<span data-swarm-cast="${safe(options.key)}" data-cast-preset="${safe(style)}" data-cast-ink="${ink}" data-cast-side="${options.side || "auto"}" data-cast-crop-enabled="${crop.enabled}" class="ss-cast-design"${moodAttrs}${badgeAttr} style="${safe(badgeStyle)}${world}${atmosphere?.css || ""}--cast-stage-width:${castPresentationStageWidth(style)}px;--cast-voice:${col};--cast-color:color-mix(in srgb,var(--cast-voice) 30%,#b6afbb);--speaker:${col};--cast-crop-x:${crop.x}%;--cast-crop-y:${crop.y}%;--cast-crop-scale:${crop.enabled ? crop.zoom : 1};"><span class="ss-cast-preset-inner">${tinted}</span></span>`;
+}
+const CAST_LOCATION_VARIANTS = [
+    "daylight",
+    "dawn",
+    "golden-hour",
+    "moonlight",
+    "overcast",
+    "rain",
+    "snow",
+    "fog"
+];
+function castLocationVariant(value) {
+    return CAST_LOCATION_VARIANTS.find((key)=>key === value);
+}
+function cleanCastLocationVariants(value) {
+    const raw = recipeRecord(value), result = {};
+    for (const key of CAST_LOCATION_VARIANTS){
+        const id = castKey(raw[key]);
+        if (id) result[key] = id;
+    }
+    return result;
+}
+function castLocationImageIds(bg) {
+    return [
+        ...new Set([
+            bg.id,
+            ...Object.values(bg.variants || {})
+        ])
+    ];
+}
+function castLocationImage(bg, lighting, weather) {
+    if (!bg) return undefined;
+    const wet = castLocationVariant(weather), light = castLocationVariant(lighting);
+    if (wet && [
+        "rain",
+        "snow",
+        "fog"
+    ].includes(wet) && bg.variants?.[wet]) return {
+        id: bg.variants[wet],
+        nativeLighting: false,
+        condition: wet
+    };
+    if (light && ![
+        "rain",
+        "snow",
+        "fog"
+    ].includes(light) && bg.variants?.[light]) return {
+        id: bg.variants[light],
+        nativeLighting: true,
+        condition: light
+    };
+    return {
+        id: bg.id,
+        nativeLighting: false
+    };
 }
 function cleanCastGenesisSettings(value) {
     const raw = recipeRecord(value);
@@ -1020,6 +1119,18 @@ const CAST_ATMOSPHERES = [
     {
         key: "none",
         name: "Original",
+        a: "#ffffff",
+        b: "#ffffff",
+        brightness: 1,
+        sceneBrightness: 1,
+        contrast: 1,
+        saturation: 1,
+        sepia: 0,
+        hue: 0
+    },
+    {
+        key: "daylight",
+        name: "Daylight",
         a: "#ffffff",
         b: "#ffffff",
         brightness: 1,
@@ -1155,7 +1266,7 @@ function castAtmosphereKey(value) {
     const key = typeof value === "string" ? value.toLowerCase() : "";
     return CAST_ATMOSPHERES.find((item)=>item.key === key)?.key || "";
 }
-function castAtmosphereVisual(key, settings) {
+function castAtmosphereVisual(key, settings, nativeLighting = false) {
     const prefs = cleanCastAtmosphereSettings(settings), palette = CAST_ATMOSPHERES.find((item)=>item.key === castAtmosphereKey(key));
     if (!prefs.enabled || !palette || palette.key === "none" || prefs.intensity === 0) return null;
     const a = palette.key === "custom" ? prefs.colorA : palette.a, b = palette.key === "custom" ? prefs.colorB : palette.b;
@@ -1164,7 +1275,7 @@ function castAtmosphereVisual(key, settings) {
     const css = `--cast-atmosphere-wash:linear-gradient(145deg,${mix(a, 38)} 0%,${mix(a, 10)} 48%,${mix(b, 46)} 100%),linear-gradient(0deg,${mix(b, 16)},${mix(a, 8)});--cast-atmosphere-scene:brightness(${round(1 + (palette.sceneBrightness - 1) * t)}) contrast(${round(1 + (palette.contrast - 1) * t)}) saturate(${round(1 + (palette.saturation - 1) * t)});--cast-atmosphere-actor:brightness(${round(1 + (palette.brightness - 1) * actor)}) saturate(${round(1 + (palette.saturation - 1) * actor)}) sepia(${round(palette.sepia * actor)}) hue-rotate(${round(palette.hue * actor)}deg) contrast(${round(1 + (palette.contrast - 1) * actor * .65)});`;
     return {
         key: palette.key,
-        css,
+        css: css + (nativeLighting || palette.key === "daylight" ? "--cast-atmosphere-wash:linear-gradient(transparent,transparent);--cast-atmosphere-scene:brightness(1);" : ""),
         transitions: prefs.transitions,
         animations: prefs.animations
     };
@@ -1250,11 +1361,16 @@ function cleanCastBackgrounds(value) {
     for (const item of items){
         const key = castKey(item?.key).toLowerCase(), id = castKey(item?.id);
         if (!key || key === "none" || !id || result.some((bg)=>bg.key === key)) continue;
+        const variants = cleanCastLocationVariants(item.variants);
+        for (const condition of CAST_LOCATION_VARIANTS)if (variants[condition] === id) delete variants[condition];
         result.push({
             key,
             id,
             name: String(item.name || key).slice(0, 80),
-            aliases: []
+            aliases: [],
+            ...Object.keys(variants).length ? {
+                variants
+            } : {}
         });
     }
     const reserved = new Set(result.map((bg)=>bg.key));
@@ -1965,6 +2081,7 @@ function castBackgroundRequests(content) {
     return result;
 }
 function stripCastBackgroundRequests(content, hideIncomplete = false) {
+    if (!/<swarm-background=/i.test(content)) return content;
     return content.split(/(```[\s\S]*?```|`[^`\n]*`|<!--[\s\S]*?-->|<payload>[\s\S]*?<\/payload>|<swarm-cast=[\s\S]*?<\/swarm-cast>)/gi).map((part, index)=>{
         if (index % 2) return part;
         let cursor = 0, result = "";
@@ -1980,7 +2097,7 @@ function stripCastBackgroundRequests(content, hideIncomplete = false) {
 }
 function castRenderIslands(content) {
     content = stripCastBackgroundRequests(content, true);
-    if (!content || !/<(?:swarm-cast|\/swarm-cast)/i.test(content)) return content;
+    if (!content || !/(?:<|&lt;)(?:swarm-cast|\/swarm-cast)/i.test(content)) return content;
     const escape = (text)=>text.replace(/[&<>"']/g, (c)=>({
                 "&": "&amp;",
                 "<": "&lt;",
@@ -2047,7 +2164,7 @@ function castLiteralPart(content) {
     }
     return result + content.slice(cursor);
 }
-function renderCastTags(content, library, escape) {
+function renderCastTags(content, library, escape, weather = "") {
     const assets = new Map();
     const ambiguous = new Set();
     for (const member of castMembers(library))for (const [label, image] of Object.entries(member.images)){
@@ -2087,7 +2204,11 @@ function renderCastTags(content, library, escape) {
         const caption = escape(`${member.name} · ${label}`), src = `/api/v1/images/${encodeURIComponent(image.id)}`;
         const side = member.presentationSide;
         const group = library.groups.find((item)=>item.id === member.groupId);
-        const background = backgroundKey === "none" ? undefined : group?.backgrounds.find((bg)=>bg.key === backgroundKey || bg.aliases.includes(backgroundKey)) || group?.backgrounds.find((bg)=>bg.key === group.defaultBackground);
+        const location = backgroundKey === "none" ? undefined : group?.backgrounds.find((bg)=>bg.key === backgroundKey || bg.aliases.includes(backgroundKey)) || group?.backgrounds.find((bg)=>bg.key === group.defaultBackground);
+        const visual = castAtmosphereVisual(atmosphereKey, group?.atmosphere), resolved = castLocationImage(location, visual?.key, weather), background = location && resolved ? {
+            ...location,
+            id: resolved.id
+        } : location;
         const outfit = member.wardrobes ? wardrobeKey ? castWardrobes(member).find((row)=>row.key === wardrobeKey) : castWardrobeForAsset(member, asset.label)?.wardrobe || castWardrobes(member)[0] : undefined;
         const defaultImage = outfit ? member.images[outfit.slots[outfit.defaultExpression]] : member.images[member.defaultExpression] || member.images.neutral;
         const defaultSrc = defaultImage ? `/api/v1/images/${encodeURIComponent(defaultImage.id)}` : src;
@@ -2099,7 +2220,7 @@ function renderCastTags(content, library, escape) {
             name: member.name,
             label,
             side,
-            atmosphere: castAtmosphereVisual(atmosphereKey, group?.atmosphere),
+            atmosphere: castAtmosphereVisual(atmosphereKey, group?.atmosphere, resolved?.nativeLighting),
             dialogue: captured.dialogue ? escape(castDialogue(captured.dialogue)) : "",
             color: captured.color,
             crop: member.crop
@@ -2570,6 +2691,7 @@ function stageSceneCue(state, cue) {
     else if (cue.kind === 'weather') state.weather = cue.effect;
 }
 function stageSceneHistory(state, source) {
+    if (!/<swarm-cast=|\[\[(?:scene|lighting|atmosphere|stage-fx):|<(?:atmosphere|stage-fx)\s/i.test(source)) return;
     for (const unit of theaterLiveUnits(source + '\n\n')){
         const cue = stageCueSpans(unit)[0]?.cue;
         if (cue) {
@@ -2609,6 +2731,78 @@ function stageDirectionInsert(messages, message, position, depth = 0) {
 }
 const studioAssetWrites = new Map();
 const STUDIO_ASSETS_FILE = "studio-assets-v1.json";
+const STUDIO_RETENTION_FILE = "studio-output-retention.json";
+const studioRetentionWrites = new Map();
+function withStudioRetentionLock(userId, work) {
+    const key = userId || "";
+    const task = (studioRetentionWrites.get(key) || Promise.resolve()).catch(()=>{}).then(work);
+    studioRetentionWrites.set(key, task);
+    return task.finally(()=>{
+        if (studioRetentionWrites.get(key) === task) studioRetentionWrites.delete(key);
+    });
+}
+async function readStudioRetention(userId, migrate = false) {
+    return withStudioRetentionLock(userId, async ()=>{
+        const value = asRecord(await spindle.userStorage.getJson(STUDIO_RETENTION_FILE, {
+            fallback: null,
+            userId
+        }));
+        if (typeof value.skipSwarmSave === "boolean") return value.skipSwarmSave;
+        if (!migrate) return undefined;
+        const profile = asRecord(await spindle.userStorage.getJson("studio-generation-profile.json", {
+            fallback: null,
+            userId
+        }));
+        const parameters = asRecord(asRecord(profile.input).parameters);
+        let enabled = false;
+        try {
+            const raw = asRecord(JSON.parse(asString(parameters.rawRequestOverride) || "{}"));
+            enabled = asRecord(raw.param_map || raw).donotsave === true;
+        } catch  {}
+        if (!enabled) return undefined;
+        await spindle.userStorage.setJson(STUDIO_RETENTION_FILE, {
+            skipSwarmSave: true
+        }, {
+            userId
+        });
+        return true;
+    });
+}
+async function writeStudioRetention(value, userId) {
+    if (typeof value !== "boolean") throw new Error("Choose a valid output retention preference.");
+    return withStudioRetentionLock(userId, async ()=>{
+        await spindle.userStorage.setJson(STUDIO_RETENTION_FILE, {
+            skipSwarmSave: value
+        }, {
+            userId
+        });
+        return value;
+    });
+}
+const STUDIO_OPTIMIZATION_FILE = "studio-output-optimization.json";
+function cleanStudioOptimization(value) {
+    const raw = asRecord(value), quality = raw.webpQuality;
+    return {
+        autoOptimize: raw.autoOptimize === true,
+        webpQuality: typeof quality === "number" && Number.isInteger(quality) && quality >= 70 && quality <= 100 ? quality : 95
+    };
+}
+async function readStudioOptimization(userId) {
+    return withStudioRetentionLock(userId, async ()=>cleanStudioOptimization(await spindle.userStorage.getJson(STUDIO_OPTIMIZATION_FILE, {
+            fallback: null,
+            userId
+        })));
+}
+async function writeStudioOptimization(value, userId) {
+    const raw = asRecord(value), clean = cleanStudioOptimization(raw);
+    if (typeof raw.autoOptimize !== "boolean" || raw.webpQuality !== clean.webpQuality) throw new Error("Choose a valid WebP quality and optimization preference.");
+    return withStudioRetentionLock(userId, async ()=>{
+        await spindle.userStorage.setJson(STUDIO_OPTIMIZATION_FILE, clean, {
+            userId
+        });
+        return clean;
+    });
+}
 function studioTagFromMetadata(value) {
     const root = parseSwarmImageMetadata(value) || {};
     return asRecord(root.sui_extra_data || root.extra_metadata || root);
@@ -2651,7 +2845,10 @@ async function tagStudioGeneration(input, userId) {
         } : {},
         ...asString(input.studioStage) === "cast_background" ? {
             studio_cast_group: asString(input.studioCastGroup),
-            studio_background_key: asString(input.studioBackgroundKey)
+            studio_background_key: asString(input.studioBackgroundKey),
+            ...castLocationVariant(input.studioBackgroundVariant) ? {
+                studio_background_variant: asString(input.studioBackgroundVariant)
+            } : {}
         } : {}
     };
     const parameters = {
@@ -2660,8 +2857,21 @@ async function tagStudioGeneration(input, userId) {
     let override = parameters.rawRequestOverride ? JSON.parse(asString(parameters.rawRequestOverride)) : {};
     if (!override || typeof override !== "object" || Array.isArray(override)) throw new Error("Raw Request Override must be a JSON object.");
     override = asRecord(override.param_map || override);
-    if (override.donotsave === true && parameters.workflow) throw new Error("Generate without saving is supported for native Swarm renders. Disable it before running a custom Comfy workflow.");
-    if (override.donotsave === true) metadata.studio_storage = "lumi_only";
+    const directGraph = Boolean(parameters.workflow && typeof parameters.workflow === "object");
+    const graph = directGraph || Object.keys(override).some((key)=>/^comfy(?:uicustomworkflow|workflowraw)$/i.test(key) && override[key]);
+    const local = [
+        "local_edit",
+        "delivery_optimized"
+    ].includes(metadata.studio_stage);
+    const preference = local ? undefined : await readStudioRetention(userId);
+    const genesisNativeNoSave = Boolean(asString(input.studioGenesisJob)) && !graph && override.donotsave === true;
+    if (typeof preference === "boolean" && !genesisNativeNoSave) {
+        for (const key of Object.keys(override))if (key.toLowerCase().replace(/[^a-z0-9]/g, "") === "donotsave") delete override[key];
+    }
+    if (preference === true && !directGraph) override.donotsave = true;
+    if (preference === true && directGraph) metadata.studio_storage = "workflow_managed";
+    if (!local && preference !== true && override.donotsave === true && parameters.workflow) throw new Error("Generate without saving is supported for native Swarm renders. Disable it before running a custom Comfy workflow.");
+    if (override.donotsave === true) metadata.studio_storage = graph ? "swarm_no_save_requested" : "lumi_only";
     override.extra_metadata = {
         ...asRecord(override.extra_metadata),
         ...metadata
@@ -2675,7 +2885,10 @@ async function rememberStudioAsset(result, record, input, userId) {
     if (!metadata?.studio_asset_id || !record.imageId) return;
     const key = userId || "";
     const task = (studioAssetWrites.get(key) || Promise.resolve()).catch(()=>{}).then(async ()=>{
-        const local = metadata.studio_stage === "local_edit";
+        const local = [
+            "local_edit",
+            "delivery_optimized"
+        ].includes(metadata.studio_stage);
         const connection = local ? null : await boundedStudioRead(()=>getConnection(asString(input.connection_id), userId));
         const token = connection && spindle.permissions.has("cors_proxy") ? await boundedStudioRead(()=>getMetadataToken(connection.id, userId)) : null;
         const outputScope = connection ? sessions.get(sessionKey(userId, connection.id, Boolean(token)))?.outputScope || "" : "";
@@ -3190,13 +3403,6 @@ async function studioReferenceLinkAction(action, raw, userId) {
         error: current?.error || ""
     };
 }
-function localBackendUuid() {
-    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-    bytes[6] = bytes[6] & 0x0f | 0x40;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    const hex = Array.from(bytes, (byte)=>byte.toString(16).padStart(2, '0')).join('');
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 async function backendUuid() {
     if (!spindle.uuid || typeof spindle.uuid.v4 !== "function") throw new Error("Swarm Studio requires Lumiverse uuid-v1. Update the host.");
     return await spindle.uuid.v4();
@@ -3316,9 +3522,11 @@ function recordStudioDiagnostic(kind, fields, userId) {
             }
         }
     } catch  {}
-    try {
-        spindle.log.info(line);
-    } catch  {}
+    if (!userId) {
+        try {
+            spindle.log.info(line);
+        } catch  {}
+    }
 }
 function readStudioDiagnostics(userId, captureId, after) {
     const capture = userId ? studioDiagnosticCaptures.get(userId) : undefined;
@@ -3971,6 +4179,7 @@ async function runLoraDownloadJob(job) {
                 message: `Connecting Lumiverse to SwarmUI for ${currentLoraDownloadLabel(job)}…`
             });
             await relayPreparedLoraDownload(job, prepared);
+            invalidateConnectionCatalog(job.connectionId, job.userId);
             job.index += 1;
             job.currentProgress = 1;
             job.overallProgress = job.index / job.items.length;
@@ -4319,7 +4528,7 @@ async function loadSwarmWorkflow(connection, token, userId, requestedName) {
         parameters
     };
 }
-async function loadSwarmOptions(connection, token, userId) {
+async function loadSwarmOptions(connection, token, userId, deferWorkflows = false) {
     const baseUrl = normalizeBaseUrl(connection.api_url);
     const sessionId = await getSession(connection, token, userId);
     const [paramsData, userData, workflowResult] = await Promise.all([
@@ -4329,7 +4538,10 @@ async function loadSwarmOptions(connection, token, userId) {
         corsJson(`${baseUrl}/API/GetMyUserData`, {
             session_id: sessionId
         }, token, "preset listing request"),
-        listSwarmWorkflows(connection, token, sessionId).then((workflows)=>({
+        deferWorkflows ? Promise.resolve({
+            workflows: [],
+            error: ""
+        }) : listSwarmWorkflows(connection, token, sessionId).then((workflows)=>({
                 workflows,
                 error: ""
             })).catch((error)=>({
@@ -4350,7 +4562,8 @@ async function loadSwarmOptions(connection, token, userId) {
         parameters: params.map(parseSwarmParameter).filter((item)=>Boolean(item)),
         canManagePresets: userPermissions.includes("manage_presets"),
         workflows: workflowResult.workflows,
-        workflowError: workflowResult.error
+        workflowError: workflowResult.error,
+        workflowCatalogDeferred: deferWorkflows
     };
 }
 async function loadStackPresets(userId) {
@@ -4652,7 +4865,8 @@ function cleanCharacterLooks(value) {
         const requestedId = asString(item.id).trim().slice(0, 120);
         const name = asString(item.name).trim().slice(0, 80);
         if (!name) return [];
-        const id = requestedId || (name.toLowerCase() === "default" ? "default" : localBackendUuid());
+        const id = requestedId || (name.toLowerCase() === "default" ? "default" : "");
+        if (!id) throw new Error("Character look must have a persisted ID before normalization.");
         if (seen.has(id)) return [];
         seen.add(id);
         return [
@@ -4748,7 +4962,7 @@ function cleanOutputFolders(value) {
         if (!id || !name || seen.has(id)) return [];
         const rawBinding = asRecord(item.binding);
         const characterId = asString(rawBinding.characterId).trim().slice(0, 200);
-        const looks = cleanCharacterLooks(rawBinding.looks);
+        const looks = (rawBinding.type === "character" || rawBinding.type === "chat") && characterId ? cleanCharacterLooks(rawBinding.looks) : [];
         const requestedActiveLookId = asString(rawBinding.activeLookId).trim();
         const binding = (rawBinding.type === "character" || rawBinding.type === "chat") && characterId ? {
             type: "character",
@@ -4823,19 +5037,75 @@ function cleanOutputFolders(value) {
         ...ordinary.slice(0, Math.max(0, OUTPUT_FOLDER_LIMIT - 1))
     ];
 }
+async function migrateLegacyLookIds(value) {
+    if (!Array.isArray(value)) return {
+        value,
+        changed: false
+    };
+    let changed = false;
+    const seenFolders = new Set();
+    const folders = value.slice();
+    for(let i = 0; i < Math.min(folders.length, OUTPUT_FOLDER_LIMIT); i++){
+        const folder = asRecord(folders[i]), folderId = asString(folder.id).trim();
+        if (!folderId || !asString(folder.name).trim() || seenFolders.has(folderId)) continue;
+        seenFolders.add(folderId);
+        const binding = asRecord(folder.binding);
+        if (binding.type !== "character" && binding.type !== "chat" || !asString(binding.characterId).trim() || !Array.isArray(binding.looks)) continue;
+        const looks = binding.looks.slice();
+        let repaired = false;
+        for(let j = 0; j < Math.min(looks.length, 48); j++){
+            const look = asRecord(looks[j]), name = asString(look.name).trim();
+            if (!name || asString(look.id).trim() || name.toLowerCase() === "default") continue;
+            looks[j] = {
+                ...look,
+                id: await backendUuid()
+            };
+            repaired = true;
+        }
+        if (repaired) {
+            folders[i] = {
+                ...folder,
+                binding: {
+                    ...binding,
+                    looks
+                }
+            };
+            changed = true;
+        }
+    }
+    return {
+        value: changed ? folders : value,
+        changed
+    };
+}
+function outputFolderStorageLock(userId) {
+    return `output-folders-storage:${userId || "default"}`;
+}
 async function loadOutputFolders(userId) {
-    return cleanOutputFolders(await spindle.userStorage.getJson(OUTPUT_FOLDERS_FILE, {
-        fallback: [],
-        userId
-    }));
+    return withTaggedMessageFinalizeLock(outputFolderStorageLock(userId), async ()=>{
+        const raw = await spindle.userStorage.getJson(OUTPUT_FOLDERS_FILE, {
+            fallback: [],
+            userId
+        });
+        const migrated = await migrateLegacyLookIds(raw);
+        const cleaned = cleanOutputFolders(migrated.value);
+        if (migrated.changed) await spindle.userStorage.setJson(OUTPUT_FOLDERS_FILE, migrated.value, {
+            indent: 2,
+            userId
+        });
+        return cleaned;
+    });
 }
 async function persistOutputFolders(folders, userId) {
-    const cleaned = cleanOutputFolders(folders);
-    await spindle.userStorage.setJson(OUTPUT_FOLDERS_FILE, cleaned, {
-        indent: 2,
-        userId
+    return withTaggedMessageFinalizeLock(outputFolderStorageLock(userId), async ()=>{
+        const migrated = await migrateLegacyLookIds(folders);
+        const cleaned = cleanOutputFolders(migrated.value);
+        await spindle.userStorage.setJson(OUTPUT_FOLDERS_FILE, cleaned, {
+            indent: 2,
+            userId
+        });
+        return cleaned;
     });
-    return cleaned;
 }
 async function createOutputFolder(name, bindingType, userId) {
     const folders = await loadOutputFolders(userId);
@@ -5367,6 +5637,197 @@ async function loadGenerationRecords(userId) {
     });
     return Array.isArray(value) ? value.slice(0, GENERATION_RECORD_LIMIT) : [];
 }
+async function encodeStudioWebp(bytes, quality) {
+    const native = globalThis.Bun?.Image;
+    if (typeof native !== "function") throw new Error("Native WebP encoding is unavailable on this host. Edit can still export WebP in the browser.");
+    const output = await new native(bytes, {
+        autoOrient: false
+    }).webp({
+        quality
+    }).buffer();
+    return output instanceof Uint8Array ? output : new Uint8Array(output);
+}
+async function optimizeDeliveryImage(id, userId, force = false, signal, quiet = true) {
+    const unchanged = {
+        id,
+        url: `/api/v1/images/${encodeURIComponent(id)}`,
+        optimized: false
+    };
+    let preference;
+    try {
+        preference = await readStudioOptimization(userId);
+    } catch (error) {
+        if (!quiet) throw error;
+        return {
+            ...unchanged,
+            reason: "unavailable"
+        };
+    }
+    if (!force && !preference.autoOptimize) return {
+        ...unchanged,
+        reason: "disabled"
+    };
+    const work = async ()=>{
+        signal?.throwIfAborted();
+        if (!castKey(id) || !spindle.permissions.has("images")) throw new Error("Choose a Studio image you own.");
+        const source = await spindle.images.get(id, {
+            onlyOwned: true,
+            specificity: "full",
+            userId
+        }) || (force ? await spindle.images.get(id, {
+            onlyOwned: false,
+            specificity: "full",
+            userId
+        }) : null);
+        if (!source || source.id !== id) throw new Error("The original owned image is unavailable to this account (missing or inaccessible).");
+        const mime = asString(source.mime_type);
+        if (mime === "image/webp") return {
+            ...unchanged,
+            reason: "already-webp"
+        };
+        if (![
+            "image/png",
+            "image/jpeg"
+        ].includes(mime)) return {
+            ...unchanged,
+            reason: "unsupported-format"
+        };
+        if (typeof spindle.images.readBinary !== "function" || typeof spindle.images.upload !== "function") throw new Error("This host does not expose native image reads and uploads.");
+        const records = await loadGenerationRecords(userId), original = records.find((r)=>r.imageId === id);
+        const existing = records.find((r)=>r.initImageId === id && r.studioMetadata?.studio_stage === "delivery_optimized" && r.studioMetadata.studio_delivery_quality === String(preference.webpQuality));
+        if (existing?.imageId && await spindle.images.get(existing.imageId, {
+            onlyOwned: true,
+            specificity: "sm",
+            userId
+        })) return {
+            id: existing.imageId,
+            url: existing.imageUrl,
+            record: existing,
+            optimized: true,
+            originalBytes: Number(existing.studioMetadata?.studio_original_bytes) || undefined,
+            encodedBytes: Number(existing.studioMetadata?.studio_encoded_bytes) || undefined,
+            reason: "reused"
+        };
+        const bytes = await spindle.images.readBinary(id, userId);
+        signal?.throwIfAborted();
+        const size = encodedImageDimensions(bytes, mime);
+        if (!size || bytes.length > 50 * 1024 * 1024 || size.width * size.height > 36_000_000 || Math.max(size.width, size.height) > 8192) throw new Error("Source exceeds the delivery optimizer safety limit.");
+        if (mime === "image/png") {
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            for(let pos = 8; pos + 12 <= bytes.length;){
+                const length = view.getUint32(pos), type = String.fromCharCode(...bytes.subarray(pos + 4, pos + 8));
+                if (type === "acTL") return {
+                    ...unchanged,
+                    reason: "animated"
+                };
+                if (length > bytes.length - pos - 12) break;
+                if (type === "IDAT") break;
+                pos += length + 12;
+            }
+        }
+        const encoded = await encodeStudioWebp(bytes, preference.webpQuality);
+        signal?.throwIfAborted();
+        const outSize = encodedImageDimensions(encoded, "image/webp");
+        if (!outSize || outSize.width !== size.width || outSize.height !== size.height) throw new Error("WebP encoder returned unexpected dimensions or invalid data.");
+        if (encoded.length >= bytes.length) return {
+            ...unchanged,
+            reason: "not-smaller",
+            originalBytes: bytes.length,
+            encodedBytes: encoded.length
+        };
+        const input = {
+            studioStage: "delivery_optimized",
+            studioSurface: original?.studioMetadata?.studio_surface || "delivery",
+            studioParentImageId: id,
+            prompt: original?.prompt || "",
+            negativePrompt: original?.negativePrompt || "",
+            model: original?.model || "",
+            parameters: {
+                ...asRecord(original?.parameters),
+                width: size.width,
+                height: size.height,
+                rawRequestOverride: '{"donotsave":true}'
+            }
+        };
+        const metadata = await tagStudioGeneration(input, userId);
+        for (const key of [
+            "studio_cast_group",
+            "studio_background_key",
+            "studio_background_variant",
+            "studio_genesis_job"
+        ]){
+            const value = original?.studioMetadata?.[key];
+            if (value) metadata[key] = value;
+        }
+        metadata.studio_storage = "lumi_only";
+        metadata.studio_delivery_source_image_id = id;
+        metadata.studio_delivery_quality = String(preference.webpQuality);
+        metadata.studio_original_bytes = String(bytes.length);
+        metadata.studio_encoded_bytes = String(encoded.length);
+        signal?.throwIfAborted();
+        const uploaded = await spindle.images.upload({
+            data: encoded,
+            filename: (asString(source.original_filename).replace(/\.[^.]+$/, "") || "Artwork") + " - optimized.webp",
+            mime_type: "image/webp",
+            ...source.owner_chat_id ? {
+                owner_chat_id: source.owner_chat_id
+            } : {},
+            ...source.owner_character_id ? {
+                owner_character_id: source.owner_character_id
+            } : {}
+        }, userId);
+        const savedId = castKey(uploaded?.id);
+        if (!savedId || savedId === id) throw new Error("Lumiverse did not return a distinct optimized image.");
+        const url = `/api/v1/images/${encodeURIComponent(savedId)}`;
+        const record = await saveGenerationRecord({
+            imageId: savedId,
+            imageUrl: url,
+            studioMetadata: metadata
+        }, input, {
+            workflow: "WebP delivery optimization",
+            initImageId: id,
+            initImageLabel: "Original delivery source",
+            renderStyle: original?.renderStyle,
+            manualLore: original?.manualLore,
+            manualLoreDiagnostics: original?.manualLoreDiagnostics
+        }, {
+            totalMs: 0,
+            prep: "",
+            generation: "",
+            source: "measured",
+            resolvedPrompt: original?.resolvedPrompt || "",
+            resolvedNegativePrompt: original?.resolvedNegativePrompt || "",
+            presets: original?.presets || [],
+            swarmPath: "",
+            swarmPathVerified: false,
+            resolvedSeed: null
+        }, userId);
+        try {
+            const folder = (await loadOutputFolders(userId)).find((item)=>item.id !== FAVORITES_FOLDER_ID && item.imageIds.includes(id));
+            if (folder) await moveOutputToFolder(savedId, folder.id, userId);
+        } catch (error) {
+            spindle.log.warn(`Optimized image saved; could not file copy: ${String(error)}`);
+        }
+        return {
+            id: savedId,
+            url,
+            record,
+            optimized: true,
+            originalBytes: bytes.length,
+            encodedBytes: encoded.length
+        };
+    };
+    try {
+        return await withTaggedMessageFinalizeLock(`delivery:${userId || "default"}:${id}:${preference.webpQuality}`, work);
+    } catch (error) {
+        if (signal?.aborted || !quiet) throw error;
+        spindle.log.warn(`Delivery optimization skipped: ${String(error)}`);
+        return {
+            ...unchanged,
+            reason: "unavailable"
+        };
+    }
+}
 function sanitizeRawOverrideForRecord(value) {
     if (typeof value !== "string" || !value.trim()) return "";
     try {
@@ -5407,6 +5868,7 @@ async function saveGenerationRecord(result, input, hints, timing, userId) {
     const loraWeights = Array.isArray(parameters.loraWeights) ? parameters.loraWeights.map(Number) : [];
     const record = {
         studioMetadata: result?.studioMetadata,
+        renderStyle: cleanRenderStyleReceipt(hints.renderStyle),
         ...Array.isArray(hints.manualLore) && hints.manualLore.length ? {
             manualLore: hints.manualLore,
             manualLoreDiagnostics: stringList(hints.manualLoreDiagnostics, 128)
@@ -5504,7 +5966,7 @@ async function loadLatestSwarmGenerationMetadata(connection, token, input, total
         swarmPathVerified: false,
         resolvedSeed: metadataNumber(inputParameters, "seed")
     };
-    if (!spindle.permissions.has("cors_proxy")) return fallback;
+    if (asRecord(input.studioMetadata).studio_storage === "lumi_only" || !spindle.permissions.has("cors_proxy")) return fallback;
     let metadataTimer;
     try {
         return await Promise.race([
@@ -5738,6 +6200,10 @@ function createProviderTiming(input, clientJobId, userId) {
     let eventCount = 0, progressCount = 0, previewCount = 0, maxEventGapMs = 0, maxReadWaitMs = 0, maxForwardMs = 0;
     let lastStep = 0, lastTotal = 0, previousStep, previousTotal, previousNode = "";
     let transport = "not-dispatched", phase = "metadata", nearEndSeen = false;
+    let nativeTraceId = "";
+    let nativeLastProgressMs, nativeProviderEndMs;
+    let nativeHostReturnedMs, nativeHostSavedMs;
+    const nativeTime = (value)=>typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
     const sinceDispatch = ()=>dispatchAt === undefined ? undefined : providerElapsed(dispatchAt);
     const emit = (action, fields = {})=>traceProviderTiming(action, {
             ...identity,
@@ -5800,12 +6266,22 @@ function createProviderTiming(input, clientJobId, userId) {
                 });
             }
         },
+        native (trace) {
+            if (!trace.traceId || nativeTraceId && trace.traceId !== nativeTraceId) return;
+            nativeTraceId = trace.traceId;
+            if (trace.action === "raw-progress-summary") nativeLastProgressMs = nativeTime(trace.details?.lastProgressMs);
+            if (trace.action === "image-fetch-complete" || trace.action === "provider-result-ready") nativeProviderEndMs = nativeTime(trace.providerElapsedMs);
+            if (trace.action === "host-provider-returned") nativeHostReturnedMs = nativeTime(trace.hostElapsedMs);
+            if (trace.action === "host-persist-complete") nativeHostSavedMs = nativeTime(trace.hostElapsedMs);
+        },
         forward (start) {
             maxForwardMs = Math.max(maxForwardMs, providerElapsed(start));
         },
         finish (outcome, result) {
             const lastProgressToResultMs = lastProgressMs === undefined || dispatchAt === undefined ? undefined : Math.max(0, providerElapsed(dispatchAt) - lastProgressMs);
+            const nativeLastProgressToSavedMs = outcome === "returned" && nativeLastProgressMs !== undefined && nativeProviderEndMs !== undefined && nativeHostReturnedMs !== undefined && nativeHostSavedMs !== undefined && nativeProviderEndMs >= nativeLastProgressMs && nativeHostSavedMs >= nativeHostReturnedMs ? nativeProviderEndMs - nativeLastProgressMs + nativeHostSavedMs - nativeHostReturnedMs : undefined;
             emit("provider-summary", {
+                nativeLastProgressToSavedMs,
                 outcome,
                 phase,
                 transport,
@@ -5885,7 +6361,10 @@ async function executeGenerationWithProgress(input, controller, clientJobId, use
     }
     const generationInput = {
         ...providerInput,
-        signal: controller.signal
+        signal: controller.signal,
+        ...(spindle.host?.capabilities?.["image-gen-stream-trace-v1"] ?? 0) >= 1 ? {
+            includeTrace: true
+        } : {}
     };
     timing.dispatch("stream");
     const iterator = await awaitGenerationTask(controller.signal, ()=>streamFactory.call(spindle.imageGen, generationInput));
@@ -5896,6 +6375,7 @@ async function executeGenerationWithProgress(input, controller, clientJobId, use
     let lastStep = 0;
     let lastTotalSteps = 0;
     let streamedResult = null;
+    let imageAvailable = false;
     while(true){
         const readStarted = providerClock();
         const next = await awaitGenerationTask(controller.signal, ()=>iterator.next());
@@ -5908,6 +6388,52 @@ async function executeGenerationWithProgress(input, controller, clientJobId, use
             throw new Error("Lumiverse's image generation stream ended without a final result.");
         }
         const chunk = asRecord(next.value);
+        if (chunk.type === "trace") {
+            const trace = chunk;
+            timing.native(trace);
+            if (trace.action === "image-preview-ready") imageAvailable = true;
+            const details = {};
+            for (const [key, value] of Object.entries(asRecord(trace.details))){
+                if (typeof value === "number" && Number.isFinite(value) || typeof value === "boolean") details[key] = value;
+            }
+            timing.emit("native-provider-trace", {
+                nativeAction: asString(trace.action),
+                traceId: asString(trace.traceId),
+                hostElapsedMs: trace.hostElapsedMs,
+                providerElapsedMs: trace.providerElapsedMs,
+                details
+            });
+            const phases = {
+                "session-start": "Connecting to SwarmUI…",
+                "socket-open-start": "Opening progress stream…",
+                "request-sent": "Waiting for SwarmUI…",
+                "first-progress-frame": "Rendering in SwarmUI…",
+                "image-frame": "Image ready · waiting for batch…",
+                "image-preview-ready": "Image available · processing batch…",
+                "batch-complete-frame": "Finishing SwarmUI batch…",
+                "socket-cleanup-start": "Closing progress stream…",
+                "image-fetch-start": "Receiving image…",
+                "host-persist-start": "Saving image in Lumiverse…",
+                "host-persist-complete": "Image saved · delivering result…"
+            };
+            const phase = phases[trace.action];
+            if (phase) {
+                const data = {
+                    step: lastStep,
+                    totalSteps: lastTotalSteps,
+                    preview: "",
+                    nodeId: "",
+                    phase
+                };
+                if (onProgress) onProgress(data);
+                else spindle.sendToFrontend({
+                    type: "generation_progress",
+                    clientJobId,
+                    data
+                }, userId);
+            }
+            continue;
+        }
         const chunkData = asRecord(chunk.data);
         const nestedResult = asRecord(chunk.result);
         const dataResult = asRecord(chunkData.result);
@@ -5923,9 +6449,15 @@ async function executeGenerationWithProgress(input, controller, clientJobId, use
         const data = {
             step,
             totalSteps,
+            ...imageAvailable ? {
+                phase: "Image available · processing batch…"
+            } : {},
             preview: metadataString(chunk, "preview", "imageDataUrl", "image_data_url") || metadataString(chunkData, "preview", "imageDataUrl", "image_data_url"),
             nodeId: metadataString(chunk, "nodeId", "node_id") || metadataString(chunkData, "nodeId", "node_id")
         };
+        if (imageAvailable && data.preview) timing.emit("provider-image-preview-dispatch", {
+            previewCharacters: data.preview.length
+        });
         timing.progress(data, metadataNumber(chunk, "step") !== null || metadataNumber(chunkData, "step") !== null);
         const forwardStarted = providerClock();
         if (onProgress) onProgress(data);
@@ -6056,6 +6588,7 @@ function cleanTagAutomationConfig(value) {
         stripUserOnlyLoraStack: record.stripUserOnlyLoraStack === true,
         autoPrintCharacterPositive: record.autoPrintCharacterPositive === true,
         autoFinalizeInline: record.autoFinalizeInline === true,
+        inlineFinalizeRecipe: inlineFinalizeRecipeName(record.inlineFinalizeRecipe),
         deleteDrafts: typeof record.deleteDrafts === "boolean" ? record.deleteDrafts : undefined,
         requiredImageMin,
         requiredImageMax,
@@ -6078,6 +6611,7 @@ async function loadTagAutomationConfig(userId) {
             stripUserOnlyLoraStack: false,
             autoPrintCharacterPositive: false,
             autoFinalizeInline: false,
+            inlineFinalizeRecipe: "",
             requiredImageMin: 0,
             requiredImageMax: 0,
             promptMode: "multi",
@@ -6626,6 +7160,7 @@ async function saveStudioGenerationProfile(input, recordHints, userId) {
         updatedAt: Date.now()
     });
     if (!profile) return null;
+    await readStudioRetention(userId, true);
     await spindle.userStorage.setJson(STUDIO_GENERATION_PROFILE_FILE, profile, {
         indent: 2,
         userId
@@ -7988,7 +8523,10 @@ async function applyCharacterLayer(chatId, scenePrompt, includeCharacter = true,
     const activeLook = includeCharacter ? looks.find(matchesLook) || looks.find((look)=>look.id === visualFolder?.binding?.activeLookId) || looks.find((look)=>look.id === "default") || null : null;
     const renderSettings = await loadRenderSettings(userId);
     const liveProfile = inheritWorkspaceStyle ? await loadStudioGenerationProfile(userId) : null;
-    const style = renderSettings.styles.find((item)=>item.id === ((includeCharacter ? activeLook?.styleId || visualFolder?.binding?.styleId : "") || asString(liveProfile?.recordHints?.styleId)));
+    const lookStyleId = includeCharacter ? activeLook?.styleId : "";
+    const characterStyleId = includeCharacter ? visualFolder?.binding?.styleId : "";
+    const style = renderSettings.styles.find((item)=>item.id === (lookStyleId || characterStyleId || asString(liveProfile?.recordHints?.styleId)));
+    const selectedStyle = renderStyleReceipt(style, lookStyleId ? "look" : characterStyleId ? "character" : "workspace");
     const generationRecipe = resolveGenerationConfig({
         style,
         characterBase: includeCharacter ? visualFolder?.binding : undefined,
@@ -8175,6 +8713,11 @@ async function applyCharacterLayer(chatId, scenePrompt, includeCharacter = true,
             ].filter(Boolean).join(", ");
         }
         if (includeCharacter && !includePersona && (automation.promptMode === "pov" || /\b(?:pov|first[- ]person)\b/i.test(prompt))) prompt = normalizePovLanguage(prompt);
+        const addition = style?.positiveAppend?.trim();
+        if (addition && !prompt.toLowerCase().includes(addition.toLowerCase())) prompt = [
+            prompt,
+            addition
+        ].filter(Boolean).join(", ");
     }
     if (!scenePlan) prompt = prompt.replace(/(?:\s*,\s*){2,}/g, ", ").replace(/^\s*,\s*|\s*,\s*$/g, "").trim();
     if (explicitCount !== undefined && automation.countStrength) {
@@ -8224,6 +8767,7 @@ async function applyCharacterLayer(chatId, scenePrompt, includeCharacter = true,
         family,
         compilerDiagnostics,
         mossLayout,
+        renderStyle: selectedStyle,
         generationRecipe,
         prompt,
         negativePrompt: [
@@ -8305,12 +8849,21 @@ async function ensureCharacterOutputFolder(characterId, characterName, imageId, 
     folder.updatedAt = Date.now();
     await persistOutputFolders(folders, userId);
 }
+function taggedDisplayRatio(job) {
+    const params = asRecord(asRecord(job.generationInput).parameters);
+    const width = Number(params.width), height = Number(params.height);
+    const [x, y] = (cleanAspect(job.aspect) || "4:3").split(":").map(Number);
+    const ratio = width > 0 && height > 0 ? width / height : x / y;
+    return Number.isFinite(ratio) && ratio >= .1 && ratio <= 10 ? ratio : x / y;
+}
 function taggedJobPublic(job) {
     return {
         id: job.id,
         key: job.key,
         tagFingerprint: stableTextHash(job.attachmentFullMatch || job.fullMatch),
         packetFingerprint: stableTextHash(taggedPacketIdentity(job.attachmentFullMatch || job.fullMatch)),
+        authoredPacketFingerprint: stableTextHash(taggedPacketIdentity(job.fullMatch)),
+        displayRatio: taggedDisplayRatio(job),
         draftImageId: job.draftImage?.id || "",
         finalImageId: job.finalImage?.id || "",
         swipeId: job.swipeId,
@@ -8588,6 +9141,76 @@ async function removeTaggedImageFromChat(job, userId) {
         };
     });
 }
+async function cleanupAttachedFinalizeDrafts(job, draftId, supersededIds, userId) {
+    const deleted = [];
+    const candidates = [
+        ...new Set(supersededIds)
+    ].filter((id)=>id && id !== job.imageId);
+    for (const id of candidates){
+        try {
+            if (removedTaggedJobs.has(job.id)) break;
+            const rows = await loadTaggedImageJobs(userId);
+            const current = rows.find((item)=>item.id === job.id);
+            if (!current?.inserted || current.imageId !== job.imageId || current.clientJobId !== job.clientJobId || current.messageId !== job.messageId || current.swipeId !== job.swipeId) break;
+            const messages = await spindle.chat.getMessages(job.chatId);
+            const target = findTaggedMessageTarget(messages, job);
+            if (!target || asString(taggedImageAttachment(target, job).imageId) !== job.imageId || !replaceAttachedTaggedImage(asString(target.content), job, "", job.imageUrl, true).replaced) break;
+            const folders = await loadOutputFolders(userId);
+            const explicitReferences = [
+                await readCastLibrary(userId),
+                (await readGenesisJobs(userId)).filter((item)=>item.status !== "ready"),
+                await spindle.userStorage.getJson("expression-set.json", {
+                    fallback: null,
+                    userId
+                }),
+                await spindle.userStorage.getJson("expression-bank.json", {
+                    fallback: null,
+                    userId
+                }),
+                await loadStudioGenerationProfile(userId),
+                await spindle.userStorage.getJson("persona-visual-presets.json", {
+                    fallback: null,
+                    userId
+                }),
+                rows.filter((item)=>item.id !== job.id),
+                messages
+            ];
+            if (finalizeProtected(userId, `inline-${job.id}`).has(id) || folders.some((folder)=>folder.id === FAVORITES_FOLDER_ID && folder.imageIds.includes(id) || folder.binding && JSON.stringify(folder.binding).includes(id)) || explicitReferences.some((value)=>(JSON.stringify(value) || "").includes(id))) {
+                traceTaggedLifecycle("finalize-draft-retained", {
+                    ...job,
+                    imageId: id
+                }, "referenced", userId);
+                continue;
+            }
+            if (!await spindle.images.delete(id, userId)) {
+                traceTaggedLifecycle("finalize-draft-retained", {
+                    ...job,
+                    imageId: id
+                }, "delete-refused", userId);
+                continue;
+            }
+            deleted.push(id);
+            traceTaggedLifecycle("finalize-draft-deleted", {
+                ...job,
+                imageId: id
+            }, undefined, userId);
+            await deleteGenerationRecord(id, userId);
+            await moveOutputToFolder(id, "", userId);
+        } catch (error) {
+            spindle.log.warn(`Could not clean finalized draft ${id}: ${String(error)}`);
+            traceTaggedLifecycle("finalize-draft-cleanup-failed", {
+                ...job,
+                imageId: id
+            }, undefined, userId);
+        }
+    }
+    if (deleted.includes(draftId)) {
+        job.draftImage = undefined;
+        await upsertTaggedImageJob(job, userId);
+        sendTaggedJobState(job, userId);
+    }
+    return deleted;
+}
 async function finalizeTaggedImageJob(job, userId, expectedImageId) {
     const settled = settledTaggedSources.get(job.id);
     if (settled) applyTaggedSourceSettlement(job, settled);
@@ -8624,7 +9247,7 @@ async function finalizeTaggedImageJob(job, userId, expectedImageId) {
         if (expectedImageId && (targetMessageId !== initialMessageId || (cleanTaggedSwipeId(target.studioSwipeId) ?? 0) !== (cleanTaggedSwipeId(target.swipe_id) ?? 0) || asString(attachment.imageId) !== expectedImageId || job.output === "url" && content.includes(job.imageUrl))) return false;
         job.swipeId = cleanTaggedSwipeId(target.studioSwipeId);
         const alt = job.alt || `Generated illustration for ${job.slot}`;
-        const markup = job.output === "url" ? job.imageUrl : `<figure data-swarm-studio-image="true" data-swarm-studio-job-id="${escapeHtmlAttribute(job.id)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" tabindex="0" style="position:relative;display:block;width:100%;height:100%;margin:0;"><img src="${escapeHtmlAttribute(job.imageUrl)}" alt="${escapeHtmlAttribute(alt)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" data-swarm-studio-fit="cover" loading="lazy" style="display:block;width:100%;height:100%;min-width:100%;min-height:100%;max-width:none;max-height:none;object-fit:cover;object-position:center;"><span data-swarm-studio-inline-action="true" tabindex="0" role="button" aria-label="Illustration actions for ${escapeHtmlAttribute(alt)}">↻</span></figure>`;
+        const markup = job.output === "url" ? job.imageUrl : `<figure data-swarm-studio-image="true" data-swarm-studio-job-id="${escapeHtmlAttribute(job.id)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" data-no-island="true" data-swarm-studio-display-ratio="true" tabindex="0" style="position:relative;display:block;width:100%;height:auto;aspect-ratio:${taggedDisplayRatio(job)};margin:0;overflow:hidden;min-height:0;"><img src="${escapeHtmlAttribute(job.imageUrl)}" alt="${escapeHtmlAttribute(alt)}" data-swarm-studio-slot="${escapeHtmlAttribute(job.slot)}" data-swarm-studio-fit="cover" loading="lazy" style="position:absolute;inset:0;display:block;width:100%;height:100%;min-width:100%;min-height:100%;max-width:none;max-height:none;object-fit:cover;object-position:center;"><span data-swarm-studio-inline-action="true" tabindex="0" role="button" aria-label="Illustration actions for ${escapeHtmlAttribute(alt)}">↻</span></figure>`;
         const replacement = expectedImageId ? replaceAttachedTaggedImage(content, job, markup, previousImageUrl, true) : replaceTaggedImagePlaceholder(content, job, markup, previousImageUrl);
         if (!replacement.replaced) {
             return false;
@@ -9017,6 +9640,7 @@ async function runTaggedImageJob(job, useOriginalProfile, userId, overrides = {}
                         traceSwarmReportedTiming(job.clientJobId, timing, asString(draftResult.imageId), userId);
                         const saved = await saveGenerationRecord(draftResult, input, {
                             ...asRecord(profile?.recordHints),
+                            renderStyle: characterLayer.renderStyle,
                             source: "message-tag"
                         }, timing, userId);
                         traceTaggedLifecycle("history-saved", job, undefined, userId);
@@ -9079,7 +9703,7 @@ async function runTaggedImageJob(job, useOriginalProfile, userId, overrides = {}
         })().catch((error)=>spindle.log.warn(`Could not publish illustration ${job.id}: ${String(error)}`));
         const inserted = await finalizeTaggedImageJobWithRetry(job, userId);
         await publication;
-        let autoFinalized = false;
+        let autoFinalized = false, attemptedFinalize = false;
         if (inserted && job.output === "inline" && automation.autoFinalizeInline && record !== null && !removedTaggedJobs.has(job.id)) {
             try {
                 const connection = await connectionForTaggedProfile(job.generationInput ? {
@@ -9087,17 +9711,30 @@ async function runTaggedImageJob(job, useOriginalProfile, userId, overrides = {}
                     recordHints: {},
                     updatedAt: job.updatedAt
                 } : profile, userId);
-                const savedUpscale = await readStudioUpscaleSettings(connection.id, userId);
-                if (hasConfiguredStudioUpscale(savedUpscale)) {
+                const savedUpscale = automation.inlineFinalizeRecipe ? undefined : await readStudioUpscaleSettings(connection.id, userId);
+                if (automation.inlineFinalizeRecipe || savedUpscale && hasConfiguredStudioUpscale(savedUpscale)) {
+                    attemptedFinalize = true;
                     const draftImage = {
                         id: job.imageId,
                         url: job.imageUrl
                     };
-                    const final = await upscaleOutput(job.imageId, connection, userId, job, undefined, savedUpscale);
+                    let final = automation.inlineFinalizeRecipe ? await runAttachedFinalizeRecipe(job, connection, automation.inlineFinalizeRecipe, record, userId) : {
+                        ...await upscaleOutput(job.imageId, connection, userId, job, undefined, savedUpscale),
+                        supersededIds: [
+                            draftImage.id
+                        ]
+                    };
+                    if (final.id === draftImage.id) throw new Error("Finalize returned the original image.");
+                    const delivery = await optimizeDeliveryImage(final.id, userId);
+                    if (delivery.optimized) final = {
+                        ...final,
+                        id: delivery.id,
+                        url: delivery.url
+                    };
                     const deleteDraft = filingFinished && automation.deleteDrafts === true && spindle.permissions.has("images");
                     const updated = {
                         ...job,
-                        draftImage: deleteDraft ? undefined : draftImage,
+                        draftImage,
                         finalImage: {
                             id: final.id,
                             url: final.url
@@ -9105,16 +9742,22 @@ async function runTaggedImageJob(job, useOriginalProfile, userId, overrides = {}
                         imageId: final.id,
                         imageUrl: final.url
                     };
-                    if (await finalizeTaggedImageJob(updated, userId, deleteDraft ? draftImage.id : undefined)) {
+                    if (await finalizeTaggedImageJob(updated, userId, automation.inlineFinalizeRecipe || deleteDraft ? draftImage.id : undefined)) {
                         Object.assign(job, updated);
                         autoFinalized = true;
-                        if (deleteDraft && await spindle.images.delete(draftImage.id, userId)) {
-                            await deleteGenerationRecord(draftImage.id, userId);
-                            await moveOutputToFolder(draftImage.id, "", userId);
-                            await setOutputsFavorite([
-                                draftImage.id
-                            ], false, userId);
-                        }
+                        let deletedIds = [];
+                        if (deleteDraft) deletedIds = await cleanupAttachedFinalizeDrafts(job, draftImage.id, final.supersededIds, userId);
+                        else if (automation.deleteDrafts) traceTaggedLifecycle("finalize-draft-retained", job, "filing-or-permission", userId);
+                        spindle.sendToFrontend({
+                            type: "inline_finalize_completed",
+                            data: {
+                                draftId: draftImage.id,
+                                finalId: final.id,
+                                finalUrl: final.url,
+                                deletedIds,
+                                record: (await loadGenerationRecords(userId)).find((item)=>item.imageId === final.id)
+                            }
+                        }, userId);
                     } else if (!removedTaggedJobs.has(job.id)) {
                         const current = (await loadTaggedImageJobs(userId)).find((item)=>item.id === job.id);
                         if (current?.imageId === draftImage.id && current.inserted) {
@@ -9133,6 +9776,31 @@ async function runTaggedImageJob(job, useOriginalProfile, userId, overrides = {}
                 }
             } catch (error) {
                 spindle.log.warn(`Could not auto-finalize inline image ${job.id}: ${error instanceof Error ? error.message : String(error)}`);
+            } finally{
+                if (automation.inlineFinalizeRecipe) finalizeLease(userId, `inline-${job.id}`, [], true);
+            }
+        }
+        if (inserted && !autoFinalized && !attemptedFinalize && record !== null && !removedTaggedJobs.has(job.id)) {
+            const currentId = job.imageId, delivery = await optimizeDeliveryImage(currentId, userId);
+            if (delivery.optimized && delivery.id !== currentId && !removedTaggedJobs.has(job.id)) {
+                const updated = {
+                    ...job,
+                    imageId: delivery.id,
+                    imageUrl: delivery.url
+                };
+                if (await finalizeTaggedImageJob(updated, userId, currentId)) {
+                    Object.assign(job, updated);
+                    spindle.sendToFrontend({
+                        type: "inline_finalize_completed",
+                        data: {
+                            draftId: currentId,
+                            finalId: delivery.id,
+                            finalUrl: delivery.url,
+                            deletedIds: [],
+                            record: delivery.record
+                        }
+                    }, userId);
+                }
             }
         }
         if (inserted && automation.completionToast && typeof spindle.toast?.success === "function") {
@@ -9401,7 +10069,7 @@ function normalizeStudioUpscaleSettings(value) {
     const factor = Number(raw.factor);
     return {
         mode: raw.mode === "saved" || raw.mode === "custom" ? raw.mode : "model",
-        factor: factor === 3 || factor === 4 ? factor : 2,
+        factor: factor === 1 || factor === 3 || factor === 4 ? factor : 2,
         model: asString(raw.model).trim().slice(0, 500),
         workflow: asString(raw.workflow).trim().slice(0, 500),
         imageParam: asString(raw.imageParam).trim().slice(0, 200),
@@ -9991,6 +10659,19 @@ export function encodedImageDimensions(bytes, mime) {
     }
     return null;
 }
+export function validateStudioDerivativeDimensions(width, height, operation, factor) {
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || Math.max(width, height) > 8192 || width * height > 16_777_216) {
+        throw new Error(`Source image dimensions ${Number.isFinite(width) ? width : "unknown"} × ${Number.isFinite(height) ? height : "unknown"} are invalid or exceed the 8192px / 16 MP source safety limit. Use a smaller source.`);
+    }
+    if (operation === "upscale" && (![
+        1,
+        2,
+        3,
+        4
+    ].includes(factor) || width * factor > 8192 || height * factor > 8192 || width * height * factor * factor > 36_000_000)) {
+        throw new Error("That upscale would exceed the 8192px / 36-megapixel output safety limit. Try a lower factor or smaller source.");
+    }
+}
 async function upscaleOutput(imageId, connection, userId, job, controller = new AbortController(), requestedSettings, operation, onProgress, surface = job ? "inline" : "main_studio") {
     const { signal } = controller;
     const upscalePreparationStarted = providerClock();
@@ -10022,13 +10703,8 @@ async function upscaleOutput(imageId, connection, userId, job, controller = new 
     const encoded = encodedImageDimensions(pixels, mimeType);
     const width = encoded?.width ?? Number(image.width);
     const height = encoded?.height ?? Number(image.height);
-    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || Math.max(width, height) > 4096) {
-        throw new Error(`Source image dimensions ${Number.isFinite(width) ? width : "unknown"} × ${Number.isFinite(height) ? height : "unknown"} are invalid or exceed 4096px per side. Resume after the source is available or use a smaller source.`);
-    }
     const settings = requestedSettings === undefined ? null : normalizeStudioUpscaleSettings(requestedSettings);
-    if (settings && !operation && (width * settings.factor > 8192 || height * settings.factor > 8192 || width * height * settings.factor * settings.factor > 36_000_000)) {
-        throw new Error("That upscale would exceed the 8192px / 36-megapixel output safety limit. Try a lower factor or smaller source.");
-    }
+    validateStudioDerivativeDimensions(width, height, operation || (!settings || settings.mode === "model" ? "upscale" : "workflow"), settings?.factor ?? 2);
     let binary = "";
     for(let offset = 0; offset < pixels.length; offset += 8192)binary += String.fromCharCode(...pixels.subarray(offset, offset + 8192));
     if (!binary) throw new Error("The source image is empty.");
@@ -10128,6 +10804,10 @@ async function upscaleOutput(imageId, connection, userId, job, controller = new 
             upscaleWorkflow: settings?.mode === "saved" ? settings.workflow : ""
         }
     }, {
+        renderStyle: original?.renderStyle ? {
+            ...original.renderStyle,
+            inherited: true
+        } : undefined,
         workflow: operation === "remove-background" ? "Expression background removal" : recipe.workflow,
         initImageId: imageId,
         initImageLabel: asString(image.original_filename)
@@ -10256,19 +10936,19 @@ async function processFolderExpression(payload, controller, onProgress, userId, 
         throw new Error(!remove ? "Configure AI Upscale for this connection before enhancing expressions." : savedBackground ? "Choose a saved background-removal workflow and its image input." : "Paste a background-removal API graph.");
     }
     const factor = payload.factor;
-    if (!remove && settings.mode === "model" && (factor === 2 || factor === 3 || factor === 4)) settings.factor = factor;
+    if (!remove && settings.mode === "model" && (factor === 1 || factor === 2 || factor === 3 || factor === 4)) settings.factor = factor;
     const result = await upscaleOutput(imageId, connection, userId, undefined, controller, settings, remove ? "remove-background" : undefined, onProgress, "expression");
     return {
         id: result.id,
         url: result.url
     };
 }
-async function readAttachedInlineJob(jobId, expectedImageId, userId) {
+async function readAttachedInlineJob(jobId, expectedImageId, userId, allowActiveRead = false) {
     const job = (await loadTaggedImageJobs(userId)).find((item)=>item.id === jobId);
     if (job && !job.inserted && !runningTaggedJobs.has(job.id) && !pendingTaggedJobs.has(job.id) && !taggedFinalizeRetries.has(job.id)) {
         await recoverCommittedInlineImage(job);
     }
-    if (!job || job.status !== "ready" || !job.inserted || !expectedImageId || job.imageId !== expectedImageId || runningTaggedJobs.has(job.id) || pendingTaggedJobs.has(job.id)) {
+    if (!job || job.status !== "ready" || !job.inserted || !expectedImageId || job.imageId !== expectedImageId || !allowActiveRead && (runningTaggedJobs.has(job.id) || pendingTaggedJobs.has(job.id))) {
         throw new Error("Choose the currently attached Studio illustration.");
     }
     return job;
@@ -10282,6 +10962,20 @@ async function readOwnedInlineOutput(imageId, userId) {
     });
     if (!image || !asString(image.url).trim()) throw new Error("That Lumiverse-owned output could not be found.");
     return asRecord(image);
+}
+async function deliveryWorkingSource(id, userId, records) {
+    const record = (records ?? await loadGenerationRecords(userId)).find((row)=>row.imageId === id);
+    const parent = record?.initImageId;
+    if (record?.studioMetadata?.studio_stage !== "delivery_optimized" || !parent || parent === id) return id;
+    const image = await spindle.images.get(parent, {
+        onlyOwned: true,
+        specificity: "full",
+        userId
+    });
+    return image && [
+        "image/png",
+        "image/jpeg"
+    ].includes(asString(image.mime_type)) ? parent : id;
 }
 async function selectInlineVariant(jobId, expectedImageId, action, userId, options = {}) {
     const key = generationKey(userId, jobId);
@@ -10318,13 +11012,18 @@ async function selectInlineVariant(jobId, expectedImageId, action, userId, optio
                 recordHints: {},
                 updatedAt: job.updatedAt
             } : await loadStudioGenerationProfile(userId), userId);
-            const savedUpscale = await readStudioUpscaleSettings(connection.id, userId);
-            const configuredUpscale = hasConfiguredStudioUpscale(savedUpscale);
-            const final = await upscaleOutput(job.imageId, connection, userId, job, controller, configuredUpscale ? savedUpscale : undefined);
+            const automation = await loadTagAutomationConfig(userId);
+            const savedUpscale = automation.inlineFinalizeRecipe ? undefined : await readStudioUpscaleSettings(connection.id, userId);
+            const configuredUpscale = !!savedUpscale && hasConfiguredStudioUpscale(savedUpscale);
+            const workingId = await deliveryWorkingSource(job.imageId, userId);
+            controller.signal.throwIfAborted();
+            const final = automation.inlineFinalizeRecipe ? await runAttachedFinalizeRecipe(job, connection, automation.inlineFinalizeRecipe, (await loadGenerationRecords(userId)).find((item)=>item.imageId === workingId), userId, controller, workingId) : await upscaleOutput(workingId, connection, userId, job, controller, configuredUpscale ? savedUpscale : undefined);
+            controller.signal.throwIfAborted();
+            const delivery = await optimizeDeliveryImage(final.id, userId, false, controller.signal);
             controller.signal.throwIfAborted();
             next = {
-                id: final.id,
-                url: final.url
+                id: delivery.id,
+                url: delivery.url
             };
             job.draftImage = {
                 id: job.imageId,
@@ -10359,10 +11058,11 @@ async function selectInlineVariant(jobId, expectedImageId, action, userId, optio
         }
         throw new Error("The selected chat image changed before the version could be switched.");
     } catch (error) {
-        if (inlineUpscaleControllers.get(key)?.signal.aborted) return "Stopped waiting for the upscale. The draft stayed in chat.";
+        if (inlineUpscaleControllers.get(key)?.signal.aborted) return "Stopped finalization. The draft stayed in chat.";
         throw error;
     } finally{
         inlineUpscaleControllers.delete(key);
+        finalizeLease(userId, `inline-${jobId}`, [], true);
         upscalingImages.delete(key);
     }
 }
@@ -10611,7 +11311,7 @@ function markdownImageMessage(label, url) {
     const safeUrl = url.replace(/[<>\r\n]/g, (value)=>encodeURIComponent(value));
     return `![${safeLabel}](<${safeUrl}>)`;
 }
-async function listOutputs(userId, activeChat, offset = 0, limit = HISTORY_PAGE_SIZE, allChats = false) {
+async function listOutputs(userId, activeChat, offset = 0, limit = HISTORY_PAGE_SIZE, allChats = false, includeMetadata = true) {
     const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit) || HISTORY_PAGE_SIZE));
     const safeOffset = Math.max(0, Math.trunc(offset) || 0);
     if (!spindle.permissions.has("images")) {
@@ -10632,23 +11332,29 @@ async function listOutputs(userId, activeChat, offset = 0, limit = HISTORY_PAGE_
     if (!allChats && activeChat?.id) options.chatId = activeChat.id;
     const response = await spindle.images.list(options);
     const outputs = Array.isArray(response?.data) ? response.data : [];
-    const records = await loadGenerationRecords(userId);
-    const byId = new Map(records.filter((record)=>record.imageId).map((record)=>[
-            record.imageId,
-            record
-        ]));
     return {
-        outputs: outputs.map((output)=>({
-                ...output,
-                studioMetadata: byId.get(asString(output?.id)) || null
-            })),
+        outputs: includeMetadata ? await attachOutputMetadata(outputs, userId) : outputs,
         total: Math.max(outputs.length, Number(response?.total) || 0),
         offset: safeOffset,
         limit: safeLimit
     };
 }
+async function attachOutputMetadata(outputs, userId) {
+    if (!outputs.length) return outputs;
+    const records = await loadGenerationRecords(userId);
+    const byId = new Map(records.filter((record)=>record.imageId).map((record)=>[
+            record.imageId,
+            record
+        ]));
+    return outputs.map((output)=>({
+            ...output,
+            studioMetadata: byId.get(asString(output?.id)) || null
+        }));
+}
 const CAST_BACKGROUND_FOLDER = "cast-background-assets";
 const CAST_BACKGROUND_RECEIPTS = "cast-background-receipts.json";
+const castBackgroundRequestsByJob = new WeakMap();
+let castBackgroundAttempt = 0;
 const castBackgroundJobs = new Map();
 function cleanManualBackgroundSettings(raw) {
     const value = asRecord(raw), requested = asRecord(value.recipe), recipe = sanitizeGenerationRecipe(requested), seed = value.seed === undefined ? -1 : Number(value.seed);
@@ -10784,6 +11490,34 @@ async function attachCastBackground(groupId, key, name, imageId, userId, reviewe
         }, userId);
     });
 }
+function requireBackgroundVariant(group, target) {
+    const bg = group?.backgrounds.find((item)=>item.key === target.sceneKey);
+    if (!bg || bg.id !== target.baseId || (bg.variants?.[target.condition] || "") !== target.expectedId) throw new Error("The source location or variant changed. Reopen the location before rendering or accepting.");
+    return bg;
+}
+async function attachBackgroundVariant(groupId, target, imageId, userId) {
+    await withTaggedMessageFinalizeLock(castLibraryLock(userId), async ()=>{
+        const library = await readCastLibrary(userId), bg = requireBackgroundVariant(library.groups.find((item)=>item.id === groupId), target);
+        await archiveCastBackgroundAsset(imageId, userId);
+        bg.variants = {
+            ...bg.variants,
+            [target.condition]: imageId
+        };
+        try {
+            await spindle.userStorage.setJson("cast-library.json", library, {
+                userId
+            });
+        } catch (error) {
+            const saved = await readCastLibrary(userId);
+            if (saved.groups.find((g)=>g.id === groupId)?.backgrounds.find((b)=>b.key === target.sceneKey && b.id === target.baseId)?.variants?.[target.condition] !== imageId) throw error;
+        }
+        spindle.sendToFrontend({
+            type: "cast_library_changed",
+            library: await readCastLibrary(userId),
+            backgroundGenerated: true
+        }, userId);
+    });
+}
 async function reviewCastBackground(groupId, key, candidateId, approve, userId) {
     const lock = castBackgroundJobKey(userId, groupId, key);
     await withTaggedMessageFinalizeLock(`cast-background-review:${lock}`, async ()=>{
@@ -10792,8 +11526,12 @@ async function reviewCastBackground(groupId, key, candidateId, approve, userId) 
         if (approve) {
             if (!spindle.permissions.has("images") || !await availableCastBackground(job.imageId, userId)) throw new Error("The candidate image is no longer available.");
             const library = await readCastLibrary(userId), group = library.groups.find((item)=>item.id === groupId);
-            if (!group || group.backgrounds.length >= 100 || group.backgrounds.some((bg)=>bg.key === key || bg.aliases.includes(key))) throw new Error("The Cast or scene key changed during review. Keep the image in Outputs and choose another key.");
-            await attachCastBackground(groupId, key, job.name || key, job.imageId, userId, true);
+            if (job.variant) requireBackgroundVariant(group, job.variant);
+            else if (!group || group.backgrounds.length >= 100 || group.backgrounds.some((bg)=>bg.key === key || bg.aliases.includes(key))) throw new Error("The Cast or scene key changed during review. Keep the image in Outputs and choose another key.");
+            const delivery = await optimizeDeliveryImage(job.imageId, userId);
+            if (job.variant) await attachBackgroundVariant(groupId, job.variant, delivery.id, userId);
+            else await attachCastBackground(groupId, key, job.name || key, delivery.id, userId, true);
+            job.imageId = delivery.id;
         }
         job.status = approve ? "ready" : "discarded";
         castBackgroundJobs.delete(lock);
@@ -10805,17 +11543,26 @@ async function reviewCastBackground(groupId, key, candidateId, approve, userId) 
         }, userId);
     });
 }
-async function queueCastBackground(request, userId) {
-    const { groupId, key, name, prompt, chatId, source, stage = false, manual } = request;
+async function queueCastBackground(request, userId, retryOf) {
+    const { groupId, key, name, prompt, chatId, source, stage = false, manual, variant } = request;
+    if (variant && !manual) throw new Error("Location variants require manual review.");
     if (!castKey(groupId) || !castKey(key) || key !== key.toLowerCase() || key === "none" || !name.trim() || !prompt.trim() || prompt.length > 4000 || /[<>]/.test(prompt)) throw new Error("Use a unique scene key and an environment description (no markup).");
     if (!spindle.permissions.has("image_gen") || !spindle.permissions.has("images")) throw new Error("Image generation and image permissions are required.");
     const lock = castBackgroundJobKey(userId, groupId, key);
     const existing = castBackgroundJobs.get(lock);
+    if (variant && publicCastBackgroundJobs(userId).some((j)=>j.groupId === groupId && j.key !== key && j.variant?.sceneKey === variant.sceneKey && j.variant.condition === variant.condition && [
+            "queued",
+            "generating",
+            "review"
+        ].includes(j.status))) throw new Error("A candidate for this variant is already pending. Review it in Backgrounds.");
+    if (existing && existing.status !== "error" && JSON.stringify(existing.variant) !== JSON.stringify(variant)) throw new Error("This background job key is already in use.");
+    if (retryOf && (existing !== retryOf || existing.status !== "error" || !existing.retryable)) throw new Error("That background attempt is no longer eligible for retry.");
     if (existing && [
         "queued",
         "generating",
         "review"
     ].includes(existing.status)) return existing.status === "review" ? "review" : "pending";
+    if (source && existing?.status === "error" && !retryOf) return "already-requested";
     if (publicCastBackgroundJobs(userId).filter((job)=>[
             "queued",
             "generating",
@@ -10829,11 +11576,20 @@ async function queueCastBackground(request, userId) {
         step: 0,
         totalSteps: 0,
         imageId: "",
+        runId: `${Date.now()}-${++castBackgroundAttempt}`,
         ...manual ? {
             name
+        } : {},
+        ...variant ? {
+            variant
         } : {}
     };
+    castBackgroundRequestsByJob.set(job, structuredClone(request));
     castBackgroundJobs.set(lock, job);
+    const restoreFailed = ()=>{
+        if (existing?.status === "error") castBackgroundJobs.set(lock, existing);
+        else castBackgroundJobs.delete(lock);
+    };
     const notify = (preview = "")=>spindle.sendToFrontend({
             type: "cast_background_job",
             data: {
@@ -10847,12 +11603,16 @@ async function queueCastBackground(request, userId) {
     try {
         const library = await readCastLibrary(userId), group = library.groups.find((item)=>item.id === groupId);
         if (!group) throw new Error("Choose a saved Cast group.");
+        if (variant && (!await availableCastBackground(variant.baseId, userId) || /\[\[lore:/i.test(prompt))) throw new Error("Choose an available owned canonical location and omit Lore reference markers.");
         if (source && !await stageBackgroundAllowed(library, group, chatId || "", stage, userId)) throw new Error("Inline background generation is not enabled for this Cast.");
-        if (group.backgrounds.some((bg)=>bg.key === key || bg.aliases.includes(key))) {
-            castBackgroundJobs.delete(lock);
-            return "exists";
+        if (variant) requireBackgroundVariant(group, variant);
+        else {
+            if (group.backgrounds.some((bg)=>bg.key === key || bg.aliases.includes(key))) {
+                restoreFailed();
+                return "exists";
+            }
+            if (group.backgrounds.length >= 100) throw new Error("This Cast has reached its background limit.");
         }
-        if (group.backgrounds.length >= 100) throw new Error("This Cast has reached its background limit.");
         await checkBackgroundCapacity(userId);
         if (manual) {
             manualInherited = await inheritedCastBackgroundSettings(userId);
@@ -10862,25 +11622,27 @@ async function queueCastBackground(request, userId) {
                 manualStack = cleanStackPresetItems(stack.items).filter((item)=>item.enabled !== false);
             }
         }
-        if (source && !await reserveCastBackgroundReceipt(source, userId)) {
-            castBackgroundJobs.delete(lock);
+        if (source && !retryOf && !await reserveCastBackgroundReceipt(source, userId)) {
+            restoreFailed();
             return "already-requested";
         }
     } catch (error) {
-        castBackgroundJobs.delete(lock);
+        restoreFailed();
         throw error;
     }
     notify();
+    let providerCompleted = false;
     void withTaggedMessageFinalizeLock(`cast-background-render:${userId || "default"}`, async ()=>{
         try {
             const latest = await readCastLibrary(userId), group = latest.groups.find((item)=>item.id === groupId);
             if (!group) throw new Error("Cast removed before generation began.");
-            if (group.backgrounds.some((bg)=>bg.key === key || bg.aliases.includes(key))) {
+            if (variant) requireBackgroundVariant(group, variant);
+            else if (group.backgrounds.some((bg)=>bg.key === key || bg.aliases.includes(key))) {
                 job.status = "ready";
                 return;
             }
             if (source && !await stageBackgroundAllowed(latest, group, chatId || "", stage, userId)) throw new Error("Inline background generation was disabled or the Cast changed before rendering.");
-            if (group.backgrounds.length >= 100) throw new Error("This Cast has reached its background limit.");
+            if (!variant && group.backgrounds.length >= 100) throw new Error("This Cast has reached its background limit.");
             await checkBackgroundCapacity(userId);
             job.status = "generating";
             notify();
@@ -10945,6 +11707,18 @@ async function queueCastBackground(request, userId) {
             ].filter(Boolean).join(", ");
             if (!manual?.recipe.width || !manual.recipe.height) applyAspectToParameters(parameters, aspect);
             parameters.seed = manual?.seed ?? -1;
+            if (variant) {
+                const base = await postSource(variant.baseId, userId);
+                if (markers.length) throw new Error("Variant generation uses the canonical location image; omit Lore reference markers.");
+                parameters.referenceImages = [
+                    base.reference
+                ];
+                parameters.denoise = variant.creativity;
+                if (!manual?.recipe.width || !manual.recipe.height) {
+                    parameters.width = base.width;
+                    parameters.height = base.height;
+                }
+            }
             const input = {
                 connection_id: connection.id,
                 model,
@@ -10955,7 +11729,11 @@ async function queueCastBackground(request, userId) {
                 studioStage: "cast_background",
                 studioSurface: "cast_background",
                 studioCastGroup: groupId,
-                studioBackgroundKey: key,
+                studioBackgroundKey: variant?.sceneKey || key,
+                ...variant ? {
+                    studioParentImageId: variant.baseId,
+                    studioBackgroundVariant: variant.condition
+                } : {},
                 userId
             };
             if (manual) job.candidateId = asString(input.clientJobId);
@@ -10965,12 +11743,17 @@ async function queueCastBackground(request, userId) {
                 job.totalSteps = progress.totalSteps;
                 notify(progress.preview);
             });
+            providerCompleted = true;
             const timing = await loadLatestSwarmGenerationMetadata(connection, spindle.permissions.has("cors_proxy") ? await getMetadataToken(connection.id, userId) : null, {
                 ...input,
                 studioMetadata: result.studioMetadata
             }, Date.now() - started, userId);
             const record = await saveGenerationRecord(result, input, {
-                source: "cast-background"
+                source: "cast-background",
+                ...variant ? {
+                    initImageId: variant.baseId,
+                    initImageLabel: `Location · ${variant.condition}`
+                } : {}
             }, timing, userId);
             const imageId = castKey(record.imageId);
             let owned = false;
@@ -10983,17 +11766,19 @@ async function queueCastBackground(request, userId) {
                 if (owned) break;
                 if (attempt < 3) await new Promise((resolve)=>setTimeout(resolve, 250));
             }
-            if (!imageId || !owned) throw new Error("Swarm completed without an available owned background image. Check the Output Library before retrying.");
+            if (!imageId || !owned || variant?.baseId === imageId || variant?.expectedId === imageId) throw new Error("Swarm completed without a new available owned background image. Check the Output Library before retrying.");
             job.imageId = imageId;
             if (manual) {
                 job.status = "review";
                 return;
             }
-            await attachCastBackground(groupId, key, name, imageId, userId);
-            job.imageId = imageId;
+            const delivery = await optimizeDeliveryImage(imageId, userId);
+            await attachCastBackground(groupId, key, name, delivery.id, userId);
+            job.imageId = delivery.id;
             job.status = "ready";
         } catch (error) {
             job.status = "error";
+            job.retryable = !providerCompleted;
             job.error = error instanceof Error ? error.message : String(error);
             spindle.log.warn(`Cast background: ${job.error}`);
         } finally{
@@ -11558,6 +12343,12 @@ function runGenesisJob(job, userId) {
                     await update();
                 }
                 signal.throwIfAborted();
+                const delivery = await optimizeDeliveryImage(record.final, userId, false, signal);
+                if (delivery.optimized) {
+                    record.final = delivery.id;
+                    await update();
+                }
+                signal.throwIfAborted();
                 await registerGenesisExpression(job, label, record.final, userId);
                 job.completed = set.selected.filter((slot)=>slot === label || Boolean(current.images[slot])).length;
                 await update();
@@ -11725,21 +12516,199 @@ async function availableCastBackground(id, userId) {
     }
     return false;
 }
-async function listLibraryOutputs(userId) {
+function managedExpressionFolder(id) {
+    return id.startsWith("cast:") || id.startsWith("cast-group:");
+}
+function referenceStringIndex(values) {
+    const ids = new Set();
+    const pending = [
+        ...values
+    ];
+    while(pending.length){
+        const value = pending.pop();
+        if (typeof value === "string") {
+            ids.add(value);
+            for (const token of value.match(/[a-zA-Z0-9_-]+/g) || [])ids.add(token);
+        } else if (value && typeof value === "object") {
+            for (const entry of Object.values(value))pending.push(entry);
+        }
+    }
+    return ids;
+}
+function expressionUsageIndex(cast, records, claims) {
+    const raw = asRecord(cast);
+    if (!Array.isArray(raw.groups) || !Array.isArray(raw.members) || raw.stash !== undefined && !Array.isArray(raw.stash)) return null;
+    const current = referenceStringIndex([
+        raw
+    ]);
+    const imageByAsset = new Map(), parents = new Map();
+    const entries = [
+        ...(Array.isArray(claims) ? claims : []).map((claim)=>({
+                imageId: asString(claim?.imageId),
+                metadata: asRecord(claim?.metadata),
+                source: ""
+            })),
+        ...records.map((record)=>({
+                imageId: record.imageId,
+                metadata: asRecord(record.studioMetadata),
+                source: record.studioMetadata?.studio_stage === "delivery_optimized" ? record.initImageId : ""
+            }))
+    ];
+    for (const entry of entries){
+        const asset = asString(entry.metadata.studio_asset_id);
+        if (asset && entry.imageId) imageByAsset.set(asset, entry.imageId);
+    }
+    for (const entry of entries){
+        if (!entry.imageId) continue;
+        const ids = parents.get(entry.imageId) || new Set();
+        const parent = imageByAsset.get(asString(entry.metadata.studio_parent_id));
+        if (parent && parent !== entry.imageId) ids.add(parent);
+        if (entry.metadata.studio_stage === "delivery_optimized") {
+            const source = asString(entry.metadata.studio_delivery_source_image_id) || entry.source;
+            if (source && source !== entry.imageId) ids.add(source);
+        }
+        if (ids.size) parents.set(entry.imageId, ids);
+    }
+    const originals = new Set(), pending = [
+        ...parents.keys()
+    ].filter((id)=>current.has(id));
+    while(pending.length){
+        for (const parent of parents.get(pending.pop()) || []){
+            if (!originals.has(parent)) {
+                originals.add(parent);
+                pending.push(parent);
+            }
+        }
+    }
+    const unresolvedDelivery = new Set(entries.filter((entry)=>current.has(entry.imageId) && entry.metadata.studio_stage === "delivery_optimized" && !parents.has(entry.imageId)).map((entry)=>entry.imageId));
+    return {
+        current,
+        originals,
+        lineageAvailable: Array.isArray(claims),
+        unresolvedDelivery
+    };
+}
+function expressionAssetUsage(index, id, ambiguous = false) {
+    return !index ? "unchecked" : index.current.has(id) ? "cast" : index.originals.has(id) ? "original" : index.lineageAvailable && !ambiguous ? "unused" : "unchecked";
+}
+function unresolvedExpressionSources(index, folders) {
+    const uncertain = new Set();
+    if (index?.unresolvedDelivery.size) for (const folder of folders){
+        if (managedExpressionFolder(folder.id) && folder.imageIds.some((id)=>index.unresolvedDelivery.has(id))) for (const id of folder.imageIds)uncertain.add(id);
+    }
+    return uncertain;
+}
+async function readExpressionUsage(records, userId) {
+    try {
+        const [cast, claims] = await Promise.all([
+            boundedStudioRead(()=>spindle.userStorage.getJson("cast-library.json", {
+                    fallback: null,
+                    userId
+                })),
+            boundedStudioRead(()=>spindle.userStorage.getJson(STUDIO_ASSETS_FILE, {
+                    fallback: null,
+                    userId
+                }))
+        ]);
+        return expressionUsageIndex(cast, records, claims);
+    } catch  {
+        return null;
+    }
+}
+async function expressionCleanupContext(folderId, userId) {
+    if (!managedExpressionFolder(folderId)) throw new Error("Choose a managed expression folder.");
+    const [records, folders, jobs, genesis, ...references] = await Promise.all([
+        loadGenerationRecords(userId),
+        loadOutputFolders(userId),
+        loadTaggedImageJobs(userId),
+        readGenesisJobs(userId),
+        ...[
+            "expression-set.json",
+            "expression-bank.json",
+            "studio-generation-profile.json",
+            PERSONA_VISUAL_PRESETS_FILE
+        ].map((file)=>spindle.userStorage.getJson(file, {
+                fallback: null,
+                userId
+            }))
+    ]);
+    await boundedStudioRead(async ()=>{
+        await studioAssetWrites.get(userId || "");
+    });
+    const index = await readExpressionUsage(records, userId);
+    if (!index || !index.lineageAvailable) throw new Error("Cast usage could not be checked. Reload Library before deleting.");
+    const folder = folders.find((item)=>item.id === folderId);
+    if (!folder) throw new Error("The expression folder no longer exists.");
+    const protectedIds = referenceStringIndex([
+        ...references,
+        jobs,
+        genesis.filter((job)=>job.status !== "ready"),
+        ...folders.map((item)=>item.binding),
+        ...folders.filter((item)=>!managedExpressionFolder(item.id)).map((item)=>item.imageIds)
+    ]);
+    return {
+        index,
+        folderIds: new Set(folder.imageIds),
+        protectedIds,
+        ambiguous: unresolvedExpressionSources(index, folders)
+    };
+}
+async function listLibraryOutputs(userId, onPage) {
     const outputs = [];
     let offset = 0;
     let total = 0;
+    const snapshot = Promise.all([
+        spindle.permissions.has("images") ? loadGenerationRecords(userId) : Promise.resolve([]),
+        loadOutputFolders(userId)
+    ]);
+    void snapshot.catch(()=>{});
+    let byId;
+    let folders = [];
+    let expressionIds = new Set();
+    let usage = null;
+    let uncertain = new Set();
     for(let pageIndex = 0; pageIndex < 100; pageIndex++){
-        const page = await listOutputs(userId, null, offset, 200, true);
-        outputs.push(...page.outputs);
+        const page = await listOutputs(userId, null, offset, 200, true, false);
+        if (!byId) {
+            const [records, listedFolders] = await snapshot;
+            byId = new Map(records.filter((record)=>record.imageId).map((record)=>[
+                    record.imageId,
+                    record
+                ]));
+            folders = listedFolders;
+            expressionIds = new Set(folders.filter((folder)=>managedExpressionFolder(folder.id)).flatMap((folder)=>folder.imageIds));
+            if (expressionIds.size) {
+                usage = await readExpressionUsage(records, userId);
+                uncertain = unresolvedExpressionSources(usage, folders);
+            }
+        }
         total = Math.max(total, page.total);
-        offset += page.outputs.length;
-        if (!page.outputs.length || page.outputs.length < page.limit || offset >= total) break;
+        const annotated = page.outputs.map((output)=>{
+            const id = asString(output?.id);
+            return {
+                ...output,
+                studioMetadata: byId.get(id) || null,
+                ...expressionIds.has(id) ? {
+                    castUsage: expressionAssetUsage(usage, id, uncertain.has(id))
+                } : {}
+            };
+        });
+        outputs.push(...annotated);
+        onPage?.({
+            outputs: annotated,
+            offset,
+            total,
+            ...offset === 0 ? {
+                folders
+            } : {}
+        });
+        offset += annotated.length;
+        if (!annotated.length || annotated.length < page.limit || offset >= total) break;
     }
     return {
         outputs,
         total: Math.max(total, outputs.length),
-        folders: await loadOutputFolders(userId)
+        folders
     };
 }
 function collectConnectionModels(value, models, depth = 0) {
@@ -11808,99 +12777,365 @@ async function listParserModels(connectionId, userId) {
         live
     };
 }
-async function bootstrap(userId) {
+async function bootstrap(userId, deferModels = false) {
     const permissions = permissionSnapshot();
     const profile = await loadStudioGenerationProfile(userId);
     await pushStudioProfileMacros(profile, userId);
     await refreshContextMacros(userId);
-    const allConnections = permissions.imageGen ? await spindle.imageGen.listConnections(userId) : [];
-    const connections = (Array.isArray(allConnections) ? allConnections : []).filter((connection)=>connection?.provider === "swarmui");
-    let parserConnections = [];
-    if (permissions.generation) {
+    const activeChatPromise = Promise.resolve(permissions.chats ? spindle.chats.getActive(userId) : null);
+    const parserConnectionsPromise = (async ()=>{
+        if (!permissions.generation) return [];
         try {
             const listed = await spindle.connections.list(userId);
-            parserConnections = Array.isArray(listed) ? listed : [];
+            return Array.isArray(listed) ? listed : [];
         } catch (error) {
             reportBackendError("Could not list parser connections", error);
             spindle.log.warn(`Could not list parser connections: ${error instanceof Error ? error.message : String(error)}`);
+            return [];
         }
-    }
-    const activeChat = permissions.chats ? await spindle.chats.getActive(userId) : null;
-    const outputPage = await listOutputs(userId, activeChat);
+    })();
+    const [allConnections, parserConnections, activeChat, outputPage, renderSettings, stackPresets, outputFolders, tagAutomation, retention, outputOptimization, characterBaseTags, chatVisuals] = await Promise.all([
+        permissions.imageGen ? spindle.imageGen.listConnections(userId) : [],
+        parserConnectionsPromise,
+        activeChatPromise,
+        activeChatPromise.then((chat)=>listOutputs(userId, chat)),
+        loadRenderSettings(userId),
+        loadStackPresets(userId),
+        loadOutputFolders(userId),
+        loadTagAutomationConfig(userId),
+        readStudioRetention(userId, true),
+        readStudioOptimization(userId),
+        activeChatPromise.then((chat)=>characterBaseTagState(asString(chat?.character_id), userId)),
+        chatVisualsState(userId, undefined, !deferModels)
+    ]);
+    const connections = (Array.isArray(allConnections) ? allConnections : []).filter((connection)=>connection?.provider === "swarmui");
     return {
-        renderSettings: await loadRenderSettings(userId),
+        renderSettings,
+        activeRenderStyleId: asString(profile?.recordHints?.styleId),
         permissions,
         connections,
         parserConnections,
         activeChat,
         ...outputPage,
-        stackPresets: await loadStackPresets(userId),
-        outputFolders: await loadOutputFolders(userId),
-        tagAutomation: await loadTagAutomationConfig(userId),
-        characterBaseTags: await characterBaseTagState(asString(activeChat?.character_id), userId),
-        chatVisuals: await chatVisualsState(userId)
+        stackPresets,
+        outputFolders,
+        tagAutomation,
+        skipSwarmSave: retention === true,
+        outputOptimization,
+        characterBaseTags,
+        chatVisuals
     };
 }
-async function loadConnection(connectionId, userId) {
+const CONNECTION_CATALOG_TTL_MS = 5 * 60_000;
+const connectionCatalogs = new Map();
+let connectionCatalogEpoch = 0;
+function invalidateConnectionCatalog(connectionId, userId) {
+    connectionCatalogEpoch++;
+    for (const mode of [
+        false,
+        true
+    ])connectionCatalogs.delete(generationKey(userId, JSON.stringify([
+        connectionId,
+        mode
+    ])));
+}
+async function loadConnection(connectionId, userId, deferWorkflows = false, reuseCatalog = false) {
     const connection = await getConnection(connectionId, userId);
-    const models = await spindle.imageGen.getModels(connectionId, userId);
-    const hasMetadataToken = await spindle.enclave.has(tokenKey(connectionId), userId);
-    let loras = [];
-    let checkpoints = [];
-    let swarmOptions = {
-        samplers: [],
-        schedulers: [],
-        presets: [],
-        parameters: [],
-        canManagePresets: false,
-        workflows: [],
-        workflowError: ""
-    };
-    const metadataErrors = [];
-    if (spindle.permissions.has("cors_proxy")) {
-        const token = await getMetadataToken(connectionId, userId);
+    const key = generationKey(userId, JSON.stringify([
+        connectionId,
+        deferWorkflows
+    ]));
+    const signature = JSON.stringify(connection);
+    const allowed = spindle.permissions.has("image_gen") && spindle.permissions.has("cors_proxy");
+    let tokenFingerprint = "anonymous", cacheable = allowed;
+    if (allowed) {
         try {
-            loras = await listLoras(connection, token, userId);
-        } catch (error) {
-            reportBackendError("Could not load SwarmUI LoRA metadata", error, {
-                connectionId
-            });
-            metadataErrors.push(error instanceof Error ? error.message : String(error));
+            const token = await getMetadataToken(connectionId, userId);
+            if (token) tokenFingerprint = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))), (byte)=>byte.toString(16).padStart(2, "0")).join("");
+        } catch  {
+            cacheable = false;
         }
-        try {
-            checkpoints = await listCheckpoints(connection, token, userId);
-        } catch (error) {
-            reportBackendError("Could not load SwarmUI checkpoint metadata", error, {
-                connectionId
-            });
-            metadataErrors.push(error instanceof Error ? error.message : String(error));
-        }
-        try {
-            swarmOptions = await loadSwarmOptions(connection, token, userId);
-        } catch (error) {
-            reportBackendError("Could not load SwarmUI generation controls", error, {
-                connectionId
-            });
-            metadataErrors.push(`Swarm controls: ${error instanceof Error ? error.message : String(error)}`);
-        }
-    } else {
-        metadataErrors.push("Grant the CORS Proxy permission to load SwarmUI model metadata and previews.");
     }
+    const entry = connectionCatalogs.get(key);
+    if (reuseCatalog && cacheable && entry && entry.expires > Date.now() && entry.signature === signature && entry.tokenFingerprint === tokenFingerprint) {
+        connectionCatalogs.delete(key);
+        connectionCatalogs.set(key, entry);
+        return {
+            ...entry.data,
+            connection,
+            cachedCatalog: true
+        };
+    }
+    connectionCatalogs.delete(key);
+    const epoch = connectionCatalogEpoch;
+    const data = await discoverConnection(connection, userId, deferWorkflows);
+    if (cacheable && epoch === connectionCatalogEpoch && !data.metadataError && !asRecord(data.swarmOptions).workflowError && Array.isArray(data.models) && data.models.length) {
+        connectionCatalogs.set(key, {
+            signature,
+            tokenFingerprint,
+            expires: Date.now() + CONNECTION_CATALOG_TTL_MS,
+            data
+        });
+        pruneMap(connectionCatalogs, 16);
+    }
+    return data;
+}
+async function discoverConnection(connection, userId, deferWorkflows = false) {
+    const connectionId = connection.id;
+    const metadata = async ()=>{
+        let loras = [];
+        let checkpoints = [];
+        let swarmOptions = {
+            samplers: [],
+            schedulers: [],
+            presets: [],
+            parameters: [],
+            canManagePresets: false,
+            workflows: [],
+            workflowError: ""
+        };
+        const metadataErrors = [];
+        if (spindle.permissions.has("cors_proxy")) {
+            try {
+                const token = await getMetadataToken(connectionId, userId);
+                await getSession(connection, token, userId);
+                const results = await Promise.allSettled([
+                    listLoras(connection, token, userId),
+                    listCheckpoints(connection, token, userId),
+                    loadSwarmOptions(connection, token, userId, deferWorkflows)
+                ]);
+                if (results[0].status === "fulfilled") loras = results[0].value;
+                if (results[1].status === "fulfilled") checkpoints = results[1].value;
+                if (results[2].status === "fulfilled") swarmOptions = results[2].value;
+                for (const [index, label] of [
+                    "LoRA metadata",
+                    "checkpoint metadata",
+                    "Swarm controls"
+                ].entries()){
+                    const result = results[index];
+                    if (result.status === "rejected") {
+                        reportBackendError(`Could not load SwarmUI ${label}`, result.reason, {
+                            connectionId
+                        });
+                        metadataErrors.push(`${label}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+                    }
+                }
+            } catch (error) {
+                reportBackendError("Could not establish SwarmUI metadata session", error, {
+                    connectionId
+                });
+                metadataErrors.push(error instanceof Error ? error.message : String(error));
+            }
+        } else {
+            metadataErrors.push("Grant the CORS Proxy permission to load SwarmUI model metadata and previews.");
+        }
+        return {
+            loras,
+            checkpoints,
+            swarmOptions,
+            metadataError: metadataErrors.join(" ")
+        };
+    };
+    const [models, hasMetadataToken, catalogs] = await Promise.all([
+        spindle.imageGen.getModels(connectionId, userId),
+        spindle.enclave.has(tokenKey(connectionId), userId),
+        metadata()
+    ]);
     return {
         connection,
         models: Array.isArray(models) ? models : [],
-        loras,
-        checkpoints,
-        swarmOptions,
-        metadataError: metadataErrors.join(" "),
-        hasMetadataToken
+        hasMetadataToken,
+        ...catalogs
     };
+}
+const EDIT_PNG_LIMIT = 7_500_000, EDIT_PNG_CHUNK = 96 * 1024, EDIT_PNG_TTL = 120_000;
+const editPngUploads = new Map();
+function dropEditPNG(key) {
+    const entry = editPngUploads.get(key);
+    if (entry) clearTimeout(entry.timer);
+    editPngUploads.delete(key);
+}
+function editPNGKey(uploadId, userId) {
+    const id = asString(uploadId);
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new Error("Invalid PNG transfer ID.");
+    return generationKey(userId, "edit-png:" + id);
+}
+function appendEditPNG(payload, userId) {
+    if (!spindle.permissions.has("images")) throw new Error("Grant Images permission to save edited artwork.");
+    const key = editPNGKey(payload.uploadId, userId), offset = payload.offset, total = payload.total, chunk = payload.chunk;
+    if (!Number.isSafeInteger(total) || total < 23 || total > EDIT_PNG_LIMIT || !Number.isSafeInteger(offset) || offset < 0 || typeof chunk !== "string" || !chunk.length || chunk.length > EDIT_PNG_CHUNK || offset + chunk.length > total || chunk.length !== Math.min(EDIT_PNG_CHUNK, total - offset)) throw new Error("Invalid PNG transfer chunk.");
+    if (offset === 0 ? !/^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/.test(chunk) : !/^[A-Za-z0-9+/=]+$/.test(chunk)) throw new Error("Invalid PNG transfer data.");
+    let entry = editPngUploads.get(key);
+    if (entry && entry.expires <= Date.now()) {
+        dropEditPNG(key);
+        entry = undefined;
+    }
+    if (!entry) {
+        if (offset !== 0) throw new Error("PNG transfer expired or started out of order.");
+        if (editPngUploads.size >= 16) throw new Error("Too many active PNG transfers. Retry shortly.");
+        const prefix = generationKey(userId, "edit-png:");
+        if ([
+            ...editPngUploads.keys()
+        ].filter((k)=>k.startsWith(prefix)).length >= 2) throw new Error("Too many active PNG transfers for this account.");
+        entry = {
+            total,
+            received: 0,
+            chunks: [],
+            expires: 0,
+            timer: setTimeout(()=>dropEditPNG(key), EDIT_PNG_TTL)
+        };
+        editPngUploads.set(key, entry);
+    }
+    if (entry.total !== total || entry.received !== offset) throw new Error("PNG transfer chunk arrived out of order.");
+    entry.chunks.push(chunk);
+    entry.received += chunk.length;
+    entry.expires = Date.now() + EDIT_PNG_TTL;
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(()=>dropEditPNG(key), EDIT_PNG_TTL);
+    return entry.received;
+}
+function takeEditPNG(uploadId, userId) {
+    const key = editPNGKey(uploadId, userId), entry = editPngUploads.get(key);
+    if (!entry || entry.expires <= Date.now() || entry.received !== entry.total) throw new Error("PNG transfer incomplete or expired. Retry the save.");
+    dropEditPNG(key);
+    return entry.chunks.join("");
 }
 async function handleMessage(payload, userId) {
     const type = asString(payload?.type);
     const requestId = asString(payload?.requestId);
     try {
         switch(type){
+            case "optimize_delivery_image":
+                {
+                    const id = castKey(payload.imageId);
+                    if (!id) throw new Error("Choose a saved image.");
+                    const data = await optimizeDeliveryImage(id, userId, payload.force === true, undefined, payload.force !== true);
+                    if (payload.workspaceId && data.optimized) finalizeLease(userId, payload.workspaceId, [
+                        id,
+                        data.id
+                    ]);
+                    spindle.sendToFrontend({
+                        type: "edit_result",
+                        requestId,
+                        data
+                    }, userId);
+                    return;
+                }
+            case "commit_cast_delivery_optimization":
+                {
+                    const memberId = castKey(payload.memberId), wardrobeKey = castKey(payload.wardrobeKey) || "default";
+                    const entries = Array.isArray(payload.entries) ? payload.entries : [];
+                    if (!memberId || !entries.length || entries.length > 64) throw new Error("Choose up to 64 saved expressions to optimize.");
+                    const changes = entries.map((entry)=>({
+                            label: castKey(entry?.label),
+                            sourceId: castKey(entry?.sourceId),
+                            imageId: castKey(entry?.imageId)
+                        }));
+                    if (changes.some((entry)=>!entry.label || !entry.sourceId || !entry.imageId || entry.sourceId === entry.imageId) || new Set(changes.map((entry)=>entry.label)).size !== changes.length) throw new Error("Invalid or duplicate optimization references.");
+                    await withTaggedMessageFinalizeLock(castLibraryLock(userId), async ()=>{
+                        const previous = await readCastLibrary(userId), next = structuredClone(previous);
+                        const member = next.members.find((item)=>item.id === memberId), wardrobe = member && castWardrobes(member).find((row)=>row.key === wardrobeKey);
+                        const records = await loadGenerationRecords(userId);
+                        const results = [];
+                        let changed = false;
+                        for (const entry of changes){
+                            const physical = wardrobe?.slots[entry.label], current = physical && member?.images[physical];
+                            if (!member || !wardrobe || !castWardrobeAvailable(member, wardrobe) || !physical || !current || current.id !== entry.sourceId && current.id !== entry.imageId) {
+                                results.push({
+                                    label: entry.label,
+                                    applied: false,
+                                    reason: "Expression changed or removed; optimized copy retained."
+                                });
+                                continue;
+                            }
+                            const record = records.find((row)=>row.imageId === entry.imageId && row.initImageId === entry.sourceId && row.studioMetadata?.studio_stage === "delivery_optimized");
+                            if (!record || !await spindle.images.get(entry.imageId, {
+                                onlyOwned: true,
+                                specificity: "sm",
+                                userId
+                            })) {
+                                results.push({
+                                    label: entry.label,
+                                    applied: false,
+                                    reason: "Optimized copy is missing or its source could not be verified."
+                                });
+                                continue;
+                            }
+                            if (current.id !== entry.imageId) {
+                                member.images[physical] = {
+                                    id: entry.imageId,
+                                    url: `/api/v1/images/${encodeURIComponent(entry.imageId)}`
+                                };
+                                changed = true;
+                            }
+                            results.push({
+                                label: entry.label,
+                                applied: true
+                            });
+                        }
+                        const library = changed ? castRegistryReconcile(previous, next) : previous;
+                        if (changed) {
+                            await spindle.userStorage.setJson("cast-library.json", library, {
+                                userId
+                            });
+                            await syncCastWardrobeFolders(previous, library, userId).catch((error)=>spindle.log.warn(`Cast optimized; outfit folder sync failed: ${String(error)}`));
+                            spindle.sendToFrontend({
+                                type: "cast_library_changed",
+                                library,
+                                editChanged: true
+                            }, userId);
+                        }
+                        spindle.sendToFrontend({
+                            type: "cast_result",
+                            requestId,
+                            data: {
+                                library,
+                                results
+                            }
+                        }, userId);
+                    });
+                    return;
+                }
+            case "set_output_optimization":
+                {
+                    const data = await writeStudioOptimization(payload, userId);
+                    spindle.sendToFrontend({
+                        type: "output_optimization_result",
+                        requestId,
+                        data
+                    }, userId);
+                    return;
+                }
+            case "set_output_retention":
+                {
+                    const skipSwarmSave = await writeStudioRetention(payload?.skipSwarmSave, userId);
+                    spindle.sendToFrontend({
+                        type: "output_retention_result",
+                        requestId,
+                        data: {
+                            skipSwarmSave
+                        }
+                    }, userId);
+                    return;
+                }
+            case "inline_preview_status":
+                {
+                    if (!userId || typeof payload.accepted !== "boolean" || ![
+                        "size",
+                        "format",
+                        "scope",
+                        "unchanged",
+                        "cached"
+                    ].includes(payload.reason) || !Number.isSafeInteger(payload.previewCharacters) || payload.previewCharacters < 0) return;
+                    const attemptId = asString(payload.clientJobId);
+                    if (!attemptId || attemptId.length > 180) return;
+                    traceProviderTiming(payload.accepted ? "inline-preview-cached" : "inline-preview-rejected", {
+                        attemptId,
+                        reason: payload.reason,
+                        previewCharacters: payload.previewCharacters
+                    }, userId);
+                    return;
+                }
             case "read_studio_diagnostics":
                 {
                     spindle.sendToFrontend({
@@ -12004,7 +13239,7 @@ async function handleMessage(payload, userId) {
                     spindle.sendToFrontend({
                         type: "bootstrap_result",
                         requestId,
-                        data: await bootstrap(userId)
+                        data: await bootstrap(userId, payload?.deferModels === true)
                     }, userId);
                     return;
                 }
@@ -12140,6 +13375,24 @@ async function handleMessage(payload, userId) {
                         type: "quick_visuals_result",
                         requestId,
                         data: await chatVisualsState(userId, payload?.currentStack, false)
+                    }, userId);
+                    return;
+                }
+            case "get_quick_model_labels":
+                {
+                    if (!spindle.permissions.has("image_gen")) throw new Error("Grant Image Generation permission to list model labels.");
+                    const connection = await getConnection(asString(payload?.connectionId), userId);
+                    const models = await spindle.imageGen.getModels(connection.id, userId);
+                    spindle.sendToFrontend({
+                        type: "quick_model_labels_result",
+                        requestId,
+                        data: {
+                            connectionId: connection.id,
+                            models: (Array.isArray(models) ? models : []).map((model)=>({
+                                    id: asString(model.id),
+                                    label: asString(model.label)
+                                })).filter((model)=>model.id)
+                        }
                     }, userId);
                     return;
                 }
@@ -12400,10 +13653,26 @@ async function handleMessage(payload, userId) {
                         specificity: "sm",
                         userId
                     })) throw new Error("Choose a saved Studio output you own.");
+                    const records = await loadGenerationRecords(userId);
+                    if (payload.workingSource === true) {
+                        const workingId = await deliveryWorkingSource(id, userId, records);
+                        spindle.sendToFrontend({
+                            type: "postproduction_result",
+                            requestId,
+                            data: {
+                                image: {
+                                    id: workingId,
+                                    url: `/api/v1/images/${encodeURIComponent(workingId)}`
+                                },
+                                record: records.find((record)=>record.imageId === workingId) || null
+                            }
+                        }, userId);
+                        return;
+                    }
                     spindle.sendToFrontend({
                         type: "postproduction_result",
                         requestId,
-                        data: (await loadGenerationRecords(userId)).find((record)=>record.imageId === id) || null
+                        data: records.find((record)=>record.imageId === id) || null
                     }, userId);
                     return;
                 }
@@ -12486,14 +13755,43 @@ async function handleMessage(payload, userId) {
                     }
                     return;
                 }
+            case "edit_png_chunk":
+                {
+                    const received = appendEditPNG(payload, userId);
+                    spindle.sendToFrontend({
+                        type: "edit_result",
+                        requestId,
+                        data: {
+                            received
+                        }
+                    }, userId);
+                    return;
+                }
+            case "discard_edit_png":
+                {
+                    dropEditPNG(editPNGKey(payload.uploadId, userId));
+                    return;
+                }
             case "save_local_edit":
                 {
                     if (!spindle.permissions.has("images")) throw new Error("Grant Images permission to save edited artwork.");
-                    const png = asString(payload.png), sourceId = asString(payload.sourceId), label = asString(payload.label).slice(0, 100);
-                    if (png.length > 7_500_000 || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(png)) throw new Error("Choose a valid PNG within the editor upload limit.");
-                    if (typeof spindle.images.uploadFromDataUrl !== "function") throw new Error("This Lumiverse version does not expose extension image uploads. Download the PNG instead.");
-                    const binary = atob(png.slice(png.indexOf(",") + 1)), bytes = Uint8Array.from(binary, (c)=>c.charCodeAt(0)), size = encodedImageDimensions(bytes, "image/png");
-                    if (!size || size.width < 1 || size.height < 1 || size.width * size.height > 16_777_216 || Math.max(size.width, size.height) > 8192) throw new Error("PNG dimensions exceed the local editor limit.");
+                    const png = payload.uploadId !== undefined ? takeEditPNG(payload.uploadId, userId) : asString(payload.png), sourceId = asString(payload.sourceId), label = asString(payload.label).slice(0, 100);
+                    const progress = (message)=>{
+                        if (payload.uploadId !== undefined) spindle.sendToFrontend({
+                            type: "folder_expression_progress",
+                            requestId,
+                            data: {
+                                message
+                            }
+                        }, userId);
+                    };
+                    progress("Validating image and original artwork…");
+                    const format = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/.exec(png)?.[1];
+                    if (png.length > 7_500_000 || !format) throw new Error("Choose a valid PNG or WebP within the editor upload limit.");
+                    if (typeof spindle.images.uploadFromDataUrl !== "function") throw new Error("This Lumiverse version does not expose extension image uploads. Download the image instead.");
+                    const binary = atob(png.slice(png.indexOf(",") + 1)), bytes = Uint8Array.from(binary, (c)=>c.charCodeAt(0)), size = encodedImageDimensions(bytes, `image/${format}`);
+                    if (!size || size.width < 1 || size.height < 1 || size.width * size.height > 16_777_216 || Math.max(size.width, size.height) > 8192) throw new Error("Image header or dimensions exceed the local editor limit.");
+                    const formatLabel = format === "webp" ? "WebP" : "PNG";
                     const source = sourceId ? await spindle.images.get(sourceId, {
                         specificity: "full",
                         ...payload.operation === "finalize-despill" ? {
@@ -12512,8 +13810,11 @@ async function handleMessage(payload, userId) {
                             rawRequestOverride: '{"donotsave":true}'
                         }
                     };
+                    progress("Preparing image provenance…");
                     const metadata = await tagStudioGeneration(input, userId);
-                    const filename = (label.replace(/[^a-zA-Z0-9 _.-]/g, "-").replace(/\.(png|jpg|jpeg|webp)$/i, "").trim() || "Artwork") + " - edit.png";
+                    if (format === "webp") metadata.studio_encoded_bytes = String(bytes.length);
+                    const filename = (label.replace(/[^a-zA-Z0-9 _.-]/g, "-").replace(/\.(png|jpg|jpeg|webp)$/i, "").trim() || "Artwork") + ` - edit.${format}`;
+                    progress(`Uploading full-resolution ${formatLabel} to Lumiverse…`);
                     const uploaded = await spindle.images.uploadFromDataUrl(png, {
                         userId,
                         originalFilename: filename,
@@ -12527,6 +13828,7 @@ async function handleMessage(payload, userId) {
                     const id = asString(uploaded?.id);
                     if (!castKey(id)) throw new Error("Lumiverse did not return a saved image ID.");
                     const url = `/api/v1/images/${encodeURIComponent(id)}`;
+                    progress(`${formatLabel} uploaded · recording provenance…`);
                     const original = sourceId ? (await loadGenerationRecords(userId)).find((record)=>record.imageId === sourceId) : undefined;
                     const record = await saveGenerationRecord({
                         imageId: id,
@@ -12557,6 +13859,7 @@ async function handleMessage(payload, userId) {
                         swarmPathVerified: false,
                         resolvedSeed: null
                     }, userId);
+                    progress(`${formatLabel} uploaded · filing in Output Library…`);
                     const folder = (await loadOutputFolders(userId)).find((item)=>item.id !== FAVORITES_FOLDER_ID && item.imageIds.includes(sourceId));
                     if (folder) await moveOutputToFolder(id, folder.id, userId).catch((error)=>spindle.log.warn(`Edited PNG saved; could not file copy: ${String(error)}`));
                     if (payload.operation === "finalize-despill") finalizeLease(userId, payload.workspaceId, [
@@ -12657,7 +13960,17 @@ async function handleMessage(payload, userId) {
                         const connection = await getConnection(asString(payload?.connectionId), userId);
                         const settings = payload?.settings === undefined ? null : normalizeStudioUpscaleSettings(payload.settings);
                         if (!settings) throw new Error("Choose an AI upscaler or custom workflow before starting.");
-                        const result = await upscaleOutput(id, connection, userId, undefined, new AbortController(), settings, undefined, undefined, payload?.studioSurface === "inline" ? "inline" : "main_studio");
+                        let result = await upscaleOutput(id, connection, userId, undefined, new AbortController(), settings, undefined, undefined, payload?.studioSurface === "inline" ? "inline" : "main_studio");
+                        if (payload.workingCopy !== true) {
+                            const delivery = await optimizeDeliveryImage(result.id, userId);
+                            if (delivery.optimized) result = {
+                                ...result,
+                                id: delivery.id,
+                                url: delivery.url,
+                                preview: delivery.url,
+                                record: delivery.record || result.record
+                            };
+                        }
                         if (payload?.remember !== false) await saveStudioUpscaleSettings(connection.id, settings, userId);
                         const chat = spindle.permissions.has("chats") ? await spindle.chats.getActive(userId) : null;
                         spindle.sendToFrontend({
@@ -12814,6 +14127,23 @@ async function handleMessage(payload, userId) {
                             ] : [],
                             ...jobs.filter((job)=>genesisActive(asString(job.status)) || job.status === "review")
                         ]
+                    }, userId);
+                    return;
+                }
+            case "retry_cast_background":
+                {
+                    const groupId = castKey(payload.groupId), key = castKey(payload.key), runId = asString(payload.runId);
+                    const job = castBackgroundJobs.get(castBackgroundJobKey(userId, groupId, key));
+                    const original = job && castBackgroundRequestsByJob.get(job);
+                    if (!job || job.runId !== runId || job.status !== "error" || !job.retryable || !original) throw new Error("That failed background is no longer available to retry. Open Cast to review its assets.");
+                    const status = await queueCastBackground(original, userId, job);
+                    if (status !== "queued") throw new Error("The scene already exists or is no longer eligible. Open Cast to review it.");
+                    spindle.sendToFrontend({
+                        type: "cast_result",
+                        requestId,
+                        data: {
+                            status
+                        }
                     }, userId);
                     return;
                 }
@@ -12984,6 +14314,14 @@ async function handleMessage(payload, userId) {
                         fallback: null,
                         userId
                     }));
+                    if (payload?.presentationOnly === true) {
+                        spindle.sendToFrontend({
+                            type: "cast_result",
+                            requestId,
+                            data: library
+                        }, userId);
+                        return;
+                    }
                     const chat = spindle.permissions.has("chats") ? await spindle.chats.getActive(userId) : null;
                     spindle.sendToFrontend({
                         type: "cast_result",
@@ -13073,13 +14411,26 @@ async function handleMessage(payload, userId) {
                     const library = await readCastLibrary(userId), activeId = asString(active?.id);
                     const chatId = activeId && castLibraryForChat(library, activeId).activeGroupId === groupId ? activeId : undefined;
                     const manual = payload.review === true ? cleanManualBackgroundSettings(payload.settings) : undefined;
+                    let variant;
+                    if (payload.variant !== undefined) {
+                        const v = asRecord(payload.variant), condition = castLocationVariant(v.condition), sceneKey = castKey(v.sceneKey), baseId = castKey(v.baseId), expectedId = castKey(v.expectedId), creativity = Number(v.creativity);
+                        if (!manual || !condition || !sceneKey || !baseId || v.expectedId && !expectedId || !Number.isFinite(creativity) || creativity < .05 || creativity > 1) throw new Error("Invalid location variant settings.");
+                        variant = {
+                            sceneKey,
+                            condition,
+                            baseId,
+                            expectedId,
+                            creativity
+                        };
+                    }
                     const status = await queueCastBackground({
                         groupId,
                         key,
                         name,
                         prompt,
                         chatId,
-                        manual
+                        manual,
+                        variant
                     }, userId);
                     spindle.sendToFrontend({
                         type: "cast_result",
@@ -13187,8 +14538,8 @@ async function handleMessage(payload, userId) {
                             if (old && castRegistryKey(old) !== castRegistryKey(member)) throw new Error("Use the Cast Registry to change character links.");
                         }
                         library = castRegistryReconcile(previous, library);
-                        const oldIds = new Set(previous.groups.flatMap((group)=>group.backgrounds.map((bg)=>bg.id)));
-                        const addedIds = new Set(library.groups.flatMap((group)=>group.backgrounds.map((bg)=>bg.id)).filter((id)=>!oldIds.has(id)));
+                        const oldIds = new Set(previous.groups.flatMap((group)=>group.backgrounds.flatMap(castLocationImageIds)));
+                        const addedIds = new Set(library.groups.flatMap((group)=>group.backgrounds.flatMap(castLocationImageIds)).filter((id)=>!oldIds.has(id)));
                         for (const id of addedIds)if (!await availableCastBackground(id, userId)) throw new Error("Choose an available background image you own.");
                         await spindle.userStorage.setJson("cast-library.json", library, {
                             userId
@@ -13312,7 +14663,7 @@ async function handleMessage(payload, userId) {
                     const group = library.groups.find((item)=>item.id === payload.groupId);
                     if (!group) throw new Error("Choose a saved Cast group.");
                     const ids = [
-                        ...new Set(group.backgrounds.map((bg)=>bg.id))
+                        ...new Set(group.backgrounds.flatMap(castLocationImageIds))
                     ];
                     if (!ids.length) throw new Error("Choose backgrounds before exporting.");
                     for (const id of ids)if (!await availableCastBackground(id, userId)) throw new Error("A background is no longer available. Remove or replace it first.");
@@ -13561,7 +14912,7 @@ async function handleMessage(payload, userId) {
                 }
             case "load_inline_edit_source":
                 {
-                    const job = await readAttachedInlineJob(asString(payload?.jobId), asString(payload?.imageId), userId);
+                    const job = await readAttachedInlineJob(asString(payload?.jobId), asString(payload?.imageId), userId, payload?.workspace === true);
                     const image = await readOwnedInlineOutput(job.imageId, userId);
                     const record = (await loadGenerationRecords(userId)).find((item)=>item.imageId === job.imageId);
                     spindle.sendToFrontend({
@@ -13666,13 +15017,31 @@ async function handleMessage(payload, userId) {
                     spindle.sendToFrontend({
                         type: "connection_result",
                         requestId,
-                        data: await loadConnection(connectionId, userId)
+                        data: await loadConnection(connectionId, userId, payload?.deferWorkflows === true, payload?.reuseCatalog === true)
+                    }, userId);
+                    return;
+                }
+            case "list_connection_workflows":
+                {
+                    const connectionId = asString(payload?.connectionId);
+                    if (!spindle.permissions.has("cors_proxy")) throw new Error("Grant CORS Proxy permission to list SwarmUI workflows.");
+                    const connection = await getConnection(connectionId, userId);
+                    const token = await getMetadataToken(connectionId, userId);
+                    const sessionId = await getSession(connection, token, userId);
+                    spindle.sendToFrontend({
+                        type: "connection_workflows_result",
+                        requestId,
+                        data: {
+                            connectionId,
+                            workflows: await listSwarmWorkflows(connection, token, sessionId)
+                        }
                     }, userId);
                     return;
                 }
             case "refresh_metadata":
                 {
                     const connectionId = asString(payload?.connectionId);
+                    invalidateConnectionCatalog(connectionId, userId);
                     const connection = await getConnection(connectionId, userId);
                     const token = await getMetadataToken(connectionId, userId);
                     const key = sessionKey(userId, connectionId, Boolean(token));
@@ -13825,6 +15194,7 @@ async function handleMessage(payload, userId) {
                     if (!token) throw new Error("Enter a Swarm metadata token first.");
                     await getConnection(connectionId, userId);
                     await spindle.enclave.put(tokenKey(connectionId), token, userId);
+                    invalidateConnectionCatalog(connectionId, userId);
                     compilerMetadataCache.clear();
                     sessions.clear();
                     previewCache.clear();
@@ -13839,6 +15209,7 @@ async function handleMessage(payload, userId) {
                 {
                     const connectionId = asString(payload?.connectionId);
                     await spindle.enclave.delete(tokenKey(connectionId), userId);
+                    invalidateConnectionCatalog(connectionId, userId);
                     compilerMetadataCache.clear();
                     sessions.clear();
                     previewCache.clear();
@@ -13983,6 +15354,19 @@ async function handleMessage(payload, userId) {
                         } catch (error) {
                             spindle.log.warn(`Could not persist Swarm Studio generation details: ${error instanceof Error ? error.message : String(error)}`);
                         }
+                        if (record?.imageId && !inpaint) {
+                            const optimized = await optimizeDeliveryImage(record.imageId, userId, false, controller.signal);
+                            if (optimized.optimized && optimized.record) {
+                                const { imageDataUrl: _originalDataUrl, ...rest } = result;
+                                result = {
+                                    ...rest,
+                                    imageId: optimized.id,
+                                    imageUrl: optimized.url,
+                                    studioMetadata: optimized.record.studioMetadata
+                                };
+                                record = optimized.record;
+                            }
+                        }
                         if (record?.imageId && inpaint) {
                             const sourceFolder = (await loadOutputFolders(userId)).find((folder)=>folder.id !== FAVORITES_FOLDER_ID && folder.imageIds.includes(asString(inpaint.sourceImageId)));
                             if (sourceFolder) {
@@ -14121,6 +15505,7 @@ async function handleMessage(payload, userId) {
                     }, token, "preset creation request");
                     const presetFailure = asString(response.preset_fail).trim();
                     if (presetFailure) throw new Error(presetFailure);
+                    invalidateConnectionCatalog(connectionId, userId);
                     spindle.sendToFrontend({
                         type: "swarm_preset_added",
                         requestId,
@@ -14153,6 +15538,7 @@ async function handleMessage(payload, userId) {
                     if (!asBoolean(response.success, false)) {
                         throw new Error(`SwarmUI could not delete preset “${title}”.`);
                     }
+                    invalidateConnectionCatalog(connectionId, userId);
                     spindle.sendToFrontend({
                         type: "swarm_preset_deleted",
                         requestId,
@@ -14193,10 +15579,23 @@ async function handleMessage(payload, userId) {
                 }
             case "list_library_outputs":
                 {
+                    const incremental = payload?.incremental === true;
+                    const result = await listLibraryOutputs(userId, incremental ? (page)=>{
+                        spindle.sendToFrontend({
+                            type: "library_outputs_page",
+                            requestId,
+                            data: page
+                        }, userId);
+                    } : undefined);
                     spindle.sendToFrontend({
                         type: "library_outputs_result",
                         requestId,
-                        data: await listLibraryOutputs(userId)
+                        data: incremental ? {
+                            incremental: true,
+                            total: result.total,
+                            received: result.outputs.length,
+                            folders: result.folders
+                        } : result
                     }, userId);
                     return;
                 }
@@ -14339,21 +15738,52 @@ async function handleMessage(payload, userId) {
                     if (!spindle.permissions.has("images")) {
                         throw new Error("Grant the Images permission to delete Lumiverse outputs.");
                     }
-                    const imageIds = stringList(payload?.imageIds, 200);
+                    const imageIds = [
+                        ...new Set(stringList(payload?.imageIds, 200))
+                    ];
                     if (!imageIds.length) throw new Error("Select at least one output to delete.");
+                    const cleanupFolder = asString(payload?.expressionFolderId);
+                    if (cleanupFolder && Array.isArray(payload?.imageIds) && payload.imageIds.length > 200) throw new Error("Delete up to 200 expressions at a time.");
+                    const expected = asRecord(payload?.expectedUsage);
                     const deletedIds = [];
                     const failedIds = [];
-                    for (const imageId of imageIds){
-                        try {
-                            if (await spindle.images.delete(imageId, userId)) deletedIds.push(imageId);
-                            else failedIds.push(imageId);
-                        } catch (error) {
-                            reportBackendError("Could not delete a selected Lumiverse output", error, {
-                                imageId
-                            });
-                            failedIds.push(imageId);
+                    const protectedIds = [];
+                    const remove = async ()=>{
+                        const cleanup = cleanupFolder ? await expressionCleanupContext(cleanupFolder, userId) : null;
+                        for (const imageId of imageIds){
+                            try {
+                                if (cleanup) {
+                                    const status = expressionAssetUsage(cleanup.index, imageId, cleanup.ambiguous.has(imageId));
+                                    if (!cleanup.folderIds.has(imageId) || status !== expected[imageId] || ![
+                                        "unused",
+                                        "original"
+                                    ].includes(status) || cleanup.protectedIds.has(imageId) || finalizeProtected(userId).has(imageId)) {
+                                        protectedIds.push(imageId);
+                                        failedIds.push(imageId);
+                                        continue;
+                                    }
+                                    const owned = await spindle.images.get(imageId, {
+                                        onlyOwned: true,
+                                        specificity: "sm",
+                                        userId
+                                    });
+                                    if (!owned || owned.id !== imageId) {
+                                        failedIds.push(imageId);
+                                        continue;
+                                    }
+                                }
+                                if (await spindle.images.delete(imageId, userId)) deletedIds.push(imageId);
+                                else failedIds.push(imageId);
+                            } catch (error) {
+                                reportBackendError("Could not delete a selected Lumiverse output", error, {
+                                    imageId
+                                });
+                                failedIds.push(imageId);
+                            }
                         }
-                    }
+                    };
+                    if (cleanupFolder) await withTaggedMessageFinalizeLock(castLibraryLock(userId), remove);
+                    else await remove();
                     if (deletedIds.length) await deleteGenerationRecords(deletedIds, userId);
                     let folders = await loadOutputFolders(userId);
                     if (deletedIds.length) {
@@ -14367,6 +15797,10 @@ async function handleMessage(payload, userId) {
                         data: {
                             deletedIds,
                             failedIds,
+                            ...cleanupFolder ? {
+                                protectedIds,
+                                expressionCleanup: true
+                            } : {},
                             folders,
                             ...await listOutputs(userId, activeChat)
                         }
@@ -14735,9 +16169,9 @@ function finalizeLease(userId, workspace, ids, release = false) {
     entry.expires = now + 30 * 60_000;
     entries.set(key, entry);
 }
-function finalizeProtected(userId) {
+function finalizeProtected(userId, exceptWorkspace = "") {
     const ids = new Set();
-    for (const entry of finalizeLeases.get(userId || "")?.values() || [])if (entry.expires > Date.now()) for (const id of entry.ids)ids.add(id);
+    for (const [workspace, entry] of finalizeLeases.get(userId || "")?.entries() || [])if (workspace !== exceptWorkspace && entry.expires > Date.now()) for (const id of entry.ids)ids.add(id);
     return ids;
 }
 async function postNode(connection, name, userId) {
@@ -14827,7 +16261,7 @@ async function postCapabilities(connection, userId) {
         background: bg
     };
 }
-async function postSource(id, userId) {
+async function postSource(id, userId, maxSide = 4096) {
     if (!castKey(id) || !spindle.permissions.has("images") || !spindle.permissions.has("image_gen")) throw new Error("Select an owned Studio image and grant Images / Image Generation permissions.");
     const image = await spindle.images.get(id, {
         onlyOwned: true,
@@ -14841,7 +16275,7 @@ async function postSource(id, userId) {
         "image/webp"
     ].find((v)=>encodedImageDimensions(bytes, v)) || "";
     const size = encodedImageDimensions(bytes, mime);
-    if (!size || !bytes.length || size.width < 1 || size.height < 1 || Math.max(size.width, size.height) > 4096 || size.width * size.height > 16_777_216 || bytes.length > 5_600_000) throw new Error("Use a readable PNG/JPEG/WebP up to 4096px per side and 5.6 MB for this operation.");
+    if (!size || !bytes.length || size.width < 1 || size.height < 1 || Math.max(size.width, size.height) > maxSide || size.width * size.height > 16_777_216 || bytes.length > 5_600_000) throw new Error(`Use a readable PNG/JPEG/WebP up to ${maxSide}px per side, 16 MP and 5.6 MB for this operation.`);
     let binary = "";
     for(let i = 0; i < bytes.length; i += 8192)binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
     return {
@@ -15013,7 +16447,7 @@ function postDetailGraph(info, stage, input, anima) {
     });
     return graph;
 }
-async function postSave(result, input, sourceId, label, started, userId) {
+async function postSave(result, input, sourceId, label, started, userId, sourceStyle) {
     const id = asString(result.imageId);
     if (!castKey(id) || id === sourceId) throw new Error("The provider did not return a new saved output.");
     const url = asString(result.imageUrl) || `/api/v1/images/${encodeURIComponent(id)}`;
@@ -15023,7 +16457,11 @@ async function postSave(result, input, sourceId, label, started, userId) {
     }, input, {
         workflow: label,
         initImageId: sourceId,
-        initImageLabel: "Postproduction source"
+        initImageLabel: "Postproduction source",
+        renderStyle: sourceStyle ? {
+            ...sourceStyle,
+            inherited: true
+        } : undefined
     }, {
         totalMs: Date.now() - started,
         prep: "",
@@ -15042,19 +16480,20 @@ async function postSave(result, input, sourceId, label, started, userId) {
         record
     };
 }
-async function runFinalizeStage(payload, controller, progress, userId) {
+async function runFinalizeStage(payload, controller, progress, userId, surface = "finalize") {
     const { signal } = controller, stage = finalizeStage(payload.stage), id = asString(payload.imageId), connection = await getConnection(asString(payload.connectionId), userId);
     signal.throwIfAborted();
     if (!stage.enabled || stage.kind === "despill") throw new Error("Disabled or local-only stage.");
     if (stage.kind === "upscale" || stage.kind === "cutout") {
-        await awaitGenerationTask(signal, ()=>postSource(id, userId));
+        await awaitGenerationTask(signal, ()=>postSource(id, userId, 8192));
         const cutout = stage.kind === "cutout";
         if (cutout && await inspectStudioBiRefNet(connection, userId) !== "installed") throw new Error("BiRefNet is not confirmed installed on this backend.");
         if (!cutout && (!stage.model || ![
+            1,
             2,
             3,
             4
-        ].includes(stage.scale))) throw new Error("Choose an installed upscaler and an integer 2–4× factor.");
+        ].includes(stage.scale))) throw new Error("Choose an installed upscaler and an integer 1–4× factor.");
         const output = await upscaleOutput(id, connection, userId, undefined, controller, normalizeStudioUpscaleSettings(cutout ? {
             mode: "custom",
             graph: JSON.stringify(builtInBackgroundGraph())
@@ -15062,7 +16501,7 @@ async function runFinalizeStage(payload, controller, progress, userId) {
             mode: "model",
             model: stage.model,
             factor: stage.scale
-        }), cutout ? "remove-background" : undefined, progress, "finalize");
+        }), cutout ? "remove-background" : undefined, progress, surface);
         if (output.id === id) throw new Error("Provider returned the original instead of a derivative.");
         return output;
     }
@@ -15075,7 +16514,8 @@ async function runFinalizeStage(payload, controller, progress, userId) {
         userId,
         owner_chat_id: source.image.owner_chat_id || undefined,
         owner_character_id: source.image.owner_character_id || undefined,
-        studioSurface: "finalize",
+        studioSurface: surface,
+        includeDataUrl: surface === "inline" ? false : undefined,
         studioStage: stage.kind === "detail" ? "detailer_result" : "refinement_result",
         studioParentImageId: id,
         parameters: {
@@ -15192,7 +16632,98 @@ async function runFinalizeStage(payload, controller, progress, userId) {
             finalizeStage: stage
         }
     };
-    return postSave(result, recorded, id, FINALIZE_LABELS[stage.kind], started, userId);
+    return postSave(result, recorded, id, FINALIZE_LABELS[stage.kind], started, userId, original?.renderStyle);
+}
+async function runAttachedFinalizeRecipe(job, connection, name, record, userId, controller = new AbortController(), workingSourceId = job.imageId) {
+    const stored = await spindle.userStorage.getJson("finalize-recipes.json", {
+        fallback: [],
+        userId
+    });
+    if (!Array.isArray(stored)) throw new Error("Finalize recipe storage is corrupt.");
+    const matches = stored.map(finalizeRecipe).filter((recipe)=>recipe.name === name);
+    if (matches.length !== 1) throw new Error("The selected Finalize recipe is missing or ambiguous. Choose a saved recipe in Generation settings.");
+    const stages = automaticFinalizeStages(matches[0]);
+    const sourceId = job.imageId, workspace = `inline-${job.id}`;
+    const originalInput = asRecord(job.generationInput);
+    const config = postRenderConfig({
+        model: record?.model || originalInput.model,
+        prompt: record?.resolvedPrompt || record?.prompt || job.prompt,
+        negativePrompt: record?.resolvedNegativePrompt || record?.negativePrompt || job.negativePrompt,
+        parameters: record?.parameters || originalInput.parameters
+    }, record, connection);
+    const assertOwner = async ()=>{
+        controller.signal.throwIfAborted();
+        const current = (await loadTaggedImageJobs(userId)).find((item)=>item.id === job.id);
+        if (removedTaggedJobs.has(job.id) || !current?.inserted || current.imageId !== sourceId || current.clientJobId !== job.clientJobId || current.messageId !== job.messageId || current.swipeId !== job.swipeId) throw new Error("The attached draft changed before Finalize completed.");
+        const target = findTaggedMessageTarget(await spindle.chat.getMessages(job.chatId), job);
+        if (!target || (cleanTaggedSwipeId(target.studioSwipeId) ?? 0) !== (cleanTaggedSwipeId(target.swipe_id) ?? 0) || asString(taggedImageAttachment(target, job).imageId) !== sourceId || !replaceAttachedTaggedImage(asString(target.content), job, "", asString(taggedImageAttachment(target, job).imageUrl), true).replaced) throw new Error("The original illustration is no longer selected or attached.");
+        controller.signal.throwIfAborted();
+    };
+    let working = {
+        id: workingSourceId,
+        url: workingSourceId === sourceId ? job.imageUrl : `/api/v1/images/${encodeURIComponent(workingSourceId)}`
+    };
+    const supersededIds = [];
+    const key = generationKey(userId, job.id), ownsController = !inlineUpscaleControllers.has(key);
+    if (ownsController) inlineUpscaleControllers.set(key, controller);
+    let finished = false;
+    try {
+        finalizeLease(userId, workspace, [
+            sourceId,
+            workingSourceId
+        ]);
+        for (const [index, stage] of stages.entries()){
+            await assertOwner();
+            traceTaggedLifecycle("finalize-stage-start", job, `${index + 1}/${stages.length} ${stage.kind}`, userId);
+            const output = await runFinalizeStage({
+                imageId: working.id,
+                connectionId: connection.id,
+                stage,
+                config
+            }, controller, ()=>{}, userId, "inline");
+            if (output.id === working.id || supersededIds.includes(output.id)) throw new Error("Finalize returned a previously used image ID.");
+            supersededIds.push(working.id);
+            working = {
+                id: output.id,
+                url: output.url
+            };
+            finalizeLease(userId, workspace, [
+                working.id
+            ]);
+            traceTaggedLifecycle("finalize-stage-complete", job, `${index + 1}/${stages.length} ${stage.kind}`, userId);
+            try {
+                const folder = (await loadOutputFolders(userId)).find((item)=>item.id !== FAVORITES_FOLDER_ID && item.imageIds.includes(sourceId));
+                if (folder) await moveOutputToFolder(working.id, folder.id, userId);
+            } catch (error) {
+                spindle.log.warn(`Could not file Finalize stage: ${String(error)}`);
+            }
+        }
+        await assertOwner();
+        if (matches[0].optimizeWebp) {
+            const delivery = await optimizeDeliveryImage(working.id, userId, true, controller.signal);
+            if (delivery.optimized) {
+                working = {
+                    id: delivery.id,
+                    url: delivery.url
+                };
+                finalizeLease(userId, workspace, [
+                    working.id
+                ]);
+            }
+        }
+        await assertOwner();
+        finished = true;
+        return {
+            ...working,
+            supersededIds
+        };
+    } catch (error) {
+        traceTaggedLifecycle(controller.signal.aborted ? "finalize-recipe-stopped" : "finalize-recipe-failed", job, undefined, userId);
+        throw error;
+    } finally{
+        if (ownsController && inlineUpscaleControllers.get(key) === controller) inlineUpscaleControllers.delete(key);
+        if (!finished) finalizeLease(userId, workspace, [], true);
+    }
 }
 function postSamGraph(model, point, device) {
     return {

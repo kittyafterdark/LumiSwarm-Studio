@@ -1,5 +1,5 @@
 """Production-bundle settings drawer geometry and interaction regression."""
-import asyncio, io, base64
+import asyncio, io, base64, os
 from PIL import Image
 from pathlib import Path
 from playwright.async_api import async_playwright
@@ -24,18 +24,19 @@ async def check(browser,width,host_width=None):
     await page.evaluate('''async ([bundle,portrait]) => {
       const url=URL.createObjectURL(new Blob([bundle],{type:'text/javascript'}));
       const api=await import(url);URL.revokeObjectURL(url);
-      window.requests=[];window.modelStatus={status:'installed',mode:'model',model:'4x-UltraSharp.pth',available:2};
+      window.requests=[];window.optimizationCalls=[];window.castSaves=[];window.deliveryEnabled=false;window.modelStatus={status:'installed',mode:'model',model:'4x-UltraSharp.pth',available:2};
       const member={id:'shoto',name:'Shoto',prefix:'Shoto',identityPrompt:'inherited identity',images:{neutral:{id:'image-1',url:portrait}},settings:null};
       window.dialog=api.openCharacterExpressions(document.querySelector('.ss-shell'),{
-        cast:{member,save:async()=>{},publish:async()=>{}},
+        cast:{member,save:async value=>{window.castSaves.push(structuredClone(value))},publish:async()=>{}},
         folder:{id:'cast:shoto',name:'Shoto',imageIds:['image-1'],binding:null,updatedAt:0},
         family:'',model:'base.safetensors',workflows:[],checkpoints:[{name:'anima-other.safetensors',title:'Anima other',architecture:'anima'}],loras:[{name:'added.safetensors',title:'Added LoRA',defaultWeight:.8,triggerPhrase:'added trigger'}],stacks:[{id:'saved',name:'Saved stack',items:[{name:'saved.safetensors',title:'Saved LoRA',weight:.6,enabled:true,useTrigger:false}]}],inheritedRecipe:{},samplers:[],schedulers:[],presets:[{title:"Alien Stage",description:"",paramMap:{}}],deleteDrafts:false,
         pickImage:()=>{},refresh:()=>{},
+        optimize:async (image,force,signal)=>{signal.throwIfAborted();window.optimizationCalls.push({id:image.id,force});return !force&&!window.deliveryEnabled?{...image,optimized:false,reason:'disabled'}:image.id.startsWith('webp-')?{...image,optimized:false,reason:'already-webp'}:{...image,id:'webp-'+image.id,optimized:true,originalBytes:2000,encodedBytes:1000}},
+        saveLocalPNG:async(png,sourceId,label)=>{window.despillPayload={png,sourceId,label};return {id:"despilled",url:"/api/v1/images/despilled"}},
         request:async (type,fields)=>{
           window.requests.push(type);
           if(type==='render_folder_expression'){window.renderPayload=fields;return {id:'rendered',url:portrait}};
           if(type==='process_folder_expression'){window.processPayload=fields;return {id:'cutout',url:'/api/v1/images/cutout'}};
-          if(type==='save_local_edit'){window.despillPayload=fields;return {id:'despilled',url:'/api/v1/images/despilled'}};
           if(type==='check_expression_background_model')return {status:'installed'};
           if(type==='load_expression_bank')return [];
           if(type==='load_expression_enhance_options')return {mode:'model',factor:2};
@@ -144,13 +145,23 @@ async def check(browser,width,host_width=None):
     assert cleaned.size==cutout.size and cleaned.getchannel('A').tobytes()==cutout.getchannel('A').tobytes()
     assert cleaned.getpixel((1,1))==(30,141,120,255) and cleaned.getpixel((4,4))==(30,190,120,255)
     assert await page.evaluate('window.despillPayload.sourceId')=='cutout'
+    assert await page.evaluate('window.optimizationCalls.length')==0
+    await page.get_by_role('button',name='Next / Skip',exact=True).click()
+    await page.locator('[data-expression-focus=run-send]').click()
+    await page.wait_for_function('window.optimizationCalls.length>0 && window.castSaves.length>0')
+    await page.locator('[data-expression-focus=run-send]').wait_for()
+    assert await page.evaluate('window.optimizationCalls.every(c=>!c.force) && Object.values(window.castSaves.at(-1).images).every(i=>!i.id.startsWith("webp-"))')
+    await page.evaluate('window.deliveryEnabled=true')
+    await page.locator('[data-expression-focus=run-send]').click()
+    await page.wait_for_function('Object.values(window.castSaves.at(-1).images).every(i=>i.id.startsWith("webp-"))')
+    print(f'Expression terminal delivery {width}: no intermediate compression, preference off/on, Cast publication PASS',flush=True)
     assert not errors,errors
     print(f'PASS: expression settings at {width}px (host {host_width or width}px): aligned fields, responsive ratios, linked dimensions, reopen')
     await page.close()
 
 async def main():
     async with async_playwright() as p:
-      browser=await p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox'])
+      browser=await p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
       try:
         for width in (1440,390,320): await check(browser,width)
         await check(browser,1440,360)

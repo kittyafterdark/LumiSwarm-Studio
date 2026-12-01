@@ -16,8 +16,31 @@ const PROTOCOL_FAMILY_DESCRIPTIONS: Record<ScenePromptFamily, string> = {
   krea: "Natural-language scene descriptions and quoted visible text.",
 }
 
+// View-only parent for managed expression folders. Never persist or send as a folder ID.
+const LIBRARY_EXPRESSIONS_GROUP = "__studio_expression_folders__"
+const LIBRARY_CAST_USAGE = {
+  cast: { label: "Cast asset", hint: "Referenced by a saved Cast, wardrobe or detached character." },
+  original: { label: "Original", hint: "Known retained source or ancestor of a current Cast asset. Deleting it may prevent source-based refinement." },
+  unused: { label: "Unused", hint: "No current Cast reference or known source lineage. Other host or extension references may exist." },
+  unchecked: { label: "Unchecked", hint: "Cast usage could not be verified." },
+} as const
+type LibraryCastUsage = keyof typeof LIBRARY_CAST_USAGE
+function libraryCastUsage(output: any): LibraryCastUsage {
+  return Object.hasOwn(LIBRARY_CAST_USAGE, output?.castUsage ?? "") ? output.castUsage : "unchecked"
+}
+function isManagedExpressionFolder(id: string): boolean {
+  return id.startsWith("cast:") || id.startsWith("cast-group:")
+}
+function isLibraryFolderLanding(id: string): boolean {
+  return id === "__landing__" || id === LIBRARY_EXPRESSIONS_GROUP
+}
+
 class StudioController {
-  private readonly backgroundActivity = new CastBackgroundActivityTracker()
+  private readonly backgroundActivity:CastBackgroundActivityTracker
+  private backgroundRetryRequest=""
+  private backgroundRetryTimer=0
+  private backgroundRetryError=""
+  private backgroundRetryIdentity=""
   private readonly ctx: FrontendContext
   private readonly modal: any
   private readonly root: HTMLElement
@@ -73,6 +96,13 @@ class StudioController {
   private readonly previewCache = new Map<string, string>()
   private readonly requestedPreviews = new Set<string>()
   private connectionRequestId = ""
+  private bootstrapRequestId = ""
+  private deferConnectionDiscovery = false
+  private connectionHydrated = false
+  private workflowCatalogDeferred = false
+  private workflowCatalogRequestId = ""
+  private pendingCatalogWorkflow: { name: string; open: boolean; restore: WorkflowDraft | null } | null = null
+  private pendingConnectionAction: (() => void) | null = null
   private workflowRequestId = ""
   private generating = false
   private currentJobId = ""
@@ -99,6 +129,11 @@ class StudioController {
   private expressionDialog: HTMLDialogElement | null = null
   private expressionRequests = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; progress?: StudioExpressionProgress; stop?: () => void }>()
   private libraryPage = 0
+  private libraryLoaded = false
+  private libraryInventoryRequestId = ""
+  private libraryInventoryPending: { outputs: any[]; folders: OutputFolder[]; total: number; started: boolean } | null = null
+  private libraryInventoryFrame = 0
+  private libraryInventoryNotice = ""
   private libraryPageSize = outputLibraryPageSize(window.innerWidth)
   private libraryPreviewShape: (typeof LIBRARY_PREVIEW_SHAPES)[number] = LIBRARY_PREVIEW_SHAPES[0]
   private libraryGridObserver: ResizeObserver | null = null
@@ -111,6 +146,8 @@ class StudioController {
   private libraryUploadAbort: AbortController | null = null
   private characterImageActionPending = false
   private librarySelectOnlyNonStarred = false
+  private libraryUsageFilter: LibraryCastUsage | "all" = "all"
+  private libraryExpressionDeleteRequestId = ""
   private libraryVisualMode: "profile" | "look" = "profile"
   private libraryLookId = ""
   private parserModelRequestId = ""
@@ -136,6 +173,8 @@ class StudioController {
   private editWorkspace: StudioEditWorkspace | null = null
   private finalizeWorkspace: StudioFinalizeWorkspace | null = null
   private finalizeWorkspaceId=""
+  private inlineRecipeChoices: FinalizeRecipe[] | null = null
+  private inlineRecipeLoading = false
   private manualAnimaRefs: (StudioExpressionImage|null)[]=[null,null]
   private manualAnimaPair=""
   private manualAnimaBusy=false
@@ -181,6 +220,7 @@ class StudioController {
   private disposed = false
   private readonly handleKeyDown = (event: KeyboardEvent) => {
     if (this.referenceLinkDialog?.open || (event.key === "Escape" && this.root.querySelector(".ss-settings-help-popover:popover-open"))) return
+    if (event.key === "Escape" && event.target instanceof Node && this.root.querySelector('.ss-edit-workspace [data-op="layer-menu"][aria-expanded="true"], .ss-edit-workspace[data-edit-pen="true"]') && (event.target instanceof Element && event.target.closest(".ss-edit-workspace"))) return
     if (event.key === "Escape") {
       const meta = this.root.querySelector<HTMLElement>('[data-role="lora-meta-layer"]')
       if (meta && !meta.hidden) { meta.hidden = true; event.stopPropagation(); return }
@@ -269,11 +309,15 @@ class StudioController {
     behavior: StudioBehavior,
     onBehaviorChange: (behavior: StudioBehavior) => void,
     activity: MiniPlayerController | null = null,
+    backgroundActivity = new CastBackgroundActivityTracker(),
+    libraryOnly = false,
   ) {
+    this.deferConnectionDiscovery = libraryOnly
     this.ctx = ctx
     this.modal = modal
     this.root = modal.root
     this.activity = activity
+    this.backgroundActivity = backgroundActivity
     this.onThemeChange = onThemeChange
     this.onAppearanceChange = onAppearanceChange
     this.behavior = { ...behavior }
@@ -333,17 +377,14 @@ class StudioController {
       this.inspectorResizeObserver.observe(this.get<HTMLElement>('[data-role="inspector-stage"]'))
       const libraryGrid = this.get<HTMLElement>('[data-role="library-grid"]')
       this.libraryGridObserver = new ResizeObserver(() => {
-        if (!libraryGrid.clientHeight || this.libraryFolderId === "__landing__") return
+        if (!libraryGrid.clientHeight || isLibraryFolderLanding(this.libraryFolderId)) return
         if (this.measureLibraryPageSize()) this.renderOutputLibrary()
       })
       this.libraryGridObserver.observe(libraryGrid)
     }
     document.addEventListener("keydown", this.handleKeyDown, true)
     this.setRunStatus("Loading Lumiverse connections…")
-    if (this.activity) {
-      this.backgroundActivity.accept({type: "cast_background_jobs_result", data: this.activity.backgroundJobsSnapshot?.() || []})
-      this.renderBackgroundActivity()
-    }
+    this.renderBackgroundActivity()
     const activitySnapshot = this.activity?.snapshot()
     this.pendingDraftRestore = activitySnapshot?.draft || null
     if (activitySnapshot?.latestImage) this.setCurrentImage(activitySnapshot.latestImage)
@@ -358,7 +399,7 @@ class StudioController {
         this.updateGenerationProgress(activitySnapshot.step, activitySnapshot.totalSteps)
       }
     }
-    this.send("bootstrap")
+    this.bootstrapRequestId = this.send("bootstrap", { deferModels: true })
     void nativeImageGenAvailable().then(available => { if (!this.disposed) { this.nativeImageGenReady = available; this.renderStyleOptions() } })
     this.send("get_lora_download_status")
     this.send("list_cast_background_jobs")
@@ -373,6 +414,7 @@ class StudioController {
     this.syncStudioProfile()
     this.disposed = true
     this.stopDiagnosticPolling()
+    window.clearTimeout(this.backgroundRetryTimer);this.backgroundRetryRequest=""
     window.clearTimeout(this.stageDirectionTimer);this.stageDirectionRequest=''
     this.pendingLayoutDialog?.removeEventListener("close", this.completeModalLayout)
     this.pendingLayoutDialog = null
@@ -404,6 +446,7 @@ class StudioController {
     this.previewRequests.clear()
     this.previewObserver?.disconnect()
     this.previewObserver = null
+    window.cancelAnimationFrame(this.libraryInventoryFrame)
     this.libraryGridObserver?.disconnect()
     this.inspectorResizeObserver?.disconnect()
     this.inspectorResizeObserver = null
@@ -434,6 +477,11 @@ class StudioController {
   setBehavior(behavior: StudioBehavior): void {
     const previousProtocol = this.behavior.protocolPrompt || DEFAULT_SWARM_IMAGE_PROTOCOL_PROMPT
     this.behavior = { ...behavior }
+    const retention = this.root.querySelector<HTMLInputElement>('[data-role="skip-swarm-save"]')
+    if (retention) retention.checked = this.behavior.skipSwarmSave
+    const optimize=this.root.querySelector<HTMLInputElement>('[data-role="auto-optimize"]'),quality=this.root.querySelector<HTMLInputElement>('[data-role="webp-quality"]')
+    if(optimize)optimize.checked=this.behavior.autoOptimize===true
+    if(quality){quality.value=String(this.behavior.webpQuality??95);quality.disabled=!this.behavior.autoOptimize;quality.closest("label")?.toggleAttribute("hidden",!this.behavior.autoOptimize)}
     const toast = this.root.querySelector<HTMLInputElement>('[data-role="completion-toast"]')
     if (toast) toast.checked = this.behavior.completionToast
     const widgetEnabled = this.root.querySelector<HTMLInputElement>('[data-role="widget-enabled"]')
@@ -469,6 +517,9 @@ class StudioController {
     if (deleteExpressionDrafts) deleteExpressionDrafts.checked = this.behavior.deleteExpressionDrafts
     const autoFinalizeInline = this.root.querySelector<HTMLInputElement>('[data-role="auto-finalize-inline"]')
     if (autoFinalizeInline) autoFinalizeInline.checked = this.behavior.autoFinalizeInline
+    this.renderInlineRecipeChoices()
+    const liveInlinePreviews = this.root.querySelector<HTMLInputElement>('[data-role="live-inline-previews"]')
+    if (liveInlinePreviews) liveInlinePreviews.checked = this.behavior.liveInlinePreviews
     for (const button of this.root.querySelectorAll<HTMLElement>('[data-action="set-inline-image-scale"]')) {
       button.dataset.active = String(Number(button.dataset.scale) === this.behavior.inlineImageScale)
     }
@@ -580,7 +631,7 @@ class StudioController {
   }
 
   exportDraft(): StudioDraft | null {
-    if (!this.state.connection) return this.pendingDraftRestore
+    if (!this.connectionHydrated || !this.state.connection) return this.pendingDraftRestore
     let rawRequestOverride: string | undefined
     try {
       rawRequestOverride = this.buildRawOverride()
@@ -593,6 +644,8 @@ class StudioController {
     const negativePrompt = this.finalNegativePrompt()
     const model = this.get<HTMLSelectElement>('[data-role="model"]').value || this.state.connection.model
     const resolved = this.resolvedPrompts()
+    const pendingWorkflow = this.pendingCatalogWorkflow?.restore || this.pendingWorkflowRestore
+    const workflowName = this.state.selectedWorkflow?.name || this.pendingCatalogWorkflow?.name || this.get<HTMLSelectElement>('[data-role="workflow-select"]').value
     return {
       connectionId: String(this.state.connection.id || ""),
       details: {
@@ -604,7 +657,7 @@ class StudioController {
         parameters,
         loras: enabled.map((item) => ({ name: item.lora.name, weight: item.weight })),
         presets: resolved.presets,
-        workflow: this.state.selectedWorkflow?.name || "",
+        workflow: workflowName === "__studio_load_workflows__" ? "" : workflowName,
         initImageId: this.state.initImage?.imageId || "",
         initImageLabel: this.state.initImage?.label || "",
         createdAt: Date.now(),
@@ -622,7 +675,7 @@ class StudioController {
         values: Object.fromEntries(this.workflowValues),
         enabled: [...this.workflowEnabled],
         images: Object.fromEntries(this.workflowImageValues),
-      } : null,
+      } : pendingWorkflow || null,
       initImage: this.state.initImage ? { ...this.state.initImage } : null,
     }
   }
@@ -655,6 +708,7 @@ class StudioController {
   }
 
   private syncStudioProfile(): void {
+    if (!this.connectionHydrated || this.pendingCatalogWorkflow || this.workflowRequestId) return
     const draft = this.exportDraft()
     if (!draft) return
     const parameters = this.baseStudioProfileParameters(
@@ -834,7 +888,7 @@ class StudioController {
                       </section>
                     </div>
                     <div class="ss-settings-panel" data-settings-panel="generation" hidden>
-                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Swarm originals</strong><span>Native Swarm renders</span></div><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Generate without saving a Swarm original</strong><span>Lumiverse still stores the generated image. Custom Comfy workflows require their own save controls.</span></span><input type="checkbox" data-role="skip-swarm-save" /><span class="ss-switch-track" aria-hidden="true"></span></label></section>
+                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Output storage</strong><span>All Studio generation surfaces</span></div><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Keep Studio outputs only in Lumiverse</strong><span>Global account preference. Requests no Swarm original for Generate, inline art, Cast, Quick Create and Finalize. Custom Comfy nodes may still write their own files. Lumiverse keeps its normal saved outputs.</span></span><input type="checkbox" data-role="skip-swarm-save" ${this.behavior.skipSwarmSave ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Auto optimize · WebP</strong><span>Optimize final delivery images when smaller. Keep originals and intermediate processing untouched.</span></span><input type="checkbox" data-role="auto-optimize" ${this.behavior.autoOptimize?"checked":""}/><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-field" ${this.behavior.autoOptimize?"":"hidden"}>WebP quality (70–100)<input class="ss-input" type="number" min="70" max="100" step="1" data-role="webp-quality" value="${this.behavior.webpQuality??95}" ${this.behavior.autoOptimize?"":"disabled"}></label></section>
                       <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Request completion</strong><span>One-pass or dedicated parser</span></div>
                         <div class="ss-request-mode-grid" role="group" aria-label="Image request completion mode">
@@ -890,14 +944,19 @@ class StudioController {
                           <input type="checkbox" data-role="auto-print-character-positive" ${this.behavior.autoPrintCharacterPositive ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
                         </label>
                         <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Auto-finalize inline images</strong><span>After attaching an inline draft, automatically run AI Upscale and replace the chat image with the finalized result.</span></span>
+                          <span class="ss-settings-toggle-copy"><strong>Live inline previews</strong><span>${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "Reserve the illustration in the story and update its artwork while sampling. Display only; never changes the active reply." : "Requires Lumiverse's display-slot capability. Older hosts keep silent automatic generation."}</span></span>
+                          <input type="checkbox" data-role="live-inline-previews" ${this.behavior.liveInlinePreviews ? "checked" : ""} ${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "" : "disabled"} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Auto-finalize inline images</strong><span>After attaching an inline draft, run the selected finishing pipeline and replace the image only when it succeeds.</span></span>
                           <input type="checkbox" data-role="auto-finalize-inline" ${this.behavior.autoFinalizeInline ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
                         </label>
                         <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Delete drafts from Lumiverse Storage</strong><span>Remove replaced expression drafts after sending the set, and inline drafts after automatic upscaling replaces them in chat.</span></span>
+                          <span class="ss-settings-toggle-copy"><strong>Delete drafts from Lumiverse Storage</strong><span>Remove replaced expression drafts after sending the set, and superseded inline recipe stages after successful automatic finalization replaces the draft in chat.</span></span>
                           <input type="checkbox" data-role="delete-expression-drafts" ${this.behavior.deleteExpressionDrafts ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
                         </label>
-                        <p class="ss-muted ss-tiny">Configure the AI finalizer once from any output’s <strong>AI Upscale</strong> workspace. If no AI recipe is configured yet, the inline draft stays in chat as-is instead of falling back to interpolation.</p>
+                        <label class="ss-config-field"><span>Inline Finalize pipeline</span><select class="ss-select" data-role="inline-finalize-recipe"><option value="">Saved AI Upscale setup</option>${this.behavior.inlineFinalizeRecipe?`<option selected value="${finalizeEscape(this.behavior.inlineFinalizeRecipe)}">${finalizeEscape(this.behavior.inlineFinalizeRecipe)}</option>`:""}</select></label>
+                        <p class="ss-muted ss-tiny" data-role="inline-finalize-recipe-summary">Save recipes in the Finalize workspace. Automatic processing keeps the draft until all enabled stages succeed.</p>
                         <label class="ss-config-field">
                           <span>Prompt composition</span>
                           <select class="ss-select" data-role="tag-prompt-mode">
@@ -1062,13 +1121,13 @@ are removed when CSS is applied.</pre>
                     </div>
                     <div class="ss-settings-panel ss-provider-diagnostics" data-settings-panel="diagnostics" hidden>
                       <section class="ss-config-section">
-                        <div class="ss-config-section-head"><strong>Provider timing</strong><span>Studio's own backend trace · independent of host log files</span></div>
+                        <div class="ss-config-section-head"><strong>Provider timing</strong><span>Studio + native provider timings · no host log files</span></div>
                         <p class="ss-muted ss-tiny">Capture continues while Studio is closed. Up to 1,000 recent account-scoped events are kept in memory until the extension restarts. Export before restarting. No prompts, preview images or error bodies are captured; raw traces include internal IDs and slot names.</p>
                         <div class="ss-diagnostic-tools"><button type="button" class="ss-button" data-action="diagnostic-refresh">Refresh</button><button type="button" class="ss-button" data-action="diagnostic-live" aria-pressed="true">Pause live view</button><button type="button" class="ss-button" data-action="diagnostic-copy" disabled>Copy trace</button><button type="button" class="ss-button ss-button-primary" data-action="diagnostic-export" disabled>Save trace</button></div>
                         <p class="ss-muted ss-tiny" data-role="diagnostic-status" role="status">Open this tab to load the capture.</p>
                         <p class="ss-muted ss-tiny" data-role="diagnostic-export-status" role="status"></p>
-                        <div class="ss-diagnostic-table-wrap"><table class="ss-diagnostic-table"><thead><tr><th>Attempt</th><th>First progress</th><th>Provider total</th><th>Last step → result</th><th>Latest event</th></tr></thead><tbody data-role="diagnostic-attempts"></tbody></table></div>
-                        <p class="ss-muted ss-tiny">Times are measured at Studio's provider boundary, not the GPU. A dash means that milestone has not been observed. Showing the latest 12 attempts.</p>
+                        <div class="ss-diagnostic-table-wrap"><table class="ss-diagnostic-table"><thead><tr><th>Attempt</th><th>First progress</th><th>Provider total</th><th>Progress tail</th><th>Socket close</th><th>Image fetch</th><th>Host save</th><th>Latest event</th></tr></thead><tbody data-role="diagnostic-attempts"></tbody></table></div>
+                        <p class="ss-muted ss-tiny">First progress and total are measured at Studio’s boundary. Native tail measures last provider progress → host save; Received tail measures last received progress → result on older hosts. Socket close, image fetch and host save use native trace milestones, not GPU estimates. A dash means that milestone has not been observed. Showing the latest 12 attempts.</p>
                       </section>
                       <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Raw event trace</strong><span>Compatible with the timing report script</span></div>
@@ -1315,6 +1374,8 @@ are removed when CSS is applied.</pre>
                 <img data-role="background-preview" alt="Cast background preview" hidden />
                 <span class="ss-background-activity-icon">${LANDSCAPE_ICON}</span>
                 <div class="ss-background-activity-copy"><strong data-role="background-label" role="status"></strong><small data-role="background-detail"></small><progress data-role="background-progress" max="100"></progress></div>
+                <button type="button" class="ss-button ss-background-retry" data-action="retry-background-activity" hidden>Retry</button>
+                <button type="button" class="ss-icon-button" data-action="dismiss-background-ready" aria-label="Dismiss Cast ready notification" title="Dismiss notification" hidden>×</button>
               </div>
               <div class="ss-output-meta">
                 <div class="ss-output-label" data-role="output-label">Nothing selected</div>
@@ -1339,7 +1400,7 @@ are removed when CSS is applied.</pre>
                   <button class="ss-button ss-button-primary ss-generate ss-desktop-generate" data-action="generate" disabled>Generate image</button>
                 </div>
               </div>
-              <div class="ss-prompt-context"><button class="ss-active-visual-pill" data-role="active-visual-pill" data-action="toggle-active-visual" type="button" hidden></button><button class="ss-active-visual-pill" data-role="active-persona-visual-pill" data-action="toggle-active-persona-visual" type="button" hidden></button><span class="ss-active-preset-pill" data-role="active-preset-pill" hidden></span><button class="ss-lore-provenance-button" data-action="lore-provenance" type="button" aria-label="Lore provenance, 0 selected" aria-expanded="false" title="Lore provenance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zm0 0v14"/></svg><span data-role="lore-provenance-count">0</span></button><div class="ss-lore-provenance" data-role="lore-provenance" popover="auto" aria-label="Lore provenance"></div></div>
+              <div class="ss-prompt-context"><button class="ss-active-visual-pill" data-role="active-visual-pill" data-action="toggle-active-visual" type="button" hidden></button><button class="ss-active-visual-pill" data-role="active-persona-visual-pill" data-action="toggle-active-persona-visual" type="button" hidden></button><span class="ss-active-preset-pill" data-role="active-preset-pill" hidden></span><button class="ss-active-visual-pill ss-active-style-pill" data-role="active-style-pill" data-action="style-provenance" type="button" aria-expanded="false" hidden></button><div class="ss-lore-provenance ss-style-provenance" data-role="style-provenance" popover="auto" aria-label="Render Style provenance"></div><button class="ss-lore-provenance-button" data-action="lore-provenance" type="button" aria-label="Lore provenance, 0 selected" aria-expanded="false" title="Lore provenance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zm0 0v14"/></svg><span data-role="lore-provenance-count">0</span></button><div class="ss-lore-provenance" data-role="lore-provenance" popover="auto" aria-label="Lore provenance"></div></div>
               <div class="ss-prompt-grid">
                 <div class="ss-field">
                   <div class="ss-prompt-field-head">
@@ -1398,7 +1459,7 @@ are removed when CSS is applied.</pre>
           <section class="ss-style-column ss-style-editor-column" data-style-column="saved" data-mobile-pane="style">
           <button class="ss-button ss-style-collapse" data-action="style-collapse" aria-expanded="true" aria-label="Collapse Styles editor">Styles ‹</button>
           <div class="ss-saved-style-editor" data-role="style-editor">
-            <header class="ss-style-selection"><button class="ss-button" data-action="style-new" aria-label="New Style">+</button><label>Saved Style<select class="ss-select" data-role="render-style"><option value="">New Style</option></select></label><p class="ss-muted" data-role="style-summary">Choose a Style or create one.</p></header>
+            <header class="ss-style-selection"><button class="ss-button" data-action="style-new" aria-label="New Style">+</button><label>Saved Style<select class="ss-select" data-role="render-style"><option value="">New Style</option></select></label><p class="ss-muted" data-role="style-summary">Choose a Style or create one.</p><p class="ss-style-active-status" data-role="style-active-status" aria-live="polite">No workspace Style applied.</p></header>
             <div class="ss-style-columns">
               <section class="ss-style-composition"><h3>Identity &amp; prompts</h3>
                 <label>Name<input class="ss-input" data-role="style-name" placeholder="Soft painterly render"></label>
@@ -1531,94 +1592,17 @@ are removed when CSS is applied.</pre>
           <button class="ss-button ss-button-primary ss-generate ss-mobile-generate" data-action="generate" disabled>Generate image</button>
         </div>
 
-        <div class="ss-workflow-modal" data-role="workflow-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-workflow-modal-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title">
-                <span class="ss-eyebrow">ComfyUI · Saved workflow</span>
-                <strong id="ss-workflow-modal-title" data-role="workflow-modal-title">Workflow setup</strong>
-              </div>
-              <button class="ss-icon-button" data-action="close-workflow-setup" aria-label="Close workflow setup">×</button>
-            </header>
-            <div class="ss-workflow-modal-description" data-role="workflow-modal-description">Exposed workflow parameters appear here.</div>
-            <div class="ss-workflow-fields" data-role="workflow-fields"></div>
-            <footer class="ss-workflow-modal-actions">
-              <button class="ss-button" data-action="use-standard-workflow">Use standard generation</button>
-              <button class="ss-button ss-button-primary" data-action="close-workflow-setup">Done</button>
-            </footer>
-          </section>
-        </div>
+        <div data-deferred-surface="workflow-modal" hidden></div>
 
-        <div class="ss-missing-lora-modal" data-role="missing-lora-modal" hidden>
-          <section class="ss-missing-lora-card" role="dialog" aria-modal="true" aria-labelledby="ss-missing-lora-title">
-            <header><div><span class="ss-eyebrow">SHARED STACK</span><h3 id="ss-missing-lora-title">Missing LoRAs</h3></div><button class="ss-icon-button" data-action="close-missing-loras" aria-label="Close missing LoRA popup">×</button></header>
-            <p class="ss-muted">Choose LoRAs with direct Civitai or Hugging Face download links. SwarmUI handles credentials, paths, metadata, and duplicate protection.</p>
-            <div class="ss-missing-lora-list" data-role="missing-lora-list"></div>
-            <footer><span class="ss-muted ss-tiny" data-role="missing-lora-download-status"></span><button class="ss-button" data-action="copy-missing-loras">Copy list</button><button class="ss-button ss-button-primary" data-action="download-missing-loras">Download selected</button><button class="ss-button" data-action="close-missing-loras">Done</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="missing-lora-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="save-preset-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-save-preset-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESET</span><strong id="ss-save-preset-title">Choose what to save</strong></div>
-              <button class="ss-icon-button" data-action="close-save-preset" aria-label="Close save preset popup">×</button>
-            </header>
-            <div class="ss-save-preset-fields">
-              <div class="ss-save-preset-basics">
-                <label class="ss-field"><span>Name</span><input class="ss-input" data-role="save-preset-name" maxlength="120" placeholder="Preset name" /></label>
-                <label class="ss-field"><span>Description</span><input class="ss-input" data-role="save-preset-description" maxlength="500" placeholder="Optional description" /></label>
-              </div>
-              <div class="ss-save-preset-toolbar">
-                <div class="ss-save-preset-toolbar-copy"><strong>Parameters</strong><span data-role="save-preset-selected-count" aria-live="polite">0 selected</span></div>
-                <div class="ss-save-preset-bulk"><button type="button" class="ss-button" data-role="save-preset-select-all">Select all</button><button type="button" class="ss-button" data-role="save-preset-clear">Clear</button></div>
-              </div>
-              <div class="ss-save-param-list" data-role="save-preset-fields"></div>
-              <p class="ss-save-preset-note">Only checked values are saved to SwarmUI. Seed starts unchecked so a preset won't lock every render to the same composition.</p>
-            </div>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-save-preset">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-save-preset">Save preset</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="save-preset-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="preset-manager-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-preset-manager-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESETS</span><strong id="ss-preset-manager-title">Manage presets</strong></div>
-              <button class="ss-icon-button" data-action="close-preset-manager" aria-label="Close preset manager">×</button>
-            </header>
-            <div class="ss-workflow-modal-description">These are stored by SwarmUI. Deleting one removes it from this Swarm account and from Studio’s active preset stack.</div>
-            <div class="ss-preset-manager-list" data-role="preset-manager-list"></div>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button ss-button-primary" data-action="close-preset-manager">Done</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="preset-manager-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="move-folder-modal" hidden>
-          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-move-folder-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-move-folder-title">Move outputs</strong></div>
-              <button class="ss-icon-button" data-action="close-move-folder" aria-label="Close move popup">×</button>
-            </header>
-            <div class="ss-workflow-modal-description" data-role="move-folder-description">Choose a destination.</div>
-            <div class="ss-move-folder-list" data-role="move-folder-list"></div>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-move-folder">Cancel</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="move-folder-modal" hidden></div>
 
-        <div class="ss-workflow-modal" data-role="new-folder-modal" hidden>
-          <section class="ss-workflow-modal-card ss-new-folder-card" role="dialog" aria-modal="true" aria-labelledby="ss-new-folder-title">
-            <header class="ss-workflow-modal-head">
-              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-new-folder-title">Create folder</strong></div>
-              <button class="ss-icon-button" data-action="close-new-folder" aria-label="Close new folder popup">×</button>
-            </header>
-            <label class="ss-field"><span>Name</span><input class="ss-input" data-role="new-folder-name" maxlength="80" placeholder="Folder name" /></label>
-            <div class="ss-new-folder-types">
-              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="unbound" checked /><span><strong>Unbound</strong><small>A simple library folder.</small></span></label>
-              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="character" /><span><strong>Character folder</strong><small>Reuse prompts and a LoRA stack anywhere this character is active.</small></span></label>
-            </div>
-            <p class="ss-muted ss-tiny" data-role="new-folder-chat-hint">Character folders follow the active character across conversations.</p>
-            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-new-folder">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-new-folder">Create folder</button></footer>
-          </section>
-        </div>
+        <div data-deferred-surface="new-folder-modal" hidden></div>
 
         <div class="ss-inspector" data-role="inspector" data-inspector-tab="overview" hidden>
           <div class="ss-inspector-stage" data-role="inspector-stage">
@@ -1733,7 +1717,7 @@ are removed when CSS is applied.</pre>
           <header class="ss-library-head">
             <div class="ss-library-head-copy">
               <strong data-role="library-heading">Output library</strong>
-              <span class="ss-muted ss-tiny">Lumiverse-owned Swarm Studio images and virtual folders</span>
+              <span class="ss-muted ss-tiny" data-role="library-inventory-status" role="status">Lumiverse-owned Swarm Studio images and virtual folders</span>
             </div>
             <label class="ss-library-folder-search">
               ${SEARCH_ICON}
@@ -1750,6 +1734,10 @@ are removed when CSS is applied.</pre>
           </div>
           <section class="ss-library-landing" data-role="library-folders">
             <div class="ss-library-landing-inner">
+              <nav class="ss-library-breadcrumb" data-role="library-expression-breadcrumb" aria-label="Library location" hidden>
+                <button type="button" class="ss-library-back" data-action="library-expression-back">${BACK_ICON}<span>Folders</span></button>
+                <span aria-hidden="true">/</span><strong>Expressions</strong>
+              </nav>
               <div class="ss-library-folder-grid" data-role="library-folder-grid">
                 <div class="ss-empty">Loading folders…</div>
               </div>
@@ -1759,7 +1747,7 @@ are removed when CSS is applied.</pre>
           <main class="ss-library-folder-view" data-role="library-folder-view">
             <header class="ss-library-folder-header">
               <nav class="ss-library-breadcrumb" aria-label="Library location">
-                <button class="ss-library-back" data-action="library-back">${BACK_ICON}<span>Folders</span></button>
+                <button type="button" class="ss-library-back" data-action="library-back">${BACK_ICON}<span data-role="library-folder-back-label">Folders</span></button>
                 <span aria-hidden="true">/</span>
                 <strong data-role="library-breadcrumb-title">All outputs</strong>
               </nav>
@@ -1785,6 +1773,11 @@ are removed when CSS is applied.</pre>
                   <button class="ss-icon-button" data-action="library-next" disabled aria-label="Next page">›</button>
                 </div>
               </div>
+              <label class="ss-library-usage-filter" data-role="library-usage-wrap" hidden>
+                <span>Usage</span><select class="ss-input" data-role="library-usage" aria-label="Filter expression usage">
+                  <option value="all">All images</option><option value="cast">Cast asset</option><option value="original">Original</option><option value="unused">Unused</option><option value="unchecked">Unchecked</option>
+                </select><span class="ss-muted ss-tiny" data-role="library-usage-hint">Across all saved Casts</span>
+              </label>
               <label class="ss-library-folder-query" data-role="library-search-wrap" hidden>
                 ${SEARCH_ICON}
                 <input class="ss-input" data-role="library-search" type="search" placeholder="Search prompts, model, LoRAs, presets…" aria-label="Search output metadata" />
@@ -1793,6 +1786,7 @@ are removed when CSS is applied.</pre>
             <div class="ss-library-selectbar" data-role="library-selectbar" hidden>
               <span class="ss-library-selection-count" data-role="library-selection-count">Select</span>
               <button class="ss-button ss-library-select-page" data-action="select-library-page" data-role="library-select-page" hidden>Select page</button>
+              <button type="button" class="ss-button" data-action="select-library-matching" data-role="library-select-matching" hidden>Select matching</button>
               <label class="ss-library-nonstarred" data-role="library-nonstarred" hidden>
                 <input type="checkbox" data-role="library-select-nonstarred" />
                 <span>Select only non-starred</span>
@@ -1808,7 +1802,117 @@ are removed when CSS is applied.</pre>
               <div class="ss-empty">Loading outputs…</div>
             </div>
           </main>
-          <div class="ss-library-modal-layer" data-role="library-visual-profile" hidden>
+          <div data-deferred-surface="library-visual-profile" hidden></div>
+        </div>
+      </div>
+    `
+    const settingsLayer = this.root.querySelector<HTMLElement>('[data-role="config-popover"]')
+    const shell = this.root.querySelector<HTMLElement>(".ss-shell")
+    if (settingsLayer && shell) shell.appendChild(settingsLayer)
+  }
+
+  // Rare dialogs remain markup strings until opened; no hidden DOM or images at startup.
+  private mountDeferredSurface(role: string): void {
+    const placeholder = this.root.querySelector<HTMLElement>(`[data-deferred-surface="${role}"]`)
+    if (!placeholder) return
+    switch (role) {
+      case "workflow-modal": placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="workflow-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-workflow-modal-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title">
+                <span class="ss-eyebrow">ComfyUI · Saved workflow</span>
+                <strong id="ss-workflow-modal-title" data-role="workflow-modal-title">Workflow setup</strong>
+              </div>
+              <button class="ss-icon-button" data-action="close-workflow-setup" aria-label="Close workflow setup">×</button>
+            </header>
+            <div class="ss-workflow-modal-description" data-role="workflow-modal-description">Exposed workflow parameters appear here.</div>
+            <div class="ss-workflow-fields" data-role="workflow-fields"></div>
+            <footer class="ss-workflow-modal-actions">
+              <button class="ss-button" data-action="use-standard-workflow">Use standard generation</button>
+              <button class="ss-button ss-button-primary" data-action="close-workflow-setup">Done</button>
+            </footer>
+          </section>
+        </div>
+`; break
+      case "missing-lora-modal": placeholder.outerHTML = `
+<div class="ss-missing-lora-modal" data-role="missing-lora-modal" hidden>
+          <section class="ss-missing-lora-card" role="dialog" aria-modal="true" aria-labelledby="ss-missing-lora-title">
+            <header><div><span class="ss-eyebrow">SHARED STACK</span><h3 id="ss-missing-lora-title">Missing LoRAs</h3></div><button class="ss-icon-button" data-action="close-missing-loras" aria-label="Close missing LoRA popup">×</button></header>
+            <p class="ss-muted">Choose LoRAs with direct Civitai or Hugging Face download links. SwarmUI handles credentials, paths, metadata, and duplicate protection.</p>
+            <div class="ss-missing-lora-list" data-role="missing-lora-list"></div>
+            <footer><span class="ss-muted ss-tiny" data-role="missing-lora-download-status"></span><button class="ss-button" data-action="copy-missing-loras">Copy list</button><button class="ss-button ss-button-primary" data-action="download-missing-loras">Download selected</button><button class="ss-button" data-action="close-missing-loras">Done</button></footer>
+          </section>
+        </div>
+`; break
+      case "save-preset-modal": placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="save-preset-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-save-preset-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESET</span><strong id="ss-save-preset-title">Choose what to save</strong></div>
+              <button class="ss-icon-button" data-action="close-save-preset" aria-label="Close save preset popup">×</button>
+            </header>
+            <div class="ss-save-preset-fields">
+              <div class="ss-save-preset-basics">
+                <label class="ss-field"><span>Name</span><input class="ss-input" data-role="save-preset-name" maxlength="120" placeholder="Preset name" /></label>
+                <label class="ss-field"><span>Description</span><input class="ss-input" data-role="save-preset-description" maxlength="500" placeholder="Optional description" /></label>
+              </div>
+              <div class="ss-save-preset-toolbar">
+                <div class="ss-save-preset-toolbar-copy"><strong>Parameters</strong><span data-role="save-preset-selected-count" aria-live="polite">0 selected</span></div>
+                <div class="ss-save-preset-bulk"><button type="button" class="ss-button" data-role="save-preset-select-all">Select all</button><button type="button" class="ss-button" data-role="save-preset-clear">Clear</button></div>
+              </div>
+              <div class="ss-save-param-list" data-role="save-preset-fields"></div>
+              <p class="ss-save-preset-note">Only checked values are saved to SwarmUI. Seed starts unchecked so a preset won't lock every render to the same composition.</p>
+            </div>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-save-preset">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-save-preset">Save preset</button></footer>
+          </section>
+        </div>
+`; break
+      case "preset-manager-modal": placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="preset-manager-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-preset-manager-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">SWARM PRESETS</span><strong id="ss-preset-manager-title">Manage presets</strong></div>
+              <button class="ss-icon-button" data-action="close-preset-manager" aria-label="Close preset manager">×</button>
+            </header>
+            <div class="ss-workflow-modal-description">These are stored by SwarmUI. Deleting one removes it from this Swarm account and from Studio’s active preset stack.</div>
+            <div class="ss-preset-manager-list" data-role="preset-manager-list"></div>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button ss-button-primary" data-action="close-preset-manager">Done</button></footer>
+          </section>
+        </div>
+`; break
+      case "move-folder-modal": placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="move-folder-modal" hidden>
+          <section class="ss-workflow-modal-card" role="dialog" aria-modal="true" aria-labelledby="ss-move-folder-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-move-folder-title">Move outputs</strong></div>
+              <button class="ss-icon-button" data-action="close-move-folder" aria-label="Close move popup">×</button>
+            </header>
+            <div class="ss-workflow-modal-description" data-role="move-folder-description">Choose a destination.</div>
+            <div class="ss-move-folder-list" data-role="move-folder-list"></div>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-move-folder">Cancel</button></footer>
+          </section>
+        </div>
+`; break
+      case "new-folder-modal": placeholder.outerHTML = `
+<div class="ss-workflow-modal" data-role="new-folder-modal" hidden>
+          <section class="ss-workflow-modal-card ss-new-folder-card" role="dialog" aria-modal="true" aria-labelledby="ss-new-folder-title">
+            <header class="ss-workflow-modal-head">
+              <div class="ss-workflow-modal-title"><span class="ss-eyebrow">OUTPUT LIBRARY</span><strong id="ss-new-folder-title">Create folder</strong></div>
+              <button class="ss-icon-button" data-action="close-new-folder" aria-label="Close new folder popup">×</button>
+            </header>
+            <label class="ss-field"><span>Name</span><input class="ss-input" data-role="new-folder-name" maxlength="80" placeholder="Folder name" /></label>
+            <div class="ss-new-folder-types">
+              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="unbound" checked /><span><strong>Unbound</strong><small>A simple library folder.</small></span></label>
+              <label><input type="radio" name="ss-new-folder-type" data-role="new-folder-type" value="character" /><span><strong>Character folder</strong><small>Reuse prompts and a LoRA stack anywhere this character is active.</small></span></label>
+            </div>
+            <p class="ss-muted ss-tiny" data-role="new-folder-chat-hint">Character folders follow the active character across conversations.</p>
+            <footer class="ss-workflow-modal-actions"><button class="ss-button" data-action="close-new-folder">Cancel</button><button class="ss-button ss-button-primary" data-action="confirm-new-folder">Create folder</button></footer>
+          </section>
+        </div>
+`; break
+      case "library-visual-profile": placeholder.outerHTML = `
+<div class="ss-library-modal-layer" data-role="library-visual-profile" hidden>
             <section class="ss-library-visual-dialog" role="dialog" aria-modal="true" aria-labelledby="ss-library-visual-title">
               <header class="ss-library-visual-head">
                 <div>
@@ -1888,27 +1992,16 @@ are removed when CSS is applied.</pre>
               </footer>
             </section>
           </div>
-        </div>
-      </div>
-    `
-    const settingsLayer = this.root.querySelector<HTMLElement>('[data-role="config-popover"]')
-    const shell = this.root.querySelector<HTMLElement>(".ss-shell")
-    if (settingsLayer && shell) shell.appendChild(settingsLayer)
+`; break
+    }
   }
 
   private bind(): void {
-    this.get<HTMLInputElement>('[data-role="skip-swarm-save"]').addEventListener('change', () => {
-      const field=this.get<HTMLTextAreaElement>('[data-role="raw-override"]')
-      try {
-        const raw=field.value.trim()?JSON.parse(field.value):{}
-        if(!raw || typeof raw!=="object" || Array.isArray(raw))throw new Error("Raw request override must be a JSON object.")
-        const target=raw.param_map && typeof raw.param_map==='object'?raw.param_map:raw
-        if(this.get<HTMLInputElement>('[data-role="skip-swarm-save"]').checked)target.donotsave=true
-        else delete target.donotsave
-        field.value=Object.keys(raw).length?JSON.stringify(raw):''
-        this.scheduleStudioProfileSync()
-      } catch(error) { this.get<HTMLInputElement>('[data-role="skip-swarm-save"]').checked=false;this.setRunStatus(String(error),true) }
+    this.get<HTMLInputElement>('[data-role="skip-swarm-save"]').addEventListener('change', event => {
+      this.onBehaviorChange({ ...this.behavior, skipSwarmSave: (event.currentTarget as HTMLInputElement).checked })
     })
+    this.get<HTMLInputElement>('[data-role="auto-optimize"]').addEventListener("change",event=>this.onBehaviorChange({...this.behavior,autoOptimize:(event.currentTarget as HTMLInputElement).checked}))
+    this.get<HTMLInputElement>('[data-role="webp-quality"]').addEventListener("change",event=>{const el=event.currentTarget as HTMLInputElement;const value=el.valueAsNumber;if(!Number.isInteger(value)||value<70||value>100){el.value=String(this.behavior.webpQuality??95);return}this.onBehaviorChange({...this.behavior,webpQuality:value})})
     this.get<HTMLSelectElement>('[data-role="connection"]').addEventListener("change", (event) => {
       const connectionId = (event.currentTarget as HTMLSelectElement).value
       if (connectionId) this.loadConnection(connectionId)
@@ -1935,9 +2028,17 @@ are removed when CSS is applied.</pre>
       details.addEventListener("toggle", () => this.persistWorkspaceState())
     }
     this.get<HTMLInputElement>('[data-role="library-folder-search"]').addEventListener("input", () => {
-      if (this.libraryFolderId === "__landing__") this.renderLibraryFolderLanding()
+      if (isLibraryFolderLanding(this.libraryFolderId)) this.renderLibraryFolderLanding()
     })
     this.get<HTMLInputElement>('[data-role="library-search"]').addEventListener("input", () => {
+      this.libraryPage = 0
+      this.renderOutputLibrary()
+    })
+    this.get<HTMLSelectElement>('[data-role="library-usage"]').addEventListener("change", (event) => {
+      const value = (event.currentTarget as HTMLSelectElement).value
+      this.libraryUsageFilter = Object.hasOwn(LIBRARY_CAST_USAGE, value) ? value as LibraryCastUsage : "all"
+      this.librarySelection.clear()
+      this.librarySelectionAnchorId = ""
       this.libraryPage = 0
       this.renderOutputLibrary()
     })
@@ -2032,11 +2133,17 @@ are removed when CSS is applied.</pre>
     this.get<HTMLInputElement>('[data-role="delete-expression-drafts"]').addEventListener("change", event => {
       this.onBehaviorChange({ ...this.behavior, deleteExpressionDrafts: (event.currentTarget as HTMLInputElement).checked })
     })
+    this.get<HTMLInputElement>('[data-role="live-inline-previews"]').addEventListener("change", (event) => {
+      this.onBehaviorChange({ ...this.behavior, liveInlinePreviews: (event.currentTarget as HTMLInputElement).checked })
+    })
     this.get<HTMLInputElement>('[data-role="auto-finalize-inline"]').addEventListener("change", (event) => {
       this.onBehaviorChange({
         ...this.behavior,
         autoFinalizeInline: (event.currentTarget as HTMLInputElement).checked,
       })
+    })
+    this.get<HTMLSelectElement>('[data-role="inline-finalize-recipe"]').addEventListener("change",event=>{
+      this.onBehaviorChange({...this.behavior,inlineFinalizeRecipe:inlineFinalizeRecipeName((event.currentTarget as HTMLSelectElement).value)})
     })
     this.get<HTMLSelectElement>('[data-role="tag-prompt-mode"]').addEventListener("change", (event) => {
       this.onBehaviorChange({
@@ -2095,8 +2202,15 @@ are removed when CSS is applied.</pre>
       select.value = ""
     })
     this.get<HTMLSelectElement>('[data-role="workflow-select"]').addEventListener("change", (event) => {
-      this.selectWorkflow((event.currentTarget as HTMLSelectElement).value)
+      const select = event.currentTarget as HTMLSelectElement
+      if (this.workflowCatalogDeferred && select.value === "__studio_load_workflows__") {
+        this.ensureWorkflowCatalog()
+        this.populateWorkflowSelect()
+        return
+      }
+      this.selectWorkflow(select.value)
     })
+    this.get<HTMLSelectElement>('[data-role="workflow-select"]').addEventListener("focus", () => this.ensureWorkflowCatalog())
     const updateRequestedAspect = () => this.updatePreviewAspect(
       numberValue(this.get<HTMLInputElement>('[data-role="width"]'), 1024),
       numberValue(this.get<HTMLInputElement>('[data-role="height"]'), 1024),
@@ -2191,6 +2305,9 @@ are removed when CSS is applied.</pre>
         return
       }
       if (action === "save-native-main" || action === "save-native-character") { void this.saveNativePrompts(action === "save-native-character"); return }
+      if (action === "retry-background-activity") { this.retryBackgroundActivity(); return }
+      if (action === "dismiss-background-ready") { if(this.backgroundActivity.dismissReady()){this.renderBackgroundActivity();this.activity?.refreshBackgroundActivity()} return }
+      if (action === "style-provenance") { this.toggleStyleProvenance(button); return }
       if (action && (action.startsWith("style-") || ["save-defaults", "restore-defaults", "clear-defaults", "save-base-recipe", "save-look-recipe"].includes(action))) {
         try { this.handleRenderAction(action); if (this.mobileMedia.matches) this.get<HTMLDetailsElement>('[data-role="style-more"]').open = false }
         catch (error) { this.setRunStatus(error instanceof Error ? error.message : String(error), true) }
@@ -2383,10 +2500,12 @@ are removed when CSS is applied.</pre>
       if (action === "library-save-look") this.saveLibraryLook()
       if (action === "library-set-active-look") this.activateLibraryLook(this.libraryLookId)
       if (action === "library-delete-look") this.deleteLibraryLook()
-      if (action === "library-back" && !this.libraryPicker?.folderId) {
+      if ((action === "library-back" || action === "library-expression-back") && !this.libraryPicker?.folderId) {
         this.closeVisualProfile()
-        this.libraryFolderId = "__landing__"
+        this.resetLibraryUsageFilter()
+        this.libraryFolderId = isManagedExpressionFolder(this.libraryFolderId) ? LIBRARY_EXPRESSIONS_GROUP : "__landing__"
         this.libraryPage = 0
+        this.librarySelectionAnchorId = ""
         this.renderOutputLibrary()
       }
       if (action === "toggle-active-visual") this.toggleActiveVisualBinding()
@@ -2394,6 +2513,7 @@ are removed when CSS is applied.</pre>
       if (action === "library-prev") this.changeLibraryPage(-1)
       if (action === "library-next") this.changeLibraryPage(1)
       if (action === "select-library-page") this.toggleLibraryPageSelection()
+      if (action === "select-library-matching") this.selectMatchingExpressionOutputs()
       if (action === "bulk-move-outputs") this.bulkMoveOutputs()
       if (action === "bulk-favorite-outputs") this.bulkFavoriteOutputs()
       if (action === "bulk-delete-outputs") this.bulkDeleteOutputs()
@@ -2405,6 +2525,7 @@ are removed when CSS is applied.</pre>
       if (action === "add-swarm-preset") this.openSavePresetModal()
       if (action === "move-library-output" && button.dataset.imageId) this.openMoveFolderModal([button.dataset.imageId])
       if (action === "library-folder" && !this.libraryPicker?.folderId) {
+        if (isManagedExpressionFolder(this.libraryFolderId) || isManagedExpressionFolder(button.dataset.folderId || "")) this.resetLibraryUsageFilter()
         this.libraryFolderId = button.dataset.folderId || ""
         this.libraryPage = 0
         this.librarySelectionAnchorId = ""
@@ -2430,6 +2551,15 @@ are removed when CSS is applied.</pre>
 
   private openFolderExpressions(cast?: StudioCastOpenOptions): void {
     if (this.expressionDialog?.open) return
+    if (!this.connectionHydrated && this.state.connection) {
+      this.setRunStatus("Renderer discovery is still loading. Open expressions when ready.", true)
+      return
+    }
+    if (this.workflowCatalogDeferred) {
+      this.ensureWorkflowCatalog()
+      this.setRunStatus("Loading saved workflows. Open expressions when ready.", true)
+      return
+    }
     const activeConnection=this.state.connection
     const connection=cast?.recipe?.connectionId&&cast.recipe.connectionId!==activeConnection?.id?this.state.connections.find(item=>item.id===cast.recipe!.connectionId)||null:activeConnection
     const sameConnection=connection?.id===activeConnection?.id
@@ -2454,6 +2584,14 @@ are removed when CSS is applied.</pre>
       presets: sameConnection?this.state.swarmPresets:[],
       deleteDrafts: this.behavior.deleteExpressionDrafts,
       pickImage: (kind, initialId, choose) => this.openExpressionImagePicker(kind, cast ? "" : folder.id, initialId, choose),
+      optimize:async(image,force,signal)=>{
+        if(!force&&!this.behavior.autoOptimize)return {...image,optimized:false,reason:"disabled"}
+        signal.throwIfAborted();const result=await this.editRequest<StudioDeliveryResult>("optimize_delivery_image",{imageId:image.id,force});signal.throwIfAborted()
+        if(result.optimized)this.send("list_library_outputs")
+        return result
+      },
+      saveLocalPNG: (png,sourceId,label,progress,signal) => this.saveEditPNG(png,sourceId,label,progress,{signal}),
+      finalize: {connectionId:connection?.id||"",services:this.finalizeProcessingServices(createRequestId(),false),refresh:()=>{if(!this.disposed)this.send("list_library_outputs")},workingSource:id=>this.editRequest<{image:StudioExpressionImage;record:GenerationDetails|null}>("postproduction_source",{imageId:id,workingSource:true})},
       request: (type, data, progress, signal) => new Promise((resolve, reject) => {
         if (signal?.aborted) { reject(signal.reason); return }
         if (!connection && /^(render_|process_|check_expression_|load_expression_enhance|load_upscale)/.test(type)) { reject(new Error("Choose a SwarmUI connection in Generate to render or finish expressions. Saved images can still be selected.")); return }
@@ -2504,6 +2642,16 @@ are removed when CSS is applied.</pre>
   private send(type: string, data: Record<string, unknown> = {}): string {
     const requestId = createRequestId()
     if (type === "preview") this.previewRequests.set(requestId, { connectionId: String(data.connectionId || ""), name: String(data.name || "") })
+    if (type === "list_library_outputs") {
+      this.libraryInventoryRequestId = requestId
+      this.libraryInventoryPending = { outputs: [], folders: [], total: 0, started: false }
+      this.libraryInventoryNotice = this.libraryLoaded ? "Refreshing inventory…" : "Loading inventory…"
+      window.cancelAnimationFrame(this.libraryInventoryFrame)
+      this.libraryInventoryFrame = 0
+      this.updateLibraryInventoryStatus()
+      if (isManagedExpressionFolder(this.libraryFolderId) && !this.get<HTMLElement>('[data-role="output-library"]').hidden) this.updateLibrarySelectionControls()
+      data = { ...data, incremental: true }
+    }
     this.ctx.sendToBackend({ type, requestId, ...data })
     return requestId
   }
@@ -2620,15 +2768,39 @@ are removed when CSS is applied.</pre>
     return true
   }
 
+  private retryBackgroundActivity():void {
+    const {job}=this.backgroundActivity.current()
+    if(!job?.retryable||job.status!=="error"||!job.runId||this.backgroundRetryRequest)return
+    this.backgroundRetryIdentity=JSON.stringify([job.kind||"background",job.groupId,job.key,job.runId])
+    this.backgroundRetryError=""
+    const requestId=createRequestId()
+    this.backgroundRetryRequest=requestId
+    this.backgroundRetryTimer=window.setTimeout(()=>{
+      if(this.backgroundRetryRequest!==requestId)return
+      this.backgroundRetryRequest="";this.backgroundRetryError="No retry acknowledgement. Refresh Cast before trying again.";this.renderBackgroundActivity()
+      this.send("list_cast_background_jobs");this.send("list_cast_genesis_activity")
+    },15000)
+    this.renderBackgroundActivity()
+    try{this.ctx.sendToBackend(job.kind==="genesis"?{type:"control_cast_genesis_job",requestId,id:job.runId,action:"retry"}:{type:"retry_cast_background",requestId,groupId:job.groupId,key:job.key,runId:job.runId})}
+    catch(error){window.clearTimeout(this.backgroundRetryTimer);this.backgroundRetryRequest="";this.backgroundRetryError=String(error);this.renderBackgroundActivity()}
+  }
+
   private renderBackgroundActivity(): void {
     const surface = this.get<HTMLElement>('[data-role="background-activity"]')
     const {job, label, detail, progress} = this.backgroundActivity.current()
     surface.hidden = !job
     if (!job) return
     surface.dataset.state = job.status
+    const retry=this.get<HTMLButtonElement>('[data-action="retry-background-activity"]')
+    retry.hidden=job.status!=="error"||!job.retryable||!job.runId
+    retry.disabled=Boolean(this.backgroundRetryRequest)
+    retry.textContent=retry.disabled?"Retrying…":"Retry"
+    this.get<HTMLButtonElement>('[data-action="dismiss-background-ready"]').hidden=job.status!=="ready"
     this.get<HTMLElement>('[data-role="background-label"]').textContent = label
     const caption = this.get<HTMLElement>('[data-role="background-detail"]')
-    caption.textContent = detail; caption.title = detail
+    const identity=JSON.stringify([job.kind||"background",job.groupId,job.key,job.runId])
+    const text=job.status==="error"&&identity===this.backgroundRetryIdentity&&this.backgroundRetryError?`${detail} · ${this.backgroundRetryError}`:detail
+    caption.textContent = text; caption.title = text
     const image = this.get<HTMLImageElement>('[data-role="background-preview"]')
     const source = job.imageId ? `/api/v1/images/${encodeURIComponent(job.imageId)}` : job.preview
     image.hidden = !source
@@ -2658,6 +2830,11 @@ are removed when CSS is applied.</pre>
       const data=payload.data,active=this.ctx.getActiveChat?.()?.chatId;if(active&&data?.chatId!==active){this.stageDirectionData=null;this.renderStageDirection();this.stageDirectionStatus('The active chat changed. Reload to edit its settings.');return}
       this.stageDirectionData={chatId:String(data.chatId||''),groupId:String(data.groupId||''),groupName:String(data.groupName||''),global:cleanStageDirection(data.global),cast:data.cast?cleanStageDirection(data.cast):null,chat:data.chat?cleanStageDirection(data.chat):null}
       this.renderStageDirection();this.stageDirectionStatus('Settings loaded. Changes apply on the next generation.');return
+    }
+    if(this.backgroundRetryRequest&&payload?.requestId===this.backgroundRetryRequest&&["cast_result","studio_error"].includes(payload.type)){
+      window.clearTimeout(this.backgroundRetryTimer);this.backgroundRetryRequest=""
+      this.backgroundRetryError=payload.type==="studio_error"?String(payload.error||"Retry failed."):""
+      this.renderBackgroundActivity();return
     }
     if (this.backgroundActivity.accept(payload)) { this.renderBackgroundActivity(); return }
     this.chatVisualsWorkspace?.onMessage(payload)
@@ -2696,22 +2873,29 @@ are removed when CSS is applied.</pre>
       return
     }
     const data = payload?.data || {}
+    // A concurrent mutation can invalidate a listing snapshot. Supersede it
+    // instead of letting a late terminal page resurrect removed references.
+    if (this.libraryInventoryPending && ["output_folders_result", "output_favorites_result", "output_deleted", "outputs_bulk_deleted", "character_visual_canon_result", "generation_result", "tagged_generation_result", "upscale_output_result", "inline_finalize_completed"].includes(payload?.type)) {
+      this.send("list_library_outputs")
+    }
     switch (payload?.type) {
       case "render_settings_result":
         this.studioDefaults = sanitizeStudioDefaults(data?.defaults)
         this.renderStyles = sanitizeRenderStyles(data?.styles)
-        if (!this.renderStyles.some(item => item.id === this.activeRenderStyleId)) this.activeRenderStyleId = ""
+        if (this.activeRenderStyleId && !this.renderStyles.some(item => item.id === this.activeRenderStyleId)) { this.activeRenderStyleId = ""; this.scheduleStudioProfileSync() }
         this.renderStyleOptions()
         this.setRunStatus("Render settings saved.")
         break
       case "bootstrap_result":
+        if (payload.requestId !== this.bootstrapRequestId) break
         this.studioDefaults = sanitizeStudioDefaults(data?.renderSettings?.defaults)
         this.renderStyles = sanitizeRenderStyles(data?.renderSettings?.styles)
+        if (typeof data.activeRenderStyleId === "string") this.activeRenderStyleId = data.activeRenderStyleId
         this.state.connections = Array.isArray(data.connections) ? data.connections : []
         this.state.parserConnections = Array.isArray(data.parserConnections) ? data.parserConnections : []
         this.acceptOutputPage(data)
         this.state.stackPresets = Array.isArray(data.stackPresets) ? data.stackPresets : []
-        this.state.outputFolders = Array.isArray(data.outputFolders) ? data.outputFolders : []
+        if (!this.libraryLoaded && !this.libraryInventoryPending?.started) this.state.outputFolders = Array.isArray(data.outputFolders) ? data.outputFolders : []
         this.state.activeChat = data.activeChat || null
         this.state.permissions = data.permissions || {}
         this.state.chatVisuals = data.chatVisuals || null
@@ -2723,10 +2907,15 @@ are removed when CSS is applied.</pre>
         this.tryOpenInlineInpaint()
         this.renderOutputs()
         this.renderStackPresets()
+        if (this.renderStyles.some(item=>item.id===this.activeRenderStyleId)) {
+          this.get<HTMLSelectElement>('[data-role="render-style"]').value=this.activeRenderStyleId
+          this.editRenderStyle()
+        }
         this.hydrateActiveVisualStack()
         this.updateActiveVisualPill()
         this.updateActivePersonaVisualPill()
         this.syncFavoriteControls()
+        if (!this.get<HTMLElement>('[data-role="output-library"]').hidden && this.libraryLoaded) this.updateLibrarySelectionControls()
         break
       case "parser_models_result":
         if (payload.requestId !== this.parserModelRequestId) break
@@ -2771,20 +2960,43 @@ are removed when CSS is applied.</pre>
       case "connection_result":
         if (payload.requestId !== this.connectionRequestId) return
         this.acceptConnectionData(data)
+        this.connectionHydrated = true
+        this.updateAppendControls()
+        if (this.studioView !== "generate") this.ensureWorkflowCatalog()
+        const expressionButton = this.root.querySelector<HTMLButtonElement>('[data-role="library-expression-button"]')
+        if (expressionButton) expressionButton.disabled = !this.state.permissions.imageGen || !this.state.permissions.images || !this.libraryLoaded
+        const visualButton = this.root.querySelector<HTMLButtonElement>('[data-role="library-visual-button"]')
+        if (visualButton) visualButton.disabled = !this.libraryLoaded
         this.send("get_lora_download_status")
         this.applyPendingTaggedPrompt()
-        this.setRunStatus(data.metadataError ? "Ready — LoRA metadata needs attention." : "Ready.")
+        this.setRunStatus(data.metadataError ? "Ready — LoRA metadata needs attention." : data.cachedCatalog ? "Ready · Recent renderer catalog (refresh metadata for changes)." : "Ready.")
         this.scheduleStudioProfileSync()
         this.tryOpenToolkitUpscale()
         this.tryOpenInlineInpaint()
+        const action = this.pendingConnectionAction
+        this.pendingConnectionAction = null
+        action?.()
         break
       case "inline_edit_source_result": {
         const pending = this.inlineInpaint
         if (!pending || payload.requestId !== pending.requestId) break
+        if (data.id !== pending.target.imageId || !(data.src || data.url)) {
+          this.failInlineEditSource("The inline illustration changed or its source is unavailable. Reopen its image actions.")
+          break
+        }
         pending.image = data as CurrentImage
         this.tryOpenInlineInpaint()
         break
       }
+      case "connection_workflows_result":
+        if (payload.requestId !== this.workflowCatalogRequestId || data.connectionId !== this.state.connection?.id) break
+        this.workflowCatalogRequestId = ""
+        this.workflowCatalogDeferred = false
+        this.state.swarmWorkflows = Array.isArray(data.workflows) ? data.workflows : []
+        this.state.workflowError = ""
+        this.populateWorkflowSelect()
+        this.resumeCatalogWorkflow()
+        break
       case "metadata_result":
         this.state.loras = Array.isArray(data.loras) ? data.loras : []
         this.state.stack = this.state.stack.map((item) => ({
@@ -2798,7 +3010,7 @@ are removed when CSS is applied.</pre>
         this.updateFamilyChip()
         this.renderLoras()
         this.renderStack()
-        if (!this.get<HTMLElement>('[data-role="missing-lora-modal"]').hidden) {
+        if (this.root.querySelector<HTMLElement>('[data-role="missing-lora-modal"]')?.hidden === false) {
           if (this.missingLoras.length) this.showMissingLoras()
           else this.closeMissingLoras()
         }
@@ -2904,6 +3116,7 @@ are removed when CSS is applied.</pre>
         if (this.workflowOpenOnLoad) this.openWorkflowSetup()
         this.workflowOpenOnLoad = true
         this.setRunStatus(`Loaded workflow “${this.state.selectedWorkflow.name}”.`)
+        this.scheduleStudioProfileSync()
         break
       case "tagged_image_jobs_result": {
         const jobs = Array.isArray(data) ? data : []
@@ -3073,8 +3286,9 @@ are removed when CSS is applied.</pre>
         } else if (typeof progress.preview === "string" && progress.preview) {
           this.showLivePreview(progress.preview, step, totalSteps)
         }
-        this.updateGenerationProgress(step, totalSteps)
-        this.setRunStatus("Rendering in SwarmUI…")
+        const phase = typeof progress.phase === "string" ? progress.phase : ""
+        this.updateGenerationProgress(step, totalSteps, phase)
+        this.setRunStatus(phase || "Rendering in SwarmUI…")
         break
       }
       case "generation_interrupt_requested":
@@ -3132,23 +3346,65 @@ are removed when CSS is applied.</pre>
           ]
           if (this.libraryVisualMode === "look") this.libraryLookId = String(data.activeLookId || folder.binding?.activeLookId || "")
           this.renderOutputLibrary()
-          if (!this.get<HTMLElement>('[data-role="library-visual-profile"]').hidden) this.renderVisualProfile()
+          if (this.root.querySelector<HTMLElement>('[data-role="library-visual-profile"]')?.hidden === false) this.renderVisualProfile()
           this.updateActiveVisualPill()
           this.setRunStatus("Character look updated.")
         }
         break
       }
-      case "library_outputs_result":
-        this.state.libraryOutputs = Array.isArray(data.outputs) ? data.outputs : []
+      case "library_outputs_page": {
+        const pending = this.libraryInventoryPending
+        if (!pending || payload.requestId !== this.libraryInventoryRequestId) break
+        if (!Array.isArray(data.outputs) || data.offset !== pending.outputs.length || (!pending.started && !Array.isArray(data.folders))) {
+          this.failLibraryInventory("Inventory pages were incomplete or out of order. Reopen Library to retry.")
+          break
+        }
+        if (!pending.started) pending.folders = data.folders
+        pending.outputs.push(...data.outputs)
+        pending.total = Math.max(pending.total, Number(data.total) || 0, pending.outputs.length)
+        const first = !pending.started
+        pending.started = true
+        this.libraryInventoryNotice = `${this.libraryLoaded ? "Refreshing" : "Loading"} inventory · ${pending.outputs.length}/${pending.total} loaded${this.libraryLoaded ? " · showing previous results" : " · partial results"}`
+        this.updateLibraryInventoryStatus()
+        // Warm opens keep the previous complete snapshot. A cold open can show
+        // the first page immediately; subsequent paints are coalesced per frame.
+        if (!this.libraryLoaded) {
+          this.state.libraryOutputs = pending.outputs.slice()
+          this.state.outputFolders = pending.folders
+          if (first) this.renderOutputLibrary()
+          else if (!this.libraryInventoryFrame) this.libraryInventoryFrame = window.requestAnimationFrame(() => {
+            this.libraryInventoryFrame = 0
+            this.renderOutputLibrary()
+          })
+        }
+        break
+      }
+      case "library_outputs_result": {
+        if (payload.requestId && payload.requestId !== this.libraryInventoryRequestId) break
+        const pending = this.libraryInventoryPending
+        if (data.incremental === true && (!pending?.started || data.received !== pending.outputs.length)) {
+          this.failLibraryInventory("Inventory transfer was incomplete. Reopen Library to retry.")
+          break
+        }
+        window.cancelAnimationFrame(this.libraryInventoryFrame)
+        this.libraryInventoryFrame = 0
+        this.state.libraryOutputs = data.incremental === true ? pending!.outputs : Array.isArray(data.outputs) ? data.outputs : []
         this.state.outputFolders = Array.isArray(data.folders) ? data.folders : this.state.outputFolders
-        {
-          const available = new Set(this.state.libraryOutputs.map((output) => String(output.id)))
-          for (const imageId of this.librarySelection) {
-            if (!available.has(imageId)) this.librarySelection.delete(imageId)
-          }
+        this.libraryLoaded = true
+        this.libraryInventoryPending = null
+        const total = Number(data.total) || this.state.libraryOutputs.length
+        this.libraryInventoryNotice = total > this.state.libraryOutputs.length ? `Inventory limited · ${this.state.libraryOutputs.length}/${total} loaded` : ""
+        this.updateLibraryInventoryStatus()
+        const available = new Set(this.state.libraryOutputs.map((output) => String(output.id)))
+        for (const imageId of this.librarySelection) {
+          if (!available.has(imageId)) this.librarySelection.delete(imageId)
         }
         this.updateActiveVisualPill()
         this.renderOutputLibrary()
+        break
+      }
+      case "cast_library_changed":
+        if (!this.get<HTMLElement>('[data-role="output-library"]').hidden && isManagedExpressionFolder(this.libraryFolderId)) this.send("list_library_outputs")
         break
       case "cast_background_assets_changed":
         this.send("list_library_outputs")
@@ -3189,6 +3445,22 @@ are removed when CSS is applied.</pre>
       case "output_appended_to_chat":
         this.setRunStatus(`Appended “${data.label || "output"}” to the active Lumiverse chat.`)
         break
+      case "inline_finalize_completed": {
+        const deleted = new Set<string>(Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : [])
+        this.state.outputs = this.state.outputs.filter(output => !deleted.has(String(output.id)))
+        this.state.libraryOutputs = this.state.libraryOutputs.filter(output => !deleted.has(String(output.id)))
+        for (const id of deleted) this.librarySelection.delete(id)
+        if (deleted.has(this.librarySelectionAnchorId)) this.librarySelectionAnchorId = ""
+        if (this.preGenerationImage?.id && deleted.has(this.preGenerationImage.id) && data.finalId && data.finalUrl) this.preGenerationImage = { id: String(data.finalId), src: String(data.finalUrl), url: String(data.finalUrl), label: "Finalized illustration", details: data.record || null }
+        if (this.state.currentImage?.id && deleted.has(this.state.currentImage.id) && !this.generating && data.finalId && data.finalUrl) {
+          this.setCurrentImage({ id: String(data.finalId), src: String(data.finalUrl), url: String(data.finalUrl), label: "Finalized illustration", details: data.record || null })
+        }
+        this.renderOutputs()
+        this.renderOutputLibrary()
+        this.refreshOutputs()
+        if (!this.get<HTMLElement>('[data-role="output-library"]').hidden) this.send("list_library_outputs")
+        break
+      }
       case "output_deleted":
         this.acceptOutputPage(data)
         this.state.outputFolders = Array.isArray(data.folders) ? data.folders : this.state.outputFolders
@@ -3201,6 +3473,7 @@ are removed when CSS is applied.</pre>
         this.setRunStatus("Output deleted from Lumiverse.")
         break
       case "outputs_bulk_deleted": {
+        if (payload.requestId === this.libraryExpressionDeleteRequestId) this.libraryExpressionDeleteRequestId = ""
         this.acceptOutputPage(data)
         const deleted = new Set(Array.isArray(data.deletedIds) ? data.deletedIds : [])
         this.state.outputFolders = Array.isArray(data.folders) ? data.folders : this.state.outputFolders
@@ -3211,12 +3484,14 @@ are removed when CSS is applied.</pre>
         this.renderOutputs()
         this.renderOutputLibrary()
         const failedCount = Array.isArray(data.failedIds) ? data.failedIds.length : 0
+        const protectedCount = Array.isArray(data.protectedIds) ? data.protectedIds.length : 0
         this.setRunStatus(
           failedCount
-            ? `Deleted ${deleted.size} outputs; ${failedCount} could not be deleted.`
+            ? protectedCount ? `Deleted ${deleted.size} outputs; ${protectedCount} protected or changed${failedCount > protectedCount ? `; ${failedCount - protectedCount} other failures` : ""}.` : `Deleted ${deleted.size} outputs; ${failedCount} could not be deleted.`
             : `Deleted ${deleted.size} outputs from Lumiverse.`,
           failedCount > 0,
         )
+        if (data.expressionCleanup) this.send("list_library_outputs")
         break
       }
       case "stack_presets_result":
@@ -3227,15 +3502,31 @@ are removed when CSS is applied.</pre>
         this.setRunStatus("Saved LoRA stacks updated.")
         break
       case "studio_error":
+        if (payload.operation === "bulk_delete_outputs" && payload.requestId === this.libraryExpressionDeleteRequestId) {
+          this.libraryExpressionDeleteRequestId = ""
+          this.updateLibrarySelectionControls()
+          this.send("list_library_outputs")
+        }
         if (payload.operation === "select_inline_variant") break
         if (payload.operation === "load_inline_edit_source" && payload.requestId === this.inlineInpaint?.requestId) {
-          this.inlineInpaint = null
-          this.setRunStatus(payload.error || "Could not load the inline illustration.", true)
+          this.failInlineEditSource(String(payload.error || "Could not load the inline illustration."))
           break
         }
-        if (payload.operation === "list_library_outputs" && this.libraryPicker) {
-          this.get<HTMLElement>('[data-role="library-replace-status"]').textContent = payload.error || "Could not load the Output Library."
+        if (payload.operation === "list_library_outputs") {
+          if (payload.requestId === this.libraryInventoryRequestId) this.failLibraryInventory(String(payload.error || "Could not load the Output Library."))
           break
+        }
+        if (payload.operation === "list_connection_workflows") {
+          if (payload.requestId === this.workflowCatalogRequestId) {
+            this.workflowCatalogRequestId = ""
+            this.state.workflowError = String(payload.error || "Workflow discovery failed.")
+            this.populateWorkflowSelect()
+          }
+          break
+        }
+        if (payload.operation === "load_connection") {
+          if (payload.requestId !== this.connectionRequestId) break
+          this.pendingConnectionAction = null
         }
         if (payload.operation === "upscale_output" && payload.requestId === this.upscaleRequestId) {
           this.upscaleRequestId = ""
@@ -3276,13 +3567,15 @@ are removed when CSS is applied.</pre>
         }
         if (payload.operation === "create_output_folder") this.pendingCreatedFolder = null
         if (payload.operation === "load_swarm_workflow") {
+          if (payload.requestId !== this.workflowRequestId) break
           this.workflowRequestId = ""
+          const name = this.get<HTMLSelectElement>('[data-role="workflow-select"]').value
+          this.pendingCatalogWorkflow = name ? { name, open: this.workflowOpenOnLoad, restore: this.pendingWorkflowRestore } : null
           this.state.selectedWorkflow = null
           this.workflowValues.clear()
           this.workflowEnabled.clear()
           this.workflowImageValues.clear()
-          this.get<HTMLSelectElement>('[data-role="workflow-select"]').value = ""
-          this.renderWorkflowControls()
+          this.populateWorkflowSelect()
         }
         if (payload.operation === "generate") {
           if (this.inpaintJobId && payload.clientJobId === this.inpaintJobId) {
@@ -3412,10 +3705,27 @@ are removed when CSS is applied.</pre>
       || this.state.connections.find((item) => item.is_default)
       || this.state.connections[0]
     select.value = preferred.id
-    this.loadConnection(preferred.id)
+    if (this.deferConnectionDiscovery) {
+      this.setRunStatus("Renderer discovery deferred while browsing Library.")
+      return
+    }
+    this.loadConnection(preferred.id, true)
   }
 
-  private loadConnection(connectionId: string): void {
+  private ensureConnectionDiscovery(): void {
+    if (!this.deferConnectionDiscovery || this.disposed) return
+    this.deferConnectionDiscovery = false
+    const id = this.get<HTMLSelectElement>('[data-role="connection"]').value
+    if (id && this.state.connections.some(connection => connection.id === id)) this.loadConnection(id, true)
+  }
+
+  private loadConnection(connectionId: string, reuseCatalog = false): void {
+    this.deferConnectionDiscovery = false
+    this.connectionHydrated = false
+    this.pendingConnectionAction = null
+    this.workflowCatalogDeferred = false
+    this.workflowCatalogRequestId = ""
+    this.pendingCatalogWorkflow = null
     const connection = this.state.connections.find((item) => item.id === connectionId) || null
     this.state.connection = connection
     this.state.models = []
@@ -3448,7 +3758,8 @@ are removed when CSS is applied.</pre>
     this.renderLoras()
     this.populateWorkflowSelect()
     this.renderWorkflowControls()
-    this.connectionRequestId = this.send("load_connection", { connectionId })
+    // Restored workflow drafts and non-Generate surfaces require their full catalog.
+    this.connectionRequestId = this.send("load_connection", { connectionId, reuseCatalog, deferWorkflows: this.studioView === "generate" && !this.pendingDraftRestore?.workflow?.name && !this.pendingDraftRestore?.details.workflow })
   }
 
   private acceptConnectionData(data: any): void {
@@ -3507,6 +3818,8 @@ are removed when CSS is applied.</pre>
       : fallbackSchedulers
     this.state.swarmPresets = Array.isArray(value?.presets) ? value.presets : []
     this.state.swarmParameters = Array.isArray(value?.parameters) ? value.parameters : []
+    this.workflowCatalogRequestId = ""
+    this.workflowCatalogDeferred = value?.workflowCatalogDeferred === true
     this.state.swarmWorkflows = Array.isArray(value?.workflows) ? value.workflows : []
     this.state.workflowError = String(value?.workflowError || "")
     this.state.canManagePresets = Boolean(value?.canManagePresets)
@@ -3539,23 +3852,55 @@ are removed when CSS is applied.</pre>
         ? "Rename or delete SwarmUI presets"
         : "No SwarmUI presets to manage yet"
     this.populateWorkflowSelect()
+    this.resumeCatalogWorkflow()
     this.renderPresetStack()
+  }
+
+  private ensureWorkflowCatalog(): void {
+    if (!this.workflowCatalogDeferred || this.workflowCatalogRequestId || !this.state.connection || this.disposed) return
+    this.workflowCatalogRequestId = this.send("list_connection_workflows", { connectionId: this.state.connection.id })
+    this.populateWorkflowSelect()
+  }
+
+  private resumeCatalogWorkflow(): void {
+    const pending = this.pendingCatalogWorkflow
+    if (!pending || this.workflowCatalogDeferred) return
+    if (!this.state.swarmWorkflows.some(workflow => workflow.name === pending.name)) {
+      this.setRunStatus(`Saved workflow “${pending.name}” is unavailable. Choose an installed workflow or Standard explicitly.`, true)
+      return
+    }
+    this.pendingCatalogWorkflow = null
+    this.get<HTMLSelectElement>('[data-role="workflow-select"]').value = pending.name
+    this.selectWorkflow(pending.name, pending.open, pending.restore)
   }
 
   private populateWorkflowSelect(): void {
     const select = this.get<HTMLSelectElement>('[data-role="workflow-select"]')
-    const selectedName = this.state.selectedWorkflow?.name || ""
+    const selectedName = this.state.selectedWorkflow?.name || (this.workflowRequestId ? select.value : "")
     select.replaceChildren()
     const standard = element("option", "", "Standard Swarm generation")
     standard.value = ""
     select.appendChild(standard)
+    if (this.workflowCatalogDeferred) {
+      const load = element("option", "", this.workflowCatalogRequestId ? "Loading saved workflows…" : "Load saved workflows…")
+      load.value = "__studio_load_workflows__"
+      select.appendChild(load)
+    }
     for (const workflow of this.state.swarmWorkflows) {
       const option = element("option", "", workflow.name)
       option.value = workflow.name
       option.title = workflow.description || "Saved Swarm Comfy workflow"
       select.appendChild(option)
     }
-    if (selectedName && this.state.swarmWorkflows.some((workflow) => workflow.name === selectedName)) {
+    if (this.pendingCatalogWorkflow) {
+      const name = this.pendingCatalogWorkflow.name
+      if (![...select.options].some(option => option.value === name)) {
+        const pending = element("option", "", `${name} · ${this.workflowCatalogDeferred ? "pending discovery" : "unavailable"}`)
+        pending.value = name
+        select.appendChild(pending)
+      }
+      select.value = name
+    } else if (selectedName && this.state.swarmWorkflows.some((workflow) => workflow.name === selectedName)) {
       select.value = selectedName
     } else {
       if (selectedName) {
@@ -3571,6 +3916,7 @@ are removed when CSS is applied.</pre>
 
   private selectWorkflow(name: string, openOnLoad = true, restore: WorkflowDraft | null = null): void {
     this.workflowRequestId = ""
+    this.pendingCatalogWorkflow = null
     this.workflowOpenOnLoad = openOnLoad
     this.pendingWorkflowRestore = restore
     this.state.selectedWorkflow = null
@@ -3586,10 +3932,13 @@ are removed when CSS is applied.</pre>
       return
     }
     if (!this.state.connection || !this.state.swarmWorkflows.some((workflow) => workflow.name === name)) {
-      this.get<HTMLSelectElement>('[data-role="workflow-select"]').value = ""
-      this.renderWorkflowControls()
+      this.pendingCatalogWorkflow = { name, open: openOnLoad, restore }
+      this.ensureWorkflowCatalog()
+      this.populateWorkflowSelect()
+      if (!this.workflowCatalogDeferred) this.setRunStatus(`Saved workflow “${name}” is unavailable. Choose an installed workflow or Standard explicitly.`, true)
       return
     }
+    this.mountDeferredSurface("workflow-modal")
     const summary = this.state.swarmWorkflows.find((workflow) => workflow.name === name)!
     const badge = this.get<HTMLElement>('[data-role="workflow-badge"]')
     badge.dataset.active = "true"
@@ -3622,14 +3971,14 @@ are removed when CSS is applied.</pre>
     const badge = this.get<HTMLElement>('[data-role="workflow-badge"]')
     const description = this.get<HTMLElement>('[data-role="workflow-description"]')
     const configure = this.get<HTMLButtonElement>('[data-action="open-workflow-setup"]')
-    const modalTitle = this.get<HTMLElement>('[data-role="workflow-modal-title"]')
-    const modalDescription = this.get<HTMLElement>('[data-role="workflow-modal-description"]')
-    const root = this.get<HTMLElement>('[data-role="workflow-fields"]')
-    root.replaceChildren()
     if (!workflow) {
       configure.disabled = true
-      modalTitle.textContent = "Workflow setup"
-      modalDescription.textContent = "Select a saved SwarmUI workflow to edit the controls its author exposed."
+      const modal = this.root.querySelector<HTMLElement>('[data-role="workflow-modal"]')
+      if (modal) {
+        this.get<HTMLElement>('[data-role="workflow-fields"]').replaceChildren()
+        this.get<HTMLElement>('[data-role="workflow-modal-title"]').textContent = "Workflow setup"
+        this.get<HTMLElement>('[data-role="workflow-modal-description"]').textContent = "Select a saved SwarmUI workflow to edit the controls its author exposed."
+      }
       badge.dataset.active = "false"
       badge.textContent = "Native"
       description.textContent = this.state.workflowError
@@ -3638,6 +3987,11 @@ are removed when CSS is applied.</pre>
       return
     }
 
+    this.mountDeferredSurface("workflow-modal")
+    const modalTitle = this.get<HTMLElement>('[data-role="workflow-modal-title"]')
+    const modalDescription = this.get<HTMLElement>('[data-role="workflow-modal-description"]')
+    const root = this.get<HTMLElement>('[data-role="workflow-fields"]')
+    root.replaceChildren()
     configure.disabled = false
     modalTitle.textContent = workflow.name
     badge.dataset.active = "true"
@@ -3879,6 +4233,7 @@ are removed when CSS is applied.</pre>
       this.setRunStatus("SwarmUI's schema did not expose any of Studio's current controls.", true)
       return
     }
+    this.mountDeferredSurface("save-preset-modal")
     this.get<HTMLInputElement>('[data-role="save-preset-name"]').value = ""
     this.get<HTMLInputElement>('[data-role="save-preset-description"]').value = ""
     const fields = this.get<HTMLElement>('[data-role="save-preset-fields"]')
@@ -3937,22 +4292,26 @@ are removed when CSS is applied.</pre>
   }
 
   private closeSavePresetModal(): void {
-    this.get<HTMLElement>('[data-role="save-preset-modal"]').hidden = true
+    const modal = this.root.querySelector<HTMLElement>('[data-role="save-preset-modal"]')
+    if (modal) modal.hidden = true
     this.pendingPresetParamMap = {}
   }
 
   private openPresetManager(): void {
     if (!this.state.connection || !this.state.canManagePresets) return
+    this.mountDeferredSurface("preset-manager-modal")
     this.renderPresetManager()
     this.get<HTMLElement>('[data-role="preset-manager-modal"]').hidden = false
   }
 
   private closePresetManager(): void {
-    this.get<HTMLElement>('[data-role="preset-manager-modal"]').hidden = true
+    const modal = this.root.querySelector<HTMLElement>('[data-role="preset-manager-modal"]')
+    if (modal) modal.hidden = true
   }
 
   private renderPresetManager(): void {
-    const list = this.get<HTMLElement>('[data-role="preset-manager-list"]')
+    const list = this.root.querySelector<HTMLElement>('[data-role="preset-manager-list"]')
+    if (!list) return
     list.replaceChildren()
     if (!this.state.swarmPresets.length) {
       list.appendChild(element("div", "ss-empty", "No SwarmUI presets on this connection."))
@@ -4390,6 +4749,7 @@ are removed when CSS is applied.</pre>
     for (const panel of this.root.querySelectorAll<HTMLElement>("[data-settings-panel]")) {
       panel.hidden = panel.dataset.settingsPanel !== selected
     }
+    if (selected === "generation") void this.loadInlineRecipeChoices()
     if (selected === "diagnostics") this.startDiagnosticPolling()
     else this.stopDiagnosticPolling()
     if(selected==='stage-direction'){
@@ -4398,6 +4758,23 @@ are removed when CSS is applied.</pre>
     }
   }
 
+  private renderInlineRecipeChoices(): void {
+    const select=this.root.querySelector<HTMLSelectElement>('[data-role="inline-finalize-recipe"]'),summary=this.root.querySelector<HTMLElement>('[data-role="inline-finalize-recipe-summary"]')
+    if(!select||!summary)return
+    const chosen=this.behavior.inlineFinalizeRecipe||"",recipes=this.inlineRecipeChoices||[]
+    const issue=(recipe:FinalizeRecipe)=>{try{automaticFinalizeStages(recipe);return ""}catch(error){return error instanceof Error?error.message:String(error)}}
+    select.innerHTML=`<option value="">Saved AI Upscale setup</option>${recipes.map(recipe=>`<option value="${finalizeEscape(recipe.name)}" ${issue(recipe)?"disabled":""}>${finalizeEscape(recipe.name)}${issue(recipe)?" · manual only":""}</option>`).join("")}${chosen&&!recipes.some(recipe=>recipe.name===chosen)?`<option value="${finalizeEscape(chosen)}" disabled>${finalizeEscape(chosen)} · ${this.inlineRecipeChoices?"missing":"not loaded"}</option>`:""}`
+    select.value=chosen;select.disabled=this.inlineRecipeLoading
+    const recipe=recipes.find(item=>item.name===chosen)
+    summary.textContent=this.inlineRecipeLoading?"Loading saved recipes…":chosen?(recipe?(issue(recipe)||recipe.stages.filter(stage=>stage.enabled).map(stage=>FINALIZE_LABELS[stage.kind]).join(" → ")+". Draft stays visible until the chain succeeds."):"Selected recipe unavailable. The draft stays in chat; choose another recipe or saved AI Upscale."):"Uses the connection’s saved AI Upscale setup. Select a saved recipe to run refinement and other provider-side stages."
+  }
+  private async loadInlineRecipeChoices(): Promise<void>{
+    if(this.inlineRecipeLoading)return
+    this.inlineRecipeLoading=true;this.renderInlineRecipeChoices()
+    try{const data=await this.editRequest<FinalizeRecipe[]>("finalize_recipes",{});this.inlineRecipeChoices=Array.isArray(data)?data.map(finalizeRecipe):[]}
+    catch{this.inlineRecipeChoices=null}
+    finally{this.inlineRecipeLoading=false;if(!this.disposed)this.renderInlineRecipeChoices()}
+  }
   private diagnosticStatus(text: string): void {
     const el = this.root.querySelector('[data-role="diagnostic-status"]')
     if (el && el.textContent !== text) el.textContent = text
@@ -4462,7 +4839,7 @@ are removed when CSS is applied.</pre>
     if (this.root.contains(raw) && raw.matches(":focus")) raw.setSelectionRange(Math.min(start, raw.value.length), Math.min(end, raw.value.length))
     raw.scrollTop = nearBottom ? raw.scrollHeight : top
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-action="diagnostic-copy"],[data-action="diagnostic-export"]')) button.disabled = !this.diagnosticLines.length
-    const attempts = new Map<string, { stage: string; first?: number; total?: number; tail?: number; latest: string; at: number }>()
+    const attempts = new Map<string, { stage: string; first?: number; total?: number; tail?: number; tailSource?: string; socket?: number; fetch?: number; save?: number; starts?: Record<string, number>; latest: string; at: number }>()
     for (const line of this.diagnosticLines) {
       try {
         const event = JSON.parse(line.slice(line.indexOf("] ") + 2))
@@ -4474,9 +4851,24 @@ are removed when CSS is applied.</pre>
         if (event.action === "provider-summary") {
           if (Number.isFinite(event.firstProgressMs)) row.first = event.firstProgressMs
           if (Number.isFinite(event.sinceDispatchMs)) row.total = event.sinceDispatchMs
-          if (Number.isFinite(event.lastProgressToResultMs)) row.tail = event.lastProgressToResultMs
+          if (Number.isFinite(event.nativeLastProgressToSavedMs)) {
+            row.tail = event.nativeLastProgressToSavedMs; row.tailSource = "Native"
+          } else if (Number.isFinite(event.lastProgressToResultMs)) {
+            row.tail = event.lastProgressToResultMs; row.tailSource = "Received"
+          }
         }
-        row.latest = event.action + (event.action === "provider-summary" && typeof event.outcome === "string" ? ` · ${event.outcome}` : "")
+        if (event.action === "native-provider-trace") {
+          const starts = row.starts ||= {}
+          const elapsed = Number.isFinite(event.providerElapsedMs) ? event.providerElapsedMs : event.hostElapsedMs
+          const action = event.nativeAction
+          if (Number.isFinite(elapsed)) {
+            for (const [begin, end, column] of [["socket-cleanup-start", "socket-cleanup-complete", "socket"], ["image-fetch-start", "image-fetch-complete", "fetch"], ["host-persist-start", "host-persist-complete", "save"]] as const) {
+              if (action === begin) starts[begin] = elapsed
+              if (action === end && starts[begin] !== undefined) row[column] = Math.max(0, elapsed - starts[begin])
+            }
+          }
+        }
+        row.latest = (event.action === "native-provider-trace" ? event.nativeAction : event.action) + (event.action === "provider-summary" && typeof event.outcome === "string" ? ` · ${event.outcome}` : "")
         row.at = Number(event.atMs) || row.at
         attempts.set(attemptId, row)
       } catch { /* A malformed record must not prevent trace export. */ }
@@ -4485,12 +4877,12 @@ are removed when CSS is applied.</pre>
     const duration = (ms?: number) => ms === undefined ? "—" : `${(ms / 1000).toFixed(2)} s`
     for (const [id, row] of [...attempts].sort((a,b) => b[1].at - a[1].at).slice(0,12)) {
       const tr = document.createElement("tr")
-      for (const value of [`${row.stage || "attempt"} · ${id.slice(0,8)}`, duration(row.first), duration(row.total), duration(row.tail), row.latest]) {
+      for (const value of [`${row.stage || "attempt"} · ${id.slice(0,8)}`, duration(row.first), duration(row.total), row.tail === undefined ? "—" : `${row.tailSource} · ${duration(row.tail)}`, duration(row.socket), duration(row.fetch), duration(row.save), row.latest]) {
         const td = document.createElement("td"); td.textContent = value; tr.appendChild(td)
       }
       table.appendChild(tr)
     }
-    if (!attempts.size) { const tr = document.createElement("tr"), td = document.createElement("td"); td.colSpan = 5; td.textContent = "No provider attempts captured yet."; tr.appendChild(td); table.appendChild(tr) }
+    if (!attempts.size) { const tr = document.createElement("tr"), td = document.createElement("td"); td.colSpan = 8; td.textContent = "No provider attempts captured yet."; tr.appendChild(td); table.appendChild(tr) }
   }
   private async copyDiagnosticTrace(): Promise<void> {
     if (!this.diagnosticLines.length) return
@@ -5089,9 +5481,10 @@ are removed when CSS is applied.</pre>
       modalStatus.textContent = message
       modalStatus.style.color = error ? "#ff8b96" : ""
     }
-    const adapterStatus = this.get<HTMLElement>('[data-role="anima-download-status"]')
-    adapterStatus.textContent = message
-    this.get<HTMLButtonElement>('[data-action="download-anima-reference"]').disabled = this.loraDownloadActive
+    const adapterStatus = this.root.querySelector<HTMLElement>('[data-role="anima-download-status"]')
+    if (adapterStatus) adapterStatus.textContent = message
+    const adapterButton = this.root.querySelector<HTMLButtonElement>('[data-action="download-anima-reference"]')
+    if (adapterButton) adapterButton.disabled = this.loraDownloadActive
     if (message) this.setRunStatus(message, error)
   }
 
@@ -5635,6 +6028,7 @@ are removed when CSS is applied.</pre>
   }
 
   private showMissingLoras(): void {
+    this.mountDeferredSurface("missing-lora-modal")
     const list = this.get<HTMLElement>('[data-role="missing-lora-list"]')
     list.replaceChildren()
     this.missingLoras.forEach((item, index) => {
@@ -5665,7 +6059,8 @@ are removed when CSS is applied.</pre>
   }
 
   private closeMissingLoras(): void {
-    this.get<HTMLElement>('[data-role="missing-lora-modal"]').hidden = true
+    const modal = this.root.querySelector<HTMLElement>('[data-role="missing-lora-modal"]')
+    if (modal) modal.hidden = true
   }
 
   private async copyMissingLoras(): Promise<void> {
@@ -5764,11 +6159,63 @@ are removed when CSS is applied.</pre>
     this.scheduleStudioProfileSync()
   }
 
-  private selectedRenderStyle(): StudioRenderStyle | undefined {
+  private renderStyleSelection(): {id:string;source:RenderStyleReceipt["source"];style:StudioRenderStyle|undefined} {
     const binding = this.activeVisualFolder()?.binding
     const look = binding?.enabled ? binding.looks.find(item => item.id === binding.activeLookId) : undefined
     const id = look?.styleId || (binding?.enabled ? binding.styleId : "") || this.activeRenderStyleId
-    return this.renderStyles.find(item => item.id === id)
+    const source = look?.styleId ? "look" : binding?.enabled && binding.styleId ? "character" : "workspace"
+    return {id,source,style:this.renderStyles.find(item => item.id === id)}
+  }
+
+  private selectedRenderStyle(): StudioRenderStyle | undefined { return this.renderStyleSelection().style }
+
+  private currentStyleReceipt(): RenderStyleReceipt | undefined {
+    const {style,source}=this.renderStyleSelection()
+    return renderStyleReceipt(style,source)
+  }
+
+  private renderActiveStyle(): void {
+    const status=this.root.querySelector<HTMLElement>('[data-role="style-active-status"]')
+    const pill=this.root.querySelector<HTMLButtonElement>('[data-role="active-style-pill"]')
+    const panel=this.root.querySelector<HTMLElement>('[data-role="style-provenance"]')
+    if(!status||!pill||!panel)return
+    const {id,source,style}=this.renderStyleSelection()
+    const workspace=this.renderStyles.find(item=>item.id===this.activeRenderStyleId)
+    const workspaceLabel=workspace?.name||(this.activeRenderStyleId?"Missing reference":"None")
+    status.textContent=`Workspace Style: ${workspaceLabel}${source!=="workspace"?` · Effective: ${style?.name||"Missing reference"} (${source} override)`:""}`
+    status.dataset.active=String(Boolean(style))
+    const apply=this.get<HTMLButtonElement>('[data-action="style-apply"]')
+    const selected=this.get<HTMLSelectElement>('[data-role="render-style"]').value
+    apply.dataset.applied=String(Boolean(selected && selected===this.activeRenderStyleId))
+    apply.setAttribute("aria-pressed",apply.dataset.applied)
+    const applied=apply.dataset.applied==="true"
+    apply.querySelector<HTMLElement>(".ss-desktop-label")!.textContent=applied?"✓ Applied":"Apply Style"
+    apply.querySelector<HTMLElement>(".ss-mobile-label")!.textContent=applied?"✓ Applied":"Apply"
+    this.get<HTMLButtonElement>('[data-action="style-clear"]').disabled=!this.activeRenderStyleId
+    pill.hidden=!id
+    pill.textContent=`Style: ${style?.name||"Missing reference"}`
+    pill.title=`Effective Generate style (${source}); click for additions and overrides.`
+    pill.dataset.enabled=String(Boolean(style))
+    panel.replaceChildren(element("strong","ss-lore-provenance-title",style?.name||"No resolved Style"),element("p","ss-muted",`Source: ${source} · Workspace: ${workspaceLabel}`))
+    if(style){
+      const stack=this.state.stackPresets.find(item=>item.id===style.loraStackId)
+      for(const [label,value] of [["Positive addition",style.positiveAppend],["Negative addition",style.negativeAppend],["LoRA stack",stack?.name||(style.loraStackId?"Missing reference":"None")],["Render overrides",[style.checkpoint,...Object.entries(style.recipe||{}).map(([key,value])=>`${key}: ${value}`)].filter(Boolean).join(" · ")]]) {
+        panel.append(element("strong","ss-lore-provenance-book",label||""),element("p","ss-style-provenance-value",value||"None"))
+      }
+      panel.append(element("p","ss-muted","Inline requests inherit the workspace Style unless a character or requested look supplies its own. The actual saved image records the resolved inline Style."))
+    }else panel.append(element("p","ss-muted","The referenced Style is unavailable."))
+    const manage=element("button","ss-button","Manage Styles");manage.type="button";manage.onclick=()=>{panel.hidePopover();this.setStudioView("styles");if(id&&style){this.get<HTMLSelectElement>('[data-role="render-style"]').value=id;this.editRenderStyle()}};panel.append(manage)
+  }
+
+  private toggleStyleProvenance(trigger: HTMLElement): void {
+    const panel=this.get<HTMLElement>('[data-role="style-provenance"]')
+    if(panel.matches(":popover-open")){panel.hidePopover();return}
+    this.renderActiveStyle()
+    panel.ontoggle=()=>trigger.setAttribute("aria-expanded",String(panel.matches(":popover-open")))
+    panel.showPopover()
+    const rect=trigger.getBoundingClientRect()
+    panel.style.left=`${Math.max(8,Math.min(rect.left,window.innerWidth-panel.offsetWidth-8))}px`
+    panel.style.top=`${rect.bottom+panel.offsetHeight+8<=window.innerHeight?rect.bottom+5:Math.max(8,rect.top-panel.offsetHeight-5)}px`
   }
 
   private effectiveRecipe(): GenerationRecipe & { checkpoint?: string } {
@@ -5807,6 +6254,7 @@ are removed when CSS is applied.</pre>
     this.get<HTMLElement>('[data-action="save-look-recipe"] span')!.textContent = look ? `Save current recipe to ${look.name}` : "Save current recipe to active look"
     this.get<HTMLElement>('[data-action="save-base-recipe"]').hidden = !binding
     this.get<HTMLElement>('[data-action="save-look-recipe"]').hidden = !binding?.looks.some(item => item.id === binding.activeLookId)
+    this.renderActiveStyle()
   }
 
   private editRenderStyle(): void {
@@ -5821,6 +6269,7 @@ are removed when CSS is applied.</pre>
     this.fillStyleRecipe(style?.recipe || {})
     const stack = this.state.stackPresets.find(item => item.id === style?.loraStackId)
     this.get<HTMLElement>('[data-role="style-summary"]').textContent = style ? `${style.name} · ${stack?.items.length || 0} LoRAs · ${style.recipe?.width || "inherit"} × ${style.recipe?.height || "inherit"} · ${style.recipe?.steps ?? "inherit"} steps · CFG ${style.recipe?.cfg ?? "inherit"}${style.loraStackId && !stack ? " · Stack reference missing" : ""}` : "Create a reusable Style; raw LoRA stacks remain separate."
+    this.renderActiveStyle()
   }
 
   private updateRecipeSummary(): void {
@@ -5874,12 +6323,14 @@ are removed when CSS is applied.</pre>
       this.send("save_render_style", { style })
     }
     if (action === "style-delete" && value("render-style")) this.send("delete_render_style", { id: value("render-style") })
-    if (action === "style-clear") { this.activeRenderStyleId = ""; this.scheduleStudioProfileSync() }
+    if (action === "style-clear") { this.activeRenderStyleId = ""; this.renderActiveStyle(); this.updateTriggerSummary(); this.scheduleStudioProfileSync(); this.setRunStatus("Workspace Style cleared. Character and look overrides remain.") }
     if (action === "style-apply") {
       const style = this.renderStyles.find(item => item.id === value("render-style"))
       if (!style) throw new Error("Save or select a Style first.")
       this.activeRenderStyleId = style.id
       this.applyStableSettings({ ...style.recipe, checkpoint: style.checkpoint })
+      this.renderActiveStyle()
+      this.updateTriggerSummary()
       this.setRunStatus(`Applied ${style.name}${style.loraStackId && !this.state.stackPresets.some(item => item.id === style.loraStackId) ? " · Stack reference missing" : ""}.`)
     }
   }
@@ -5937,9 +6388,13 @@ are removed when CSS is applied.</pre>
 
   private setStudioView(view?: string, autoSource=true): void {
     const previousView = this.studioView
+    const styleProvenance=this.root.querySelector<HTMLElement>('[data-role="style-provenance"]')
+    if(styleProvenance?.matches(":popover-open"))styleProvenance.hidePopover()
     const provenance = this.root.querySelector<HTMLElement>('[data-role="lore-provenance"]')
     if (provenance?.matches(":popover-open")) provenance.hidePopover()
+    if (this.bootstrapRequestId && this.state.connections.length) this.ensureConnectionDiscovery()
     this.studioView = view === "finalize" ? "finalize" : view === "edit" ? "edit" : view === "cast" ? "cast" : view === "styles" ? "styles" : view === "lore" ? "lore" : view === "visuals" ? "visuals" : "generate"
+    if (this.studioView !== "generate") this.ensureWorkflowCatalog()
     if (this.studioView === "edit") this.ensureEditWorkspace()
     if (this.studioView === "finalize") this.ensureFinalizeWorkspace().activate(autoSource)
     if (this.studioView === "visuals" && !this.chatVisualsWorkspace) {
@@ -5968,13 +6423,13 @@ are removed when CSS is applied.</pre>
     if (this.studioView === "styles" && this.lorasDirty) this.renderLoras()
   }
 
-  private editRequest<T>(type:string,data:Record<string,unknown>,progress?:(update:any)=>void,signal?:AbortSignal):Promise<T> {
+  private editRequest<T>(type:string,data:Record<string,unknown>,progress?:(update:any)=>void,signal?:AbortSignal, idleMs=240_000):Promise<T> {
     return new Promise((resolve,reject)=>{
       if(this.disposed||signal?.aborted){reject(new Error("Editor closed."));return}
       const requestId=createRequestId();let timer=0;let stopping=false
       const cleanup=()=>{window.clearTimeout(timer);this.expressionRequests.delete(requestId);signal?.removeEventListener("abort",stop)}
       const fail=(error:Error)=>{cleanup();reject(error)}
-      const deadline=(ms=240_000)=>{window.clearTimeout(timer);timer=window.setTimeout(()=>fail(new Error("No response. Check Output Library before retrying.")),ms)}
+      const deadline=(ms=idleMs)=>{window.clearTimeout(timer);timer=window.setTimeout(()=>fail(new Error("No response from Studio ("+type+"). Check Output Library before retrying.")),ms)}
       const stop=()=>{if(stopping)return;stopping=true;deadline(12_000);try{this.ctx.sendToBackend({type:"stop_folder_expression",requestId})}catch(error){fail(error instanceof Error?error:new Error(String(error)))}}
       this.expressionRequests.set(requestId,{resolve:value=>{cleanup();resolve(value as T)},reject:fail,progress:update=>{if(!stopping){deadline();progress?.(update)}},stop:signal?stop:undefined})
       signal?.addEventListener("abort",stop,{once:true});deadline()
@@ -5982,30 +6437,77 @@ are removed when CSS is applied.</pre>
     })
   }
 
-  private ensureFinalizeWorkspace():StudioFinalizeWorkspace {
-    if(!this.finalizeWorkspace){this.finalizeWorkspaceId=createRequestId();this.finalizeWorkspace=new StudioFinalizeWorkspace(this.get<HTMLElement>('[data-studio-page="finalize"]'),{
-      connection:()=>this.state.connection?.id||"",current:()=>this.state.currentImage||null,draft:()=>this.exportDraft()?.details||null,
-      protect:(ids,release)=>this.ctx.sendToBackend({type:"finalize_protect",workspaceId:this.finalizeWorkspaceId,ids,release}),
-      pick:choose=>this.openExpressionImagePicker("reference","","",choose),
+  // Acknowledge each bounded chunk before sending the next. Only commit creates an image.
+  private async saveEditPNG(png:string,sourceId:string,label:string,progress:(message:string)=>void, options: {operation?: "finalize-despill"; workspaceId?: string; signal?: AbortSignal} = {}):Promise<{id:string;url:string;record?:GenerationDetails}> {
+    const format=png.startsWith("data:image/webp;base64,")?"WebP":"PNG"
+    if(png.length>EDIT_DATA_LIMIT)throw new Error(`${format} exceeds the local editor upload limit.`)
+    options.signal?.throwIfAborted()
+    const uploadId=createRequestId(),chunkSize=96*1024
+    let committing=false,phase=`Preparing ${format} transfer`
+    const status=(message:string)=>{phase=message;progress(message)}
+    try {
+      for(let offset=0;offset<png.length;offset+=chunkSize){
+        options.signal?.throwIfAborted()
+        const chunk=png.slice(offset,offset+chunkSize)
+        status(`Transferring ${format} · ${Math.floor(offset/png.length*100)}%`)
+        const ack=await this.editRequest<{received:number}>("edit_png_chunk",{uploadId,offset,total:png.length,chunk},undefined,undefined,15_000)
+        if(ack?.received!==offset+chunk.length)throw new Error(`${format} transfer acknowledgement mismatch. Retry or download the image.`)
+      }
+      options.signal?.throwIfAborted()
+      // Once committed, storage may complete despite Stop. Keep the result; never retry automatically.
+      committing=true;status(`Saving ${format} in Lumiverse…`)
+      return await this.editRequest("save_local_edit",{uploadId,sourceId,label,operation:options.operation,workspaceId:options.workspaceId},update=>status(String(update.message||`Saving ${format} in Lumiverse…`)),undefined,60_000)
+    } catch(error) {
+      // Never automatically repeat a commit whose storage outcome may be unknown.
+      if(!committing&&!this.disposed)try{this.ctx.sendToBackend({type:"discard_edit_png",uploadId})}catch{}
+      const reason=error instanceof Error?error.message:String(error)
+      throw new Error(`${phase} — ${reason}`)
+    }
+  }
+
+  private finalizeProcessingServices(workspaceId:string,refreshOutputs=true):FinalizeProcessingServices {
+    return {
+      protect:(ids,release)=>this.ctx.sendToBackend({type:"finalize_protect",workspaceId,ids,release}),
       source:id=>this.editRequest<GenerationDetails|null>("postproduction_source",{imageId:id}),
       capabilities:connectionId=>this.editRequest<FinalizeCapabilities>("postproduction_capabilities",{connectionId}),
       recipes:()=>this.editRequest<FinalizeRecipe[]>("finalize_recipes",{}),
-      saveRecipe:recipe=>this.editRequest<FinalizeRecipe[]>("save_finalize_recipe",{recipe}),
-      removeRecipe:name=>this.editRequest<FinalizeRecipe[]>("delete_finalize_recipe",{name}),
       run:async(image,stage,config,connectionId,signal,progress)=>{
         if(!this.state.permissions.imageGen||!this.state.permissions.images)throw new Error("Grant Images and Image Generation permissions.")
-        const result=await this.editRequest<{id:string;url:string;record?:GenerationDetails}>("finalize_stage",{imageId:image.id,connectionId,stage,config,workspaceId:this.finalizeWorkspaceId},update=>progress(update.totalSteps?`${update.step||0}/${update.totalSteps}`:"Processing…"),signal)
-        this.send("list_library_outputs");return {id:result.id,url:result.url,src:result.url,label:FINALIZE_LABELS[stage.kind],details:result.record}
+        const result=await this.editRequest<{id:string;url:string;record?:GenerationDetails}>("finalize_stage",{imageId:image.id,connectionId,stage,config,workspaceId:workspaceId},update=>progress(update.totalSteps?`${update.step||0}/${update.totalSteps}`:"Processing…",update.preview),signal)
+        if(refreshOutputs)this.send("list_library_outputs");return {id:result.id,url:result.url,src:result.url,label:FINALIZE_LABELS[stage.kind],details:result.record}
       },
-      despill:async(image,stage,signal)=>{const png=await finalizeDespillPixels(image,stage,signal);signal.throwIfAborted();const result=await this.editRequest<{id:string;url:string;record?:GenerationDetails}>("save_local_edit",{png,sourceId:image.id,label:"Finalize despill",operation:"finalize-despill",workspaceId:this.finalizeWorkspaceId});this.send("list_library_outputs");return {id:result.id,url:result.url,src:result.url,label:"Despill",details:result.record}},
+      despill:async(image,stage,signal,progress)=>{if(!image.id)throw new Error("Choose a saved source image.");progress("Encoding despill PNG…");const png=await finalizeDespillPixels(image,stage,signal);const result=await this.saveEditPNG(png,image.id,"Finalize despill",progress,{operation:"finalize-despill",workspaceId:workspaceId,signal});if(refreshOutputs)try{this.send("list_library_outputs")}catch{}return {id:result.id,url:result.url,src:result.url,label:"Despill",details:result.record}},
+      optimize:async(image,force,signal)=>{
+        if(!force&&!this.behavior.autoOptimize)return {image,optimized:false,reason:"disabled"}
+        signal.throwIfAborted();const result=await this.editRequest<StudioDeliveryResult>("optimize_delivery_image",{imageId:image.id,force,workspaceId:workspaceId});signal.throwIfAborted()
+        if(refreshOutputs&&result.optimized)this.send("list_library_outputs")
+        return {...result,image:result.optimized?{id:result.id,url:result.url,src:result.url,label:"Optimized WebP",details:result.record}:image}
+      },
+    }
+  }
+
+  private ensureFinalizeWorkspace():StudioFinalizeWorkspace {
+    if(!this.finalizeWorkspace){this.finalizeWorkspaceId=createRequestId();this.finalizeWorkspace=new StudioFinalizeWorkspace(this.get<HTMLElement>('[data-studio-page="finalize"]'),{
+      connection:()=>this.state.connection?.id||"",current:()=>this.state.currentImage||null,draft:()=>this.exportDraft()?.details||null,
+      pick:choose=>this.openExpressionImagePicker("reference","","",choose),
+      ...this.finalizeProcessingServices(this.finalizeWorkspaceId),
+      saveRecipe:recipe=>this.editRequest<FinalizeRecipe[]>("save_finalize_recipe",{recipe}),
+      removeRecipe:name=>this.editRequest<FinalizeRecipe[]>("delete_finalize_recipe",{name}),
       edit:image=>this.openArtworkEditor(image),
     })}
     return this.finalizeWorkspace
   }
 
+  // A workspace/tool handoff should expose its destination, not leave the Library
+  // obscuring it. An active picker owns its own completion/exit lifecycle.
+  private closeOutputNavigationOverlays(): void {
+    this.closeInspector()
+    if (!this.libraryPicker && !this.get<HTMLElement>('[data-role="output-library"]').hidden) this.closeOutputLibrary()
+  }
+
   private openFinalize(image:CurrentImage):void {
     if(this.disposed||!image.id)return
-    this.closeInspector();this.setStudioView("finalize",false);void this.ensureFinalizeWorkspace().open(image)
+    this.closeOutputNavigationOverlays();this.setStudioView("finalize",false);void this.ensureFinalizeWorkspace().open(image)
   }
 
   private ensureEditWorkspace():StudioEditWorkspace {
@@ -6014,7 +6516,8 @@ are removed when CSS is applied.</pre>
       finalize:image=>this.openFinalize(image),
       smartOptions:async()=>{const connectionId=this.state.connection?.id;if(!connectionId)throw new Error("Select a SwarmUI connection in Generate.");return this.editRequest<FinalizeCapabilities>("postproduction_capabilities",{connectionId})},
       smart:async(image,point,model,device,signal,progress)=>{const connectionId=this.state.connection?.id;if(!connectionId||!this.state.permissions.imageGen)throw new Error("Select an available SwarmUI connection.");const result=await this.editRequest<{id:string;url:string}>("smart_selection",{imageId:image.id,connectionId,x:point.x,y:point.y,model,device},update=>progress(update.totalSteps?`Segmenting · ${update.step||0}/${update.totalSteps}`:"Segmenting object…"),signal);this.send("list_library_outputs");return {id:result.id,url:result.url,src:result.url,label:"Selection mask"}},
-      save:async(png,sourceId,label)=>{const result=await this.editRequest<{id:string;url:string;record?:GenerationDetails}>("save_local_edit",{png,sourceId,label});this.send("list_library_outputs");return result},
+      delivery:()=>({enabled:this.behavior.autoOptimize===true,quality:this.behavior.webpQuality??95}),
+      save:async(png,sourceId,label,progress)=>{const result=await this.saveEditPNG(png,sourceId,label,progress);try{this.send("list_library_outputs")}catch{}return result},
       background:async(image,progress,signal)=>{
         if(!this.state.connection?.id||!this.state.permissions.imageGen)throw new Error("Select a SwarmUI connection in Generate first.")
         const result=await this.editRequest<{id:string;url:string;record?:GenerationDetails}>("process_edit_background",{imageId:image.id,connectionId:this.state.connection.id},update=>progress(update.totalSteps?`Removing background · ${update.step||0}/${update.totalSteps}`:"Removing background…"),signal)
@@ -6028,11 +6531,10 @@ are removed when CSS is applied.</pre>
 
   private openArtworkEditor(image:CurrentImage,target?:{memberId?:string;expression?:string;groupId?:string;backgroundKey?:string}):void {
     if(this.disposed)return
-    this.closeInspector()
-    if(!this.get<HTMLElement>('[data-role="output-library"]').hidden&&!this.libraryPicker)this.closeOutputLibrary()
+    this.closeOutputNavigationOverlays()
     this.setStudioView("edit")
     const sourceId=image.id||""
-    const replacement:EditImageTarget|null=target&&sourceId?{sourceId,label:target.expression?"Replace expression":"Replace background",...target,replace:async(id,expectedId)=>{await this.editRequest("replace_cast_edit",{...target,sourceId:expectedId,imageId:id});this.send("list_library_outputs")}}:null
+    const replacement:EditImageTarget|null=target&&sourceId?{sourceId,label:target.expression?"Replace expression":"Replace background",...target,replace:async(id,expectedId)=>{await this.editRequest("replace_cast_edit",{...target,sourceId:expectedId,imageId:id},undefined,undefined,60_000);try{this.send("list_library_outputs")}catch{}}}:null
     void this.ensureEditWorkspace().open(image,replacement)
   }
 
@@ -6285,6 +6787,7 @@ are removed when CSS is applied.</pre>
   private openInspector(): void {
     const image = this.state.currentImage
     if (!image) return
+    this.ensureConnectionDiscovery()
     const inspector = this.get<HTMLElement>('[data-role="inspector"]')
     const opening = inspector.hidden
     if (opening) this.inspectorReturnFocus = document.activeElement as HTMLElement | null
@@ -6330,6 +6833,7 @@ are removed when CSS is applied.</pre>
       !details?.timing?.prep && details?.timing?.totalMs
         ? `${(details.timing.totalMs / 1000).toFixed(2)} sec total`
         : "",
+      details?.renderStyle ? `${details.renderStyle.inherited?"Source style":"Style"} · ${details.renderStyle.name} (${details.renderStyle.source})` : "",
       details?.presets?.length ? `presets · ${details.presets.join(" → ")}` : "",
       details?.workflow ? `workflow · ${details.workflow}` : "",
       details?.initImageLabel ? `img2img · ${details.initImageLabel}` : "",
@@ -6488,10 +6992,9 @@ are removed when CSS is applied.</pre>
     assign("clip-g", parameters.clipGModel)
     assign("t5", parameters.t5XXLModel)
     assign("raw-override", parameters.rawRequestOverride)
-    try { const raw=JSON.parse(String(parameters.rawRequestOverride||'{}'));this.get<HTMLInputElement>('[data-role="skip-swarm-save"]').checked=(raw.param_map||raw).donotsave===true } catch { this.get<HTMLInputElement>('[data-role="skip-swarm-save"]').checked=false }
     const workflowDraft = draft?.workflow || null
     const workflowName = workflowDraft?.name || details.workflow || ""
-    if (workflowName && this.state.swarmWorkflows.some((workflow) => workflow.name === workflowName)) {
+    if (workflowName) {
       const workflowSelect = this.get<HTMLSelectElement>('[data-role="workflow-select"]')
       workflowSelect.value = workflowName
       this.selectWorkflow(workflowName, closeOverlays, workflowDraft)
@@ -6527,8 +7030,8 @@ are removed when CSS is applied.</pre>
     this.updateContextControls()
     this.scheduleStudioProfileSync()
     if (closeOverlays) {
-      this.closeInspector()
-      this.closeOutputLibrary()
+      this.closeOutputNavigationOverlays()
+      this.setStudioView("generate")
       if (window.matchMedia("(max-width: 720px)").matches) this.setMobileTab("create")
     }
   }
@@ -6536,6 +7039,15 @@ are removed when CSS is applied.</pre>
   private reuseCurrentParameters(): void {
     const details = this.state.currentImage?.details
     if (!details) return
+    if (!this.connectionHydrated) {
+      this.ensureConnectionDiscovery()
+      if (this.state.connection) {
+        const image = this.state.currentImage
+        this.pendingConnectionAction = () => { if (this.state.currentImage === image) this.reuseCurrentParameters() }
+        this.setRunStatus("Loading renderer settings before reusing parameters…")
+      }
+      return
+    }
     if (this.requestCurrentOutputMetadata("reuse")) return
     this.applyGenerationDetails(details)
     const parameters = details.parameters || {}
@@ -6637,13 +7149,14 @@ are removed when CSS is applied.</pre>
     const connectionId = this.state.connection?.id
     if (this.upscaleRequestId || this.upscaleSession?.dialog.open || !image?.id || !connectionId ||
       !this.state.permissions.imageGen || !this.state.permissions.images) return
+    this.closeOutputNavigationOverlays()
     const mount = this.root.querySelector<HTMLElement>(".ss-shell") || this.root
     const selectedImageId = image.id
     this.editUpscaleAccept=accept||null
     this.upscaleSession = openStudioUpscale(mount, image, (settings, remember) => {
       if (this.disposed || !this.state.connection || this.state.connection.id !== connectionId) return
       this.upscaleRequestId = this.send("upscale_output", {
-        imageId: selectedImageId, connectionId, settings, remember, studioSurface: surface,
+        imageId: selectedImageId, connectionId, settings, remember, studioSurface: surface, workingCopy:Boolean(accept),
       })
       this.updateAppendControls()
       this.setRunStatus("Running AI upscale workflow…")
@@ -6661,15 +7174,31 @@ are removed when CSS is applied.</pre>
 
   requestInlineInpaint(target: StudioInlineImageTarget,workspace=false): void {
     if (this.inpaintSession?.dialog.open || this.disposed) return
+    // Do not dismiss an active picker: it may own an unfinished selection.
+    if (this.libraryPicker) {
+      this.get<HTMLElement>('[data-role="library-replace-status"]').textContent = "Finish or cancel this image selection before opening another illustration."
+      return
+    }
+    this.closeOutputNavigationOverlays()
     const requestId = createRequestId()
     this.inlineInpaint = { target, requestId, workspace }
+    if (workspace) {
+      this.setStudioView("edit")
+      this.ensureEditWorkspace().showSourceStatus("Loading the inline illustration…")
+    }
     this.setRunStatus("Loading the inline illustration…")
     try {
-      this.ctx.sendToBackend({ type: "load_inline_edit_source", requestId, jobId: target.jobId, imageId: target.imageId })
+      this.ctx.sendToBackend({ type: "load_inline_edit_source", requestId, jobId: target.jobId, imageId: target.imageId, workspace })
     } catch (error) {
-      this.inlineInpaint = null
-      this.setRunStatus(error instanceof Error ? error.message : String(error), true)
+      this.failInlineEditSource(error instanceof Error ? error.message : String(error))
     }
+  }
+
+  private failInlineEditSource(message: string): void {
+    const pending = this.inlineInpaint
+    this.inlineInpaint = null
+    if (pending?.workspace) this.editWorkspace?.showSourceStatus(message, true)
+    this.setRunStatus(message, true)
   }
 
   private tryOpenInlineInpaint(): void {
@@ -6677,9 +7206,11 @@ are removed when CSS is applied.</pre>
     if (!pending?.image || this.disposed) return
     if(pending.workspace){
       if(this.state.permissions.images===undefined)return
+      if(!this.state.permissions.images){this.failInlineEditSource("Grant Images permission to edit artwork.");return}
       this.inlineInpaint=null
-      if(!this.state.permissions.images){this.setRunStatus("Grant Images permission to edit artwork.",true);return}
-      this.setStudioView("edit")
+      // A delayed response must not hijack another workspace or picker.
+      if(this.studioView!=="edit"||this.libraryPicker)return
+      this.closeOutputNavigationOverlays()
       void this.ensureEditWorkspace().open(pending.image,{label:"Replace chat image",sourceId:pending.target.imageId,replace:(id,expected)=>pending.target.replace(id,expected)})
       return
     }
@@ -6699,15 +7230,16 @@ are removed when CSS is applied.</pre>
     if (image) this.openRegionEditor(image)
   }
 
-  private openRegionEditor(image: CurrentImage, target?: StudioInlineImageTarget, accept?: (image:CurrentImage)=>Promise<void>, selection?:{width:number;height:number;mask:Uint8Array}): void {
-    if (this.inpaintSession?.dialog.open || !image?.id || !this.state.connection || !this.state.permissions.imageGen) return
+  private openRegionEditor(image: CurrentImage, target?: StudioInlineImageTarget, accept?: (image:CurrentImage,submitted?:{width:number;height:number;mask:Uint8Array})=>Promise<void>, selection?:{width:number;height:number;mask:Uint8Array}): void {
+    if (this.inpaintSession?.dialog.open || !image?.id || !this.state.connection || !this.state.permissions.imageGen || !this.connectionHydrated) return
+    this.closeOutputNavigationOverlays()
     const session = openStudioInpaint(this.get<HTMLElement>(".ss-shell"), { ...image, id: image.id }, image.details?.resolvedPrompt || image.details?.prompt || "", edit => {
       if (this.disposed || this.generating || !this.state.connection || !this.state.permissions.imageGen) return false
       this.generate(edit, image, Boolean(target))
       return true
     }, () => {
       if (this.inpaintJobId && this.inpaintJobId === this.currentJobId) this.interruptGeneration()
-    }, accept ? async id=>accept({id,src:`/api/v1/images/${encodeURIComponent(id)}`,url:`/api/v1/images/${encodeURIComponent(id)}`,label:image.label}) : target?.replace, accept ? "Use variant in Edit" : undefined, selection)
+    }, accept ? async (id,submitted)=>accept({id,src:`/api/v1/images/${encodeURIComponent(id)}`,url:`/api/v1/images/${encodeURIComponent(id)}`,label:image.label},submitted) : target ? id=>target.replace(id) : undefined, accept ? "Use variant in Edit" : undefined, selection)
     this.inpaintSession = session
     session.dialog.addEventListener("close", () => {
       if (this.inpaintSession === session) this.inpaintSession = null
@@ -6718,6 +7250,14 @@ are removed when CSS is applied.</pre>
   private async useCurrentAsInit(): Promise<void> {
     const image = this.state.currentImage
     if (!image?.src) return
+    if (!this.connectionHydrated) {
+      this.ensureConnectionDiscovery()
+      if (this.state.connection) {
+        this.pendingConnectionAction = () => { if (this.state.currentImage === image) void this.useCurrentAsInit() }
+        this.setRunStatus("Loading renderer settings before preparing init image…")
+      }
+      return
+    }
     if (this.requestCurrentOutputMetadata("init")) return
     this.setRunStatus("Preparing the selected output for img2img…")
     try {
@@ -6725,8 +7265,8 @@ are removed when CSS is applied.</pre>
       const response = await fetch(image.url || image.src, { credentials: "same-origin" })
       if (!response.ok) throw new Error(`Image request failed (${response.status}).`)
       await this.setInitFromBlob(await response.blob(), image.label, image.id || "")
-      this.closeInspector()
-      this.closeOutputLibrary()
+      this.closeOutputNavigationOverlays()
+      this.setStudioView("generate")
       if (window.matchMedia("(max-width: 720px)").matches) this.setMobileTab("generation")
       this.setRunStatus(`Init image ready · creativity ${this.get<HTMLInputElement>('[data-role="denoise"]').value}.`)
     } catch (error) {
@@ -6833,7 +7373,7 @@ are removed when CSS is applied.</pre>
     const focus = document.activeElement as HTMLElement | null
     const previous = {
       hidden: library.hidden, folder: this.libraryFolderId, page: this.libraryPage, pageSize: this.libraryPageSize, query: search.value, searchHidden: searchWrap.hidden,
-      mode: this.librarySelectionMode, selected: [...this.librarySelection], anchor: this.librarySelectionAnchorId, scroll: grid.scrollTop,
+      mode: this.librarySelectionMode, selected: [...this.librarySelection], anchor: this.librarySelectionAnchorId, scroll: grid.scrollTop, usage: this.libraryUsageFilter,
     }
     const pickerDialog = element("dialog", "ss-expression-picker")
     pickerDialog.setAttribute("aria-label", kind === "reference" ? "Choose reference output" : "Choose saved image")
@@ -6852,6 +7392,7 @@ are removed when CSS is applied.</pre>
         search.value = previous.query
         searchWrap.hidden = previous.searchHidden
         this.librarySelectionMode = previous.mode
+        this.libraryUsageFilter = previous.usage
         this.librarySelectionAnchorId = previous.anchor
         for (const id of previous.selected) this.librarySelection.add(id)
         if (this.disposed) return
@@ -6929,6 +7470,7 @@ are removed when CSS is applied.</pre>
   private openOutputLibrary(pick?: Omit<NonNullable<StudioController["libraryPicker"]>, "pending">): void {
     if (this.libraryPicker) return
     this.closeInspector()
+    this.resetLibraryUsageFilter()
     this.libraryFolderId = pick ? pick.folderId ?? "" : "__landing__"
     this.libraryPicker = pick ? { ...pick, pending: false } : null
     this.librarySelection.clear()
@@ -6940,17 +7482,26 @@ are removed when CSS is applied.</pre>
       this.libraryPage = 0
       this.get<HTMLInputElement>('[data-role="library-search"]').value = ""
       this.get<HTMLElement>('[data-role="library-search-wrap"]').hidden = true
-      this.renderOutputLibrary()
     }
-    this.updateLibrarySelectionControls()
+    if (this.libraryLoaded) {
+      // This snapshot belongs to the currently open Studio, not a persistent
+      // or cross-account cache. Render it immediately; always refresh below.
+      this.renderOutputLibrary()
+    } else {
+      setOutputLibraryView(
+        this.get<HTMLElement>('[data-role="output-library"]'),
+        this.get<HTMLElement>('[data-role="library-folders"]'),
+        this.get<HTMLElement>('[data-role="library-folder-view"]'),
+        pick ? "folder" : "folders",
+      )
+      this.get<HTMLElement>(pick ? '[data-role="library-grid"]' : '[data-role="library-folder-grid"]').replaceChildren(
+        element("div", "ss-empty", "Loading Lumiverse outputs…"),
+      )
+      this.updateLibrarySelectionControls()
+    }
     window.requestAnimationFrame(() => {
       this.root.querySelector<HTMLButtonElement>('[data-role="library-close"]')?.focus({ preventScroll: true })
     })
-    if (!pick || !this.state.libraryOutputs.length) {
-      this.get<HTMLElement>('[data-role="library-grid"]').replaceChildren(
-        element("div", "ss-empty", "Loading Lumiverse outputs…"),
-      )
-    }
     this.send("list_library_outputs")
   }
 
@@ -6958,7 +7509,10 @@ are removed when CSS is applied.</pre>
     const picker = this.libraryPicker
     if (picker?.pending && !this.disposed) return
     this.libraryPicker = null
-    this.get<HTMLElement>('[data-role="output-library"]').hidden = true
+    this.resetLibraryUsageFilter()
+    const library = this.get<HTMLElement>('[data-role="output-library"]')
+    if (!library.hidden && !this.disposed) this.ensureConnectionDiscovery()
+    library.hidden = true
     this.librarySelection.clear()
     this.librarySelectionMode = false
     this.updateLibrarySelectionControls()
@@ -6969,7 +7523,7 @@ are removed when CSS is applied.</pre>
 
   private openVisualProfile(): void {
     const folder = this.state.outputFolders.find((candidate) => candidate.id === this.libraryFolderId)
-    if (!folder?.binding) return
+    if (!folder?.binding || !this.libraryLoaded || (this.connectionRequestId && !this.connectionHydrated)) return
     this.libraryVisualMode = "profile"
     this.libraryLookId = ""
     this.renderVisualProfile()
@@ -6988,6 +7542,7 @@ are removed when CSS is applied.</pre>
   }
 
   private openNewFolderModal(): void {
+    this.mountDeferredSurface("new-folder-modal")
     const name = this.get<HTMLInputElement>('[data-role="new-folder-name"]')
     name.value = ""
     const unbound = this.root.querySelector<HTMLInputElement>('[data-role="new-folder-type"][value="unbound"]')
@@ -7310,6 +7865,7 @@ are removed when CSS is applied.</pre>
   }
 
   private updateActiveVisualPill(): void {
+    this.renderActiveStyle()
     const pill = this.root.querySelector<HTMLButtonElement>('[data-role="active-visual-pill"]')
     if (!pill) return
     const folder = this.activeVisualFolder()
@@ -7356,6 +7912,7 @@ are removed when CSS is applied.</pre>
   }
 
   private renderVisualProfile(): void {
+    this.mountDeferredSurface("library-visual-profile")
     const panel = this.get<HTMLElement>('[data-role="library-visual-profile"]')
     const folder = this.state.outputFolders.find((candidate) => candidate.id === this.libraryFolderId)
     if (!folder?.binding) {
@@ -7487,7 +8044,7 @@ are removed when CSS is applied.</pre>
     if (previousFocus?.isConnected) previousFocus.focus()
     if (!confirmed || !this.state.outputFolders.some(item => item.id === folder.id)) return
     this.send("delete_output_folder", { folderId: folder.id })
-    this.libraryFolderId = "__landing__"
+    this.libraryFolderId = isManagedExpressionFolder(folder.id) ? LIBRARY_EXPRESSIONS_GROUP : "__landing__"
     this.libraryPage = 0
   }
 
@@ -7563,6 +8120,28 @@ are removed when CSS is applied.</pre>
     )
   }
 
+  private resetLibraryUsageFilter(): void {
+    if (this.libraryUsageFilter !== "all" || isManagedExpressionFolder(this.libraryFolderId)) {
+      this.librarySelection.clear()
+      this.librarySelectionAnchorId = ""
+    }
+    this.libraryUsageFilter = "all"
+  }
+
+  private matchingExpressionOutputs(): any[] {
+    if (!isManagedExpressionFolder(this.libraryFolderId) || this.libraryPicker || !["original", "unused"].includes(this.libraryUsageFilter)) return []
+    return this.filteredLibraryOutputs().filter(output => !this.librarySelectOnlyNonStarred || !this.isOutputFavorite(String(output.id)))
+  }
+
+  private selectMatchingExpressionOutputs(): void {
+    if (!this.libraryLoaded || this.libraryInventoryPending || Boolean(this.libraryExpressionDeleteRequestId) || !this.librarySelectionMode) return
+    const outputs = this.matchingExpressionOutputs()
+    this.librarySelection.clear()
+    for (const output of outputs.slice(0, 200)) this.librarySelection.add(String(output.id))
+    this.librarySelectionAnchorId = ""
+    this.syncVisibleLibrarySelection()
+  }
+
   private librarySelectablePageOutputs(): any[] {
     const outputs = this.libraryPageOutputs()
     return this.librarySelectOnlyNonStarred
@@ -7609,7 +8188,12 @@ are removed when CSS is applied.</pre>
 
   private updateLibrarySelectionControls(): void {
     const selected = this.librarySelection.size
-    this.get<HTMLButtonElement>('[data-action="bulk-send-character-gallery"]').disabled = !selected || !this.state.activeChat?.character_id || !this.state.permissions.characters || !this.state.permissions.images || this.characterImageActionPending
+    const partial = !this.libraryLoaded
+    for (const action of ["toggle-library-selection", "delete-output-folder", "select-library-page", "bulk-move-outputs", "bulk-favorite-outputs", "bulk-delete-outputs", "upload-library-image"]) {
+      const button = this.root.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)
+      if (button) button.disabled = partial
+    }
+    this.get<HTMLButtonElement>('[data-action="bulk-send-character-gallery"]').disabled = partial || !selected || !this.state.activeChat?.character_id || !this.state.permissions.characters || !this.state.permissions.images || this.characterImageActionPending
     const library = this.get<HTMLElement>('[data-role="output-library"]')
     const picker = this.libraryPicker
     const reference = picker?.kind === "reference"
@@ -7639,11 +8223,11 @@ are removed when CSS is applied.</pre>
     this.get<HTMLElement>('[data-role="library-selectbar"]').hidden = !this.librarySelectionMode || Boolean(picker)
     this.get<HTMLElement>('[data-role="library-selection-count"]').textContent =
       this.librarySelectionMode ? `${selected} selected` : "Select"
-    const pageIds = this.librarySelectablePageOutputs().map((output) => String(output.id))
+    const pageIds = this.librarySelectionMode ? this.librarySelectablePageOutputs().map((output) => String(output.id)) : []
     const allPageSelected = pageIds.length > 0 && pageIds.every((id) => this.librarySelection.has(id))
     const selectPage = this.get<HTMLButtonElement>('[data-role="library-select-page"]')
     selectPage.hidden = !this.librarySelectionMode
-    selectPage.disabled = pageIds.length === 0
+    selectPage.disabled = partial || pageIds.length === 0
     selectPage.textContent = allPageSelected
       ? (this.librarySelectOnlyNonStarred ? "Clear non-starred" : "Clear page")
       : (this.librarySelectOnlyNonStarred ? "Select non-starred" : "Select page")
@@ -7652,6 +8236,23 @@ are removed when CSS is applied.</pre>
     this.get<HTMLInputElement>('[data-role="library-select-nonstarred"]').checked = this.librarySelectOnlyNonStarred
     const favoriteButton = this.get<HTMLButtonElement>('[data-action="bulk-favorite-outputs"]')
     const selectedIds = [...this.librarySelection]
+    const managed = isManagedExpressionFolder(this.libraryFolderId) && !picker
+    const usageSelect = this.get<HTMLSelectElement>('[data-role="library-usage"]')
+    usageSelect.disabled = Boolean(this.libraryExpressionDeleteRequestId)
+    const matching = this.get<HTMLButtonElement>('[data-role="library-select-matching"]')
+    const candidates = managed && this.librarySelectionMode ? this.matchingExpressionOutputs() : []
+    matching.hidden = !managed || !this.librarySelectionMode || !["unused", "original"].includes(this.libraryUsageFilter)
+    matching.disabled = partial || Boolean(this.libraryInventoryPending) || Boolean(this.libraryExpressionDeleteRequestId) || !candidates.length
+    matching.textContent = `Select ${Math.min(candidates.length, 200)} matching${candidates.length > 200 ? " (first 200)" : ""}`
+    if (managed) {
+      const selectedSet = new Set(selectedIds)
+      const folderIds = new Set(this.state.outputFolders.find(folder => folder.id === this.libraryFolderId)?.imageIds || [])
+      const selectedOutputs = this.state.libraryOutputs.filter(output => selectedSet.has(String(output.id)) && folderIds.has(String(output.id)))
+      const safe = selectedOutputs.length === selected && selectedOutputs.every(output => ["unused", "original"].includes(libraryCastUsage(output)))
+      const deleteSelected = this.get<HTMLButtonElement>('[data-action="bulk-delete-outputs"]')
+      deleteSelected.disabled = partial || Boolean(this.libraryInventoryPending) || Boolean(this.libraryExpressionDeleteRequestId) || !safe || selected > 200
+      deleteSelected.title = safe ? "Recheck current Cast usage before deleting" : "Current Cast assets and unchecked images are protected here"
+    }
     const allFavorite = selectedIds.length > 0 && selectedIds.every((id) => this.isOutputFavorite(id))
     favoriteButton.dataset.active = String(allFavorite)
     favoriteButton.innerHTML = `${STAR_ICON}<span>${allFavorite ? "Unfavorite" : "Favorite"}</span>`
@@ -7705,6 +8306,7 @@ are removed when CSS is applied.</pre>
   private openMoveFolderModal(imageIds: string[]): void {
     this.pendingMoveImageIds = [...new Set(imageIds.map(String).filter(Boolean))]
     if (!this.pendingMoveImageIds.length) return
+    this.mountDeferredSurface("move-folder-modal")
     this.get<HTMLElement>('[data-role="move-folder-description"]').textContent =
       `Move ${this.pendingMoveImageIds.length} output${this.pendingMoveImageIds.length === 1 ? "" : "s"} to:`
     const list = this.get<HTMLElement>('[data-role="move-folder-list"]')
@@ -7722,7 +8324,8 @@ are removed when CSS is applied.</pre>
   }
 
   private closeMoveFolderModal(): void {
-    this.get<HTMLElement>('[data-role="move-folder-modal"]').hidden = true
+    const modal = this.root.querySelector<HTMLElement>('[data-role="move-folder-modal"]')
+    if (modal) modal.hidden = true
     this.pendingMoveImageIds = []
   }
 
@@ -7737,26 +8340,43 @@ are removed when CSS is applied.</pre>
   private bulkDeleteOutputs(): void {
     const imageIds = [...this.librarySelection]
     if (!imageIds.length) return
-    if (!window.confirm(`Delete ${imageIds.length} selected Lumiverse output${imageIds.length === 1 ? "" : "s"}? This cannot be undone.`)) return
-    this.send("bulk_delete_outputs", { imageIds })
+    const managed = isManagedExpressionFolder(this.libraryFolderId) && !this.libraryPicker
+    if (managed) {
+      if (!this.libraryLoaded || this.libraryInventoryPending || Boolean(this.libraryExpressionDeleteRequestId) || imageIds.length > 200) return
+      const folderIds = new Set(this.state.outputFolders.find(folder => folder.id === this.libraryFolderId)?.imageIds || [])
+      const selected = new Set(imageIds)
+      const expectedUsage = Object.fromEntries(this.state.libraryOutputs.filter(output => selected.has(String(output.id)) && folderIds.has(String(output.id))).map(output => [String(output.id), libraryCastUsage(output)]))
+      if (imageIds.some(id => !["unused", "original"].includes(expectedUsage[id]))) return
+      const originals = imageIds.filter(id => expectedUsage[id] === "original").length
+      if (!window.confirm(`Permanently delete ${imageIds.length} selected expression image${imageIds.length === 1 ? "" : "s"}? Current Cast and known Studio references will be rechecked. Unused means unused in Cast, not a host-wide audit.${originals ? `\n\n${originals} retained source image(s) will be removed; source-based refinement and recovery may no longer be possible.` : ""}`)) return
+      try { this.libraryExpressionDeleteRequestId = this.send("bulk_delete_outputs", { imageIds, expressionFolderId: this.libraryFolderId, expectedUsage }) }
+      catch (error) { this.setRunStatus(error instanceof Error ? error.message : "Could not start cleanup.", true); return }
+      this.updateLibrarySelectionControls()
+    } else {
+      if (!window.confirm(`Delete ${imageIds.length} selected Lumiverse output${imageIds.length === 1 ? "" : "s"}? This cannot be undone.`)) return
+      this.send("bulk_delete_outputs", { imageIds })
+    }
     this.setRunStatus(`Deleting ${imageIds.length} selected output${imageIds.length === 1 ? "" : "s"}…`)
   }
 
   private filteredLibraryOutputs(): any[] {
     let outputs = this.state.libraryOutputs
     if (this.libraryFolderId) {
-      const assigned = new Set(
-        this.state.outputFolders
-          .filter((folder) => folder.id !== FAVORITES_FOLDER_ID)
-          .flatMap((folder) => folder.imageIds),
-      )
       if (this.libraryFolderId === "__unfiled__") {
+        const assigned = new Set(
+          this.state.outputFolders
+            .filter((folder) => folder.id !== FAVORITES_FOLDER_ID)
+            .flatMap((folder) => folder.imageIds),
+        )
         outputs = outputs.filter((output) => !assigned.has(String(output.id)))
       } else {
         const folder = this.state.outputFolders.find((item) => item.id === this.libraryFolderId)
         const ids = new Set(folder?.imageIds || [])
         outputs = outputs.filter((output) => ids.has(String(output.id)))
       }
+    }
+    if (isManagedExpressionFolder(this.libraryFolderId) && !this.libraryPicker && this.libraryUsageFilter !== "all") {
+      outputs = outputs.filter(output => libraryCastUsage(output) === this.libraryUsageFilter)
     }
     const query = this.root.querySelector<HTMLInputElement>('[data-role="library-search"]')?.value || ""
     if (!query.trim()) return outputs
@@ -7788,8 +8408,11 @@ are removed when CSS is applied.</pre>
     const grid = this.get<HTMLElement>('[data-role="library-folder-grid"]')
     grid.replaceChildren()
     const query = this.get<HTMLInputElement>('[data-role="library-folder-search"]').value.trim().toLowerCase()
+    const nested = this.libraryFolderId === LIBRARY_EXPRESSIONS_GROUP
+    this.get<HTMLElement>('[data-role="library-expression-breadcrumb"]').hidden = !nested
     const create = element("button", "ss-library-new-folder-card")
     create.type = "button"
+    create.disabled = !this.libraryLoaded
     create.dataset.action = "create-output-folder"
     create.title = "Create output folder"
     create.setAttribute("aria-label", "Create output folder")
@@ -7800,21 +8423,24 @@ are removed when CSS is applied.</pre>
       element("strong", "", "New folder"),
       element("span", "ss-muted", "Create a virtual folder to organize your outputs"),
     )
-    if (!this.libraryPicker) grid.appendChild(create)
+    if (!this.libraryPicker && !nested) grid.appendChild(create)
     let matchCount = 0
-    const appendFolder = (id: string, name: string, outputs: any[], badge = "") => {
-      if (query && !`${name} ${badge}`.toLowerCase().includes(query)) return
+    const matches = (name: string, badge = "") => !query || `${name} ${badge}`.toLowerCase().includes(query)
+    const appendFolder = (id: string, name: string, outputs: any[], badge = "", summary?: string, match = matches(name, badge)) => {
+      if (!match) return
       matchCount += 1
       const button = element("button", "ss-library-folder-card")
       button.type = "button"
       button.dataset.action = "library-folder"
       button.dataset.folderId = id
       const preview = element("span", "ss-library-folder-preview")
-      const previewOutputs = id === "" ? outputs.slice(0, 4) : outputs.slice(0, 1)
+      const previewOutputs = id === "" || id === LIBRARY_EXPRESSIONS_GROUP ? outputs.slice(0, 4) : outputs.slice(0, 1)
       preview.dataset.collage = String(previewOutputs.length > 1)
       for (const output of previewOutputs) {
         if (!output?.url) continue
         const image = element("img")
+        image.loading = "lazy"
+        image.decoding = "async"
         image.src = output.url
         image.alt = ""
         preview.appendChild(image)
@@ -7824,31 +8450,68 @@ are removed when CSS is applied.</pre>
       const copy = element("span", "ss-library-folder-copy")
       copy.append(
         element("strong", "", name),
-        element("span", "ss-muted", `${outputs.length} image${outputs.length === 1 ? "" : "s"}`),
+        element("span", "ss-muted", summary ?? `${outputs.length} image${outputs.length === 1 ? "" : "s"}`),
       )
       button.append(preview, copy)
       grid.appendChild(button)
     }
-    appendFolder("", "All outputs", this.state.libraryOutputs, "All")
-    const assigned = new Set(
-      this.state.outputFolders
-        .filter((folder) => folder.id !== FAVORITES_FOLDER_ID)
-        .flatMap((folder) => folder.imageIds),
-    )
-    appendFolder("__unfiled__", "Unfiled", this.state.libraryOutputs.filter((output) => !assigned.has(String(output.id))), "Unfiled")
-    for (const folder of this.state.outputFolders) {
-      const outputs = folder.imageIds.flatMap((id) => {
-        const output = this.state.libraryOutputs.find((candidate) => String(candidate.id) === id)
-        return output ? [output] : []
-      })
-      const badge = folder.id === FAVORITES_FOLDER_ID ? "★ Favorites" : folder.binding ? "Character visuals" : ""
-      appendFolder(folder.id, folder.name, outputs, badge)
+    if (!nested) {
+      appendFolder("", "All outputs", this.state.libraryOutputs, "All")
+      const assigned = new Set(
+        this.state.outputFolders
+          .filter((folder) => folder.id !== FAVORITES_FOLDER_ID)
+          .flatMap((folder) => folder.imageIds),
+      )
+      appendFolder("__unfiled__", "Unfiled", this.state.libraryOutputs.filter((output) => !assigned.has(String(output.id))), "Unfiled")
+    }
+    // First occurrence wins, matching the previous Array.find semantics even
+    // if concurrent inventory changes caused a duplicated page entry.
+    const outputById = new Map<string, any>()
+    for (const output of this.state.libraryOutputs) {
+      const id = String(output.id)
+      if (!outputById.has(id)) outputById.set(id, output)
+    }
+    const expressionFolders = this.state.outputFolders.filter(folder => isManagedExpressionFolder(folder.id))
+    const outputsFor = (folder: OutputFolder) => folder.imageIds.flatMap((id) => {
+      const output = outputById.get(id)
+      return output ? [output] : []
+    })
+    if (!nested && expressionFolders.length && (matches("Expressions", "Cast") || expressionFolders.some(folder => matches(folder.name, "Expressions")))) {
+      // Shared sources can appear in several wardrobes and exported casts.
+      // Count each available image once, without rescanning the inventory.
+      const ids = new Set(expressionFolders.flatMap(folder => folder.imageIds))
+      const outputs = [...ids].flatMap(id => outputById.has(id) ? [outputById.get(id)] : [])
+      appendFolder(LIBRARY_EXPRESSIONS_GROUP, "Expressions", outputs, "Cast", `${expressionFolders.length} folder${expressionFolders.length === 1 ? "" : "s"} · ${outputs.length} image${outputs.length === 1 ? "" : "s"}`, true)
+    }
+    for (const folder of nested ? expressionFolders : this.state.outputFolders) {
+      if (!nested && isManagedExpressionFolder(folder.id)) continue
+      const badge = nested ? "Expressions" : folder.id === FAVORITES_FOLDER_ID ? "★ Favorites" : folder.binding ? "Character visuals" : ""
+      if (!matches(folder.name, badge) && !(nested && matches("Expressions", "Cast"))) continue
+      appendFolder(folder.id, folder.name, outputsFor(folder), badge, undefined, true)
     }
     if (query && matchCount === 0) grid.appendChild(element("div", "ss-empty ss-library-folder-empty", `No folders match “${query}”.`))
+    else if (nested && !matchCount) grid.appendChild(element("div", "ss-empty ss-library-folder-empty", "No expression folders yet."))
+  }
+
+  private updateLibraryInventoryStatus(): void {
+    const status = this.root.querySelector<HTMLElement>('[data-role="library-inventory-status"]')
+    if (status) status.textContent = this.libraryInventoryNotice || "Lumiverse-owned Swarm Studio images and virtual folders"
+  }
+
+  private failLibraryInventory(message: string): void {
+    window.cancelAnimationFrame(this.libraryInventoryFrame)
+    this.libraryInventoryFrame = 0
+    this.libraryInventoryRequestId = ""
+    this.libraryInventoryPending = null
+    this.libraryInventoryNotice = `${message}${this.libraryLoaded ? " Showing previous inventory." : " Reopen Library to retry."}`
+    if (!this.libraryLoaded) this.state.libraryOutputs = []
+    this.updateLibraryInventoryStatus()
+    this.renderOutputLibrary()
   }
 
   private renderOutputLibrary(): void {
-    const landing = this.libraryFolderId === "__landing__"
+    if (this.get<HTMLElement>('[data-role="output-library"]').hidden) return
+    const landing = isLibraryFolderLanding(this.libraryFolderId)
     const library = this.get<HTMLElement>('[data-role="output-library"]')
     const landingSurface = this.get<HTMLElement>('[data-role="library-folders"]')
     const folderSurface = this.get<HTMLElement>('[data-role="library-folder-view"]')
@@ -7859,23 +8522,32 @@ are removed when CSS is applied.</pre>
       this.updateLibrarySelectionControls()
       return
     }
-    this.renderVisualProfile()
+    if (this.root.querySelector<HTMLElement>('[data-role="library-visual-profile"]')?.hidden === false) this.renderVisualProfile()
     library.dataset.selectionMode = String(this.librarySelectionMode)
 
     const filtered = this.filteredLibraryOutputs()
+    const managed = isManagedExpressionFolder(this.libraryFolderId) && !this.libraryPicker
+    const usageWrap = this.get<HTMLElement>('[data-role="library-usage-wrap"]')
+    usageWrap.hidden = !managed
+    const usageSelect = this.get<HTMLSelectElement>('[data-role="library-usage"]')
+    usageSelect.value = this.libraryUsageFilter
+    this.get<HTMLElement>('[data-role="library-usage-hint"]').textContent = this.libraryUsageFilter === "all" ? "All saved Casts · known lineage" : this.libraryUsageFilter === "unused" ? "Unused in Cast, not a host-wide audit" : this.libraryUsageFilter === "original" ? "Retained sources and ancestors" : this.libraryUsageFilter === "cast" ? "Protected current references" : "Usage unavailable"
     const selectedFolder = this.state.outputFolders.find((folder) => folder.id === this.libraryFolderId)
+    if (selectedFolder?.binding && !this.libraryPicker) this.ensureConnectionDiscovery()
     const title = selectedFolder?.name || (this.libraryFolderId === "__unfiled__" ? "Unfiled" : "All outputs")
     const visualButton = this.get<HTMLButtonElement>('[data-role="library-visual-button"]')
     visualButton.hidden = !selectedFolder?.binding
+    visualButton.disabled = !this.libraryLoaded || Boolean(this.connectionRequestId && !this.connectionHydrated)
     const expressionButton = this.get<HTMLButtonElement>('[data-role="library-expression-button"]')
     expressionButton.hidden = !selectedFolder?.binding
-    expressionButton.disabled = !this.state.connection || !this.state.permissions.imageGen || !this.state.permissions.images
+    expressionButton.disabled = !this.libraryLoaded || !this.state.connection || (Boolean(this.connectionRequestId) && !this.connectionHydrated) || !this.state.permissions.imageGen || !this.state.permissions.images
     const deleteButton = this.get<HTMLButtonElement>('[data-role="library-delete-folder"]')
     deleteButton.hidden = !selectedFolder || selectedFolder.id === FAVORITES_FOLDER_ID
     deleteButton.title = selectedFolder ? `Delete ${selectedFolder.name}` : "Delete folder"
     deleteButton.setAttribute("aria-label", deleteButton.title)
     this.get<HTMLElement>('[data-role="library-title"]').textContent = title
     this.get<HTMLElement>('[data-role="library-breadcrumb-title"]').textContent = title
+    this.get<HTMLElement>('[data-role="library-folder-back-label"]').textContent = isManagedExpressionFolder(this.libraryFolderId) ? "Expressions" : "Folders"
     this.get<HTMLElement>('[data-role="library-count"]').textContent = `${filtered.length} image${filtered.length === 1 ? "" : "s"}`
     const kind = this.get<HTMLElement>('[data-role="library-folder-kind"]')
     kind.hidden = !selectedFolder?.binding && selectedFolder?.id !== FAVORITES_FOLDER_ID
@@ -7901,10 +8573,11 @@ are removed when CSS is applied.</pre>
     this.get<HTMLButtonElement>('[data-action="library-next"]').disabled = this.libraryPage >= displayedPages - 1
     const grid = this.get<HTMLElement>('[data-role="library-grid"]')
     grid.replaceChildren()
-    const page = this.libraryPageOutputs()
+    const pageSize = this.currentLibraryPageSize()
+    const page = filtered.slice(this.libraryPage * pageSize, (this.libraryPage + 1) * pageSize)
     if (!page.length) {
       const query = this.get<HTMLInputElement>('[data-role="library-search"]').value.trim()
-      grid.appendChild(element("div", "ss-empty", query ? "No outputs match those keywords." : "No outputs in this folder yet."))
+      grid.appendChild(element("div", "ss-empty", query ? "No outputs match those keywords." : managed && this.libraryUsageFilter !== "all" ? "No images match this usage filter." : "No outputs in this folder yet."))
       this.updateLibrarySelectionControls()
       return
     }
@@ -7920,6 +8593,8 @@ are removed when CSS is applied.</pre>
       checkLabel.appendChild(check)
       const open = element("button", "ss-library-output-button")
       const image = element("img")
+      image.loading = "lazy"
+      image.decoding = "async"
       image.src = output.url
       image.alt = output.original_filename || "Generated output"
       open.appendChild(image)
@@ -7940,6 +8615,13 @@ are removed when CSS is applied.</pre>
         favorite.setAttribute("aria-label", "Favorite")
         favorite.innerHTML = STAR_ICON
         card.appendChild(favorite)
+      }
+      if (managed) {
+        const usage = libraryCastUsage(output)
+        const badge = element("span", "ss-library-usage-tag", LIBRARY_CAST_USAGE[usage].label)
+        badge.dataset.usage = usage
+        card.title = LIBRARY_CAST_USAGE[usage].hint
+        card.appendChild(badge)
       }
       grid.appendChild(card)
     }
@@ -8107,7 +8789,7 @@ are removed when CSS is applied.</pre>
   }
 
   private generate(edit?: StudioInpaintEdit, sourceImage?: CurrentImage, inline = false): void {
-    if (this.generating || !this.state.connection) return
+    if (this.generating || !this.state.connection || (this.connectionRequestId && !this.connectionHydrated)) return
     const manualRefs=!edit&&!inline?this.manualAnimaRefs.filter((v):v is StudioExpressionImage=>Boolean(v)):[]
     if(manualRefs.length&&(this.manualAnimaBusy||(manualRefs.length===2&&!this.manualAnimaPair))){this.setRunStatus("Wait for the reference composite or reselect the images.",true);return}
     if(manualRefs.length&&this.state.initImage){this.setRunStatus("Manual Anima references are for text-to-image. Use Finalize for reference-assisted img2img.",true);return}
@@ -8159,6 +8841,7 @@ are removed when CSS is applied.</pre>
     }
     const resolved = edit ? { prompt, negativePrompt, presets: [] } : this.resolvedPrompts()
     this.pendingGeneration = {
+      renderStyle: edit ? undefined : this.currentStyleReceipt(),
       prompt,
       negativePrompt,
       resolvedPrompt: resolved.prompt,
@@ -8207,6 +8890,7 @@ are removed when CSS is applied.</pre>
       },
       recordHints: {
         styleId: this.activeRenderStyleId,
+        renderStyle: edit ? undefined : this.currentStyleReceipt(),
         resolvedPrompt: resolved.prompt,
         resolvedNegativePrompt: resolved.negativePrompt,
         presets: resolved.presets,
@@ -8228,7 +8912,7 @@ are removed when CSS is applied.</pre>
 
   private setGenerating(value: boolean): void {
     for (const button of this.root.querySelectorAll<HTMLButtonElement>(".ss-generate")) {
-      button.disabled = !value && (!this.state.connection || !this.state.permissions.imageGen)
+      button.disabled = !value && (!this.state.connection || !this.state.permissions.imageGen || (Boolean(this.connectionRequestId) && !this.connectionHydrated))
       button.dataset.action = value ? "interrupt-generation" : "generate"
       button.textContent = value ? "Interrupt generation" : "Generate image"
       button.classList.toggle("ss-button-danger", value)
@@ -8246,7 +8930,7 @@ are removed when CSS is applied.</pre>
     this.get<HTMLElement>('[data-role="preview-loading"]').hidden = !value
   }
 
-  private updateGenerationProgress(step: number, totalSteps: number): void {
+  private updateGenerationProgress(step: number, totalSteps: number, phase = ""): void {
     const requestedSteps = Number(this.pendingGeneration?.parameters?.steps)
     const resolvedTotal = Number.isFinite(totalSteps) && totalSteps > 0
       ? totalSteps
@@ -8262,7 +8946,7 @@ are removed when CSS is applied.</pre>
       progress.style.setProperty("--ss-progress", `${percentage}%`)
       const label = progress.querySelector<HTMLElement>('[data-role="progress-label"]')
       if (label) {
-        label.textContent = hasTotal
+        label.textContent = phase ? `${hasTotal ? `${percentage}% · ` : ""}${phase}` : hasTotal
           ? `${percentage}% · ${Math.round(safeStep)} / ${Math.round(resolvedTotal)}`
           : "Preparing generation…"
       }
@@ -8497,7 +9181,7 @@ are removed when CSS is applied.</pre>
   }
 
   private updateAppendControls(): void {
-    const canEditOutput = Boolean(this.state.currentImage?.id && this.state.connection && this.state.permissions.imageGen && this.state.permissions.images)
+    const canEditOutput = Boolean(this.state.currentImage?.id && this.state.connection && this.state.permissions.imageGen && this.state.permissions.images && this.connectionHydrated)
     for(const button of this.root.querySelectorAll<HTMLButtonElement>('[data-action="edit-artwork"], [data-action="finalize-artwork"]'))button.disabled=!this.state.currentImage?.id||!this.state.permissions.images
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-action="edit-region"], [data-action="upscale-output"]')) {
       button.disabled = !canEditOutput || (button.dataset.action === "upscale-output" && Boolean(this.upscaleRequestId))

@@ -1,7 +1,7 @@
 // Shared, bounded recipe model. No embedded images, credentials, or raw provider overrides.
 type FinalizeKind = "refine" | "upscale" | "detail" | "cutout" | "despill"
 interface FinalizeStage { kind:FinalizeKind; enabled:boolean; creativity:number; steps:number; cfg:number; scale:number; seed:number; reference:boolean; guidance:number; end:number; model:string; detector:string; detailGuide:number; detailMax:number; detailThreshold:number; detailDilation:number; detailCrop:number; detailFeather:number; detailCycles:number; detailPrompt:string; detailNegative:string; channel:"green"|"blue"; strength:number }
-interface FinalizeRecipe { name:string; stages:FinalizeStage[] }
+interface FinalizeRecipe { name:string; stages:FinalizeStage[]; optimizeWebp?:boolean }
 const FINALIZE_LABELS:Record<FinalizeKind,string>={refine:"Refinement",upscale:"AI upscale",detail:"Detailer",cutout:"Background removal",despill:"Despill"}
 function finalizeNumber(value:unknown,fallback:number,min:number,max:number):number {const n=typeof value==="number"?value:typeof value==="string"&&value.trim()?Number(value):NaN;return Number.isFinite(n)?Math.max(min,Math.min(max,n)):fallback}
 function finalizeStage(raw:unknown):FinalizeStage {
@@ -12,8 +12,21 @@ function finalizeStage(raw:unknown):FinalizeStage {
 function finalizeRecipe(raw:unknown):FinalizeRecipe {
   const v=raw&&typeof raw==="object"?raw as Record<string,unknown>:{}
   if(!Array.isArray(v.stages)||!v.stages.length||v.stages.length>8)throw new Error("Choose between one and eight stages.")
-  return {name:typeof v.name==="string"?v.name.trim().slice(0,80)||"Untitled":"Untitled",stages:v.stages.map(finalizeStage)}
+  return {name:typeof v.name==="string"?v.name.trim().slice(0,80)||"Untitled":"Untitled",stages:v.stages.map(finalizeStage),...(v.optimizeWebp===true?{optimizeWebp:true}:{})}
 }
+// Automatic chains cannot delegate a stage to an open browser canvas. Fail
+// before rendering any stages rather than silently skipping a saved step.
+function automaticFinalizeStages(recipe:FinalizeRecipe):FinalizeStage[] {
+  const stages=recipe.stages.filter(stage=>stage.enabled)
+  if(!stages.length)throw new Error("The recipe has no enabled stages.")
+  if(stages.some(stage=>stage.kind==="despill"))throw new Error("Despill requires the manual Finalize workspace.")
+  for(const stage of stages){
+    if(stage.kind==="upscale"&&(!stage.model||![1,2,3,4].includes(stage.scale)))throw new Error("Choose an upscaler and an integer 1–4× factor in the recipe.")
+    if(stage.kind==="detail"&&(!stage.detector||stage.detailGuide>stage.detailMax))throw new Error("Choose a detector and valid crop sizes in the recipe.")
+  }
+  return stages
+}
+function inlineFinalizeRecipeName(value:unknown):string{return typeof value==="string"?value.trim().slice(0,80):""}
 function finalizeComparison(stage:FinalizeStage,field:"creativity"|"guidance"|"end"|"steps"|"cfg",values:number[]):FinalizeStage[]{
   if(stage.kind!=="refine"||values.length<2||values.length>4||values.some(v=>!Number.isFinite(v)))throw new Error("Compare two to four refinement values.")
   if((field==="guidance"||field==="end")&&!stage.reference)throw new Error("Enable reference conditioning before comparing reference settings.")

@@ -1,5 +1,25 @@
 type StudioCastPresentation = "story" | "sticker" | "portrait" | (string & {})
-interface StudioCastBackground { key: string; name: string; id: string; aliases: string[] }
+const CAST_LOCATION_VARIANTS = ["daylight","dawn","golden-hour","moonlight","overcast","rain","snow","fog"] as const
+type CastLocationVariant = typeof CAST_LOCATION_VARIANTS[number]
+interface StudioCastBackground { key: string; name: string; id: string; aliases: string[]; variants?: Partial<Record<CastLocationVariant,string>> }
+function castLocationVariant(value:unknown):CastLocationVariant|undefined {
+ return CAST_LOCATION_VARIANTS.find(key=>key===value)
+}
+function cleanCastLocationVariants(value:unknown):Partial<Record<CastLocationVariant,string>> {
+ const raw=recipeRecord(value),result:Partial<Record<CastLocationVariant,string>>={}
+ for(const key of CAST_LOCATION_VARIANTS){const id=castKey(raw[key]);if(id)result[key]=id}
+ return result
+}
+function castLocationImageIds(bg:StudioCastBackground):string[]{return [...new Set([bg.id,...Object.values(bg.variants||{})])]}
+// Weather artwork takes precedence over lighting artwork. Only a matching
+// lighting image suppresses grading; weather can still receive a lighting cue.
+function castLocationImage(bg:StudioCastBackground|undefined,lighting:unknown,weather:unknown):{id:string;nativeLighting:boolean;condition?:CastLocationVariant}|undefined {
+ if(!bg)return undefined
+ const wet=castLocationVariant(weather),light=castLocationVariant(lighting)
+ if(wet&&["rain","snow","fog"].includes(wet)&&bg.variants?.[wet])return {id:bg.variants[wet]!,nativeLighting:false,condition:wet}
+ if(light&&!["rain","snow","fog"].includes(light)&&bg.variants?.[light])return {id:bg.variants[light]!,nativeLighting:true,condition:light}
+ return {id:bg.id,nativeLighting:false}
+}
 interface CastGenesisSettings {
   enabled: boolean
   pipeline: "basics" | "full"
@@ -47,11 +67,12 @@ function castRecipeGeneration(recipe:CastRenderRecipe):StudioExpressionGeneratio
 function castRecipeTriggers(recipe:CastRenderRecipe|undefined):string {
   return [...new Set((recipe?.stack||[]).filter(item=>item.enabled&&item.useTrigger&&item.trigger).map(item=>item.trigger!))].join(", ")
 }
-type CastAtmosphereKey = "none" | "dawn" | "golden-hour" | "moonlight" | "overcast" | "rose" | "dream" | "memory" | "tension" | "custom"
+type CastAtmosphereKey = "none" | "daylight" | "dawn" | "golden-hour" | "moonlight" | "overcast" | "rose" | "dream" | "memory" | "tension" | "custom"
 interface CastAtmosphereSettings { enabled:boolean; intensity:number; actor:number; transitions:boolean; animations:boolean; colorA:string; colorB:string }
 interface CastAtmospherePalette { key:CastAtmosphereKey; name:string; a:string; b:string; brightness:number; sceneBrightness:number; contrast:number; saturation:number; sepia:number; hue:number }
 const CAST_ATMOSPHERES:readonly CastAtmospherePalette[] = [
  {key:"none",name:"Original",a:"#ffffff",b:"#ffffff",brightness:1,sceneBrightness:1,contrast:1,saturation:1,sepia:0,hue:0},
+ {key:"daylight",name:"Daylight",a:"#ffffff",b:"#ffffff",brightness:1,sceneBrightness:1,contrast:1,saturation:1,sepia:0,hue:0},
  {key:"dawn",name:"First light",a:"#ffbd94",b:"#a087c9",brightness:1.08,sceneBrightness:1.18,contrast:1.04,saturation:.94,sepia:.16,hue:-6},
  {key:"golden-hour",name:"Golden hour",a:"#ef9e45",b:"#734152",brightness:.98,sceneBrightness:1.06,contrast:1.13,saturation:1.08,sepia:.28,hue:-8},
  {key:"moonlight",name:"Moonlight",a:"#5068bc",b:"#19253e",brightness:.72,sceneBrightness:0.49,contrast:1.23,saturation:.8,sepia:.04,hue:8},
@@ -73,14 +94,14 @@ function castAtmosphereKey(value:unknown):CastAtmosphereKey|"" {
 }
 // A container-independent description: only trusted palette values, clamped
 // percentages and numeric filter coefficients become CSS. No authored CSS.
-function castAtmosphereVisual(key:unknown,settings:unknown):{key:CastAtmosphereKey;css:string;transitions:boolean;animations:boolean}|null {
+function castAtmosphereVisual(key:unknown,settings:unknown,nativeLighting=false):{key:CastAtmosphereKey;css:string;transitions:boolean;animations:boolean}|null {
  const prefs=cleanCastAtmosphereSettings(settings),palette=CAST_ATMOSPHERES.find(item=>item.key===castAtmosphereKey(key))
  if(!prefs.enabled||!palette||palette.key==="none"||prefs.intensity===0)return null
  const a=palette.key==="custom"?prefs.colorA:palette.a,b=palette.key==="custom"?prefs.colorB:palette.b
  const t=prefs.intensity/100,actor=t*prefs.actor/100,round=(n:number)=>Number(n.toFixed(4))
  const mix=(color:string,p:number)=>`color-mix(in srgb,${color} ${round(p*t)}%,transparent)`
  const css=`--cast-atmosphere-wash:linear-gradient(145deg,${mix(a,38)} 0%,${mix(a,10)} 48%,${mix(b,46)} 100%),linear-gradient(0deg,${mix(b,16)},${mix(a,8)});--cast-atmosphere-scene:brightness(${round(1+(palette.sceneBrightness-1)*t)}) contrast(${round(1+(palette.contrast-1)*t)}) saturate(${round(1+(palette.saturation-1)*t)});--cast-atmosphere-actor:brightness(${round(1+(palette.brightness-1)*actor)}) saturate(${round(1+(palette.saturation-1)*actor)}) sepia(${round(palette.sepia*actor)}) hue-rotate(${round(palette.hue*actor)}deg) contrast(${round(1+(palette.contrast-1)*actor*.65)});`
- return {key:palette.key,css,transitions:prefs.transitions,animations:prefs.animations}
+ return {key:palette.key,css:css+(nativeLighting||palette.key==="daylight"?"--cast-atmosphere-wash:linear-gradient(transparent,transparent);--cast-atmosphere-scene:brightness(1);":""),transitions:prefs.transitions,animations:prefs.animations}
 }
 
 interface StudioCastGroup {
@@ -222,7 +243,9 @@ function cleanCastBackgrounds(value: unknown): StudioCastBackground[] {
   for (const item of items) {
     const key=castKey(item?.key).toLowerCase(), id=castKey(item?.id)
     if (!key || key === "none" || !id || result.some(bg=>bg.key===key)) continue
-    result.push({key,id,name:String(item.name||key).slice(0,80),aliases:[]})
+    const variants=cleanCastLocationVariants(item.variants)
+    for(const condition of CAST_LOCATION_VARIANTS)if(variants[condition]===id)delete variants[condition]
+    result.push({key,id,name:String(item.name||key).slice(0,80),aliases:[],...(Object.keys(variants).length?{variants}:{})})
   }
   const reserved=new Set(result.map(bg=>bg.key))
   for (const bg of result) {
@@ -666,6 +689,7 @@ function castBackgroundRequests(content: string): {groupId:string; key:string; p
   return result
 }
 function stripCastBackgroundRequests(content:string, hideIncomplete=false):string {
+  if(!/<swarm-background=/i.test(content))return content
   return content.split(/(```[\s\S]*?```|`[^`\n]*`|<!--[\s\S]*?-->|<payload>[\s\S]*?<\/payload>|<swarm-cast=[\s\S]*?<\/swarm-cast>)/gi).map((part,index)=>{
     if(index%2)return part
     let cursor=0,result=""
@@ -677,7 +701,7 @@ function stripCastBackgroundRequests(content:string, hideIncomplete=false):strin
 }
 function castRenderIslands(content: string): string {
   content = stripCastBackgroundRequests(content,true)
-  if (!content || !/<(?:swarm-cast|\/swarm-cast)/i.test(content)) return content
+  if (!content || !/(?:<|&lt;)(?:swarm-cast|\/swarm-cast)/i.test(content)) return content
   const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!))
   let count = 0
   return content.split(/(```[\s\S]*?```|`[^`\n]*`|<!--[\s\S]*?-->|<payload>[\s\S]*?<\/payload>)/g).map((part, index) => {
@@ -737,7 +761,7 @@ function castLiteralPart(content: string): string {
   return result + content.slice(cursor)
 }
 
-function renderCastTags(content: string, library: StudioCastLibrary, escape: (value: string) => string): string {
+function renderCastTags(content: string, library: StudioCastLibrary, escape: (value: string) => string, weather=""): string {
   const assets = new Map<string, { member: StudioCastMember; image: { id: string }; label: string }>()
   const ambiguous = new Set<string>()
   for (const member of castMembers(library)) for (const [label, image] of Object.entries(member.images)) {
@@ -764,11 +788,12 @@ function renderCastTags(content: string, library: StudioCastLibrary, escape: (va
     const caption = escape(`${member.name} · ${label}`), src = `/api/v1/images/${encodeURIComponent(image.id)}`
     const side = member.presentationSide
     const group=library.groups.find(item=>item.id===member.groupId)
-    const background=backgroundKey==="none" ? undefined : group?.backgrounds.find(bg=>bg.key===backgroundKey||bg.aliases.includes(backgroundKey)) || group?.backgrounds.find(bg=>bg.key===group.defaultBackground)
+    const location=backgroundKey==="none" ? undefined : group?.backgrounds.find(bg=>bg.key===backgroundKey||bg.aliases.includes(backgroundKey)) || group?.backgrounds.find(bg=>bg.key===group.defaultBackground)
+    const visual=castAtmosphereVisual(atmosphereKey,group?.atmosphere),resolved=castLocationImage(location,visual?.key,weather),background=location&&resolved?{...location,id:resolved.id}:location
     const outfit=member.wardrobes?(wardrobeKey?castWardrobes(member).find(row=>row.key===wardrobeKey):castWardrobeForAsset(member,asset.label)?.wardrobe||castWardrobes(member)[0]):undefined
     const defaultImage=outfit?member.images[outfit.slots[outfit.defaultExpression]]:member.images[member.defaultExpression]||member.images.neutral
     const defaultSrc=defaultImage?`/api/v1/images/${encodeURIComponent(defaultImage.id)}`:src
-    const named = castPresentationTemplate(style, {key, src, defaultSrc, background, name:member.name, label, side, atmosphere:castAtmosphereVisual(atmosphereKey,group?.atmosphere), dialogue:captured.dialogue?escape(castDialogue(captured.dialogue)):"", color:captured.color, crop:member.crop},escape)
+    const named = castPresentationTemplate(style, {key, src, defaultSrc, background, name:member.name, label, side, atmosphere:castAtmosphereVisual(atmosphereKey,group?.atmosphere,resolved?.nativeLighting), dialogue:captured.dialogue?escape(castDialogue(captured.dialogue)):"", color:captured.color, crop:member.crop},escape)
     if(named) return prefix + named
     const cropped = style !== "portrait" && member.crop.enabled
     const imageMarkup = `<img src="${src}" alt="${caption}" loading="lazy" style="display:block;width:100%;height:100%;object-fit:${cropped ? "cover" : "contain"};${cropped ? `object-position:${member.crop.x}% ${member.crop.y}%;transform-origin:${member.crop.x}% ${member.crop.y}%;transform:scale(${member.crop.zoom});` : ""}">`

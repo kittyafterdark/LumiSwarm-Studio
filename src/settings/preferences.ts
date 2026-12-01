@@ -28,6 +28,9 @@ function defaultStudioAppearance(): StudioAppearance {
 
 function defaultStudioBehavior(): StudioBehavior {
   return {
+    skipSwarmSave: false,
+    autoOptimize: false,
+    webpQuality: 95,
     completionToast: false,
     widgetEnabled: true,
     mobileQuickCreate: false,
@@ -41,6 +44,8 @@ function defaultStudioBehavior(): StudioBehavior {
     stripUserOnlyLoraStack: false,
     autoPrintCharacterPositive: false,
     autoFinalizeInline: false,
+    inlineFinalizeRecipe: "",
+    liveInlinePreviews: true,
     deleteExpressionDrafts: false,
     inlineImageScale: 100,
     requiredImageMin: 0,
@@ -68,6 +73,9 @@ function storedStudioBehavior(): StudioBehavior {
     const parsed = JSON.parse(window.localStorage.getItem(BEHAVIOR_STORAGE_KEY) || "{}")
     const imageRange = normalizeRequiredImageRange(parsed?.requiredImageMin, parsed?.requiredImageMax)
     return {
+      skipSwarmSave: parsed?.skipSwarmSave === true,
+      autoOptimize: parsed?.autoOptimize === true,
+      webpQuality: Number.isInteger(parsed?.webpQuality) && parsed.webpQuality>=70 && parsed.webpQuality<=100 ? parsed.webpQuality : 95,
       completionToast: parsed?.completionToast === true,
       widgetEnabled: parsed?.widgetEnabled !== false,
       mobileQuickCreate: parsed?.mobileQuickCreate === true,
@@ -83,6 +91,8 @@ function storedStudioBehavior(): StudioBehavior {
       stripUserOnlyLoraStack: parsed?.stripUserOnlyLoraStack === true,
       autoPrintCharacterPositive: parsed?.autoPrintCharacterPositive === true,
       autoFinalizeInline: parsed?.autoFinalizeInline === true,
+      inlineFinalizeRecipe: inlineFinalizeRecipeName(parsed?.inlineFinalizeRecipe),
+      liveInlinePreviews: parsed?.liveInlinePreviews !== false,
       deleteExpressionDrafts: parsed?.deleteExpressionDrafts === true,
       inlineImageScale: parsed?.inlineImageScale === 75 || parsed?.inlineImageScale === 50
         ? parsed.inlineImageScale

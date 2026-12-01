@@ -1,0 +1,16 @@
+"""Compiled Generation settings: recipe selection, unavailable stages and persistence."""
+import os
+from pathlib import Path
+from playwright.sync_api import sync_playwright,expect
+ROOT=Path(__file__).resolve().parents[1]
+JS=(ROOT/'dist/frontend.js').read_text().rsplit('export {',1)[0].replace('export function ','function ')+'\nwindow.T={StudioController,defaultStudioBehavior,storedStudioBehavior,persistStudioBehavior,STYLES};'
+with sync_playwright() as p:
+ browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
+ for width in (1440,390,320):
+  page=browser.new_page(viewport={'width':width,'height':850},has_touch=width<=720);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+  page.set_content('<main id="root" style="height:100dvh"></main>');page.evaluate('''()=>{const store=new Map();Object.defineProperty(window,'localStorage',{value:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)}})}''');page.add_script_tag(content=JS)
+  page.evaluate('''()=>{const style=document.createElement('style');style.textContent=T.STYLES;document.head.append(style);window.calls=[];window.recipes=[{name:'Polish <safe>',stages:[{kind:'refine',steps:45},{kind:'upscale',model:'fixture.pth',scale:2}]},{name:'Local pixels',stages:[{kind:'refine'},{kind:'despill'}]},{name:'Disabled',stages:[{kind:'refine',enabled:false}]}];window.studio=new T.StudioController({sendToBackend(m){calls.push(m);if(m.type==='finalize_recipes')setTimeout(()=>studio.onMessage({type:'postproduction_result',requestId:m.requestId,data:recipes}),0)}},{root:document.querySelector('#root')},()=>{},()=>{},T.storedStudioBehavior(),next=>{T.persistStudioBehavior(next);studio.setBehavior(next)})}''')
+  page.locator('[data-action="toggle-config"]').click();page.locator('[data-settings-tab="generation"]').click();field=page.locator('[data-role="inline-finalize-recipe"]');summary=page.locator('[data-role="inline-finalize-recipe-summary"]');expect(field.locator('option')).to_have_count(4);expect(field).to_have_value('');assert field.locator('option[value="Local pixels"]').evaluate('e=>e.disabled');assert field.locator('option[value="Disabled"]').evaluate('e=>e.disabled');field.select_option('Polish <safe>');expect(summary).to_contain_text('Refinement → AI upscale');assert page.evaluate('T.storedStudioBehavior().inlineFinalizeRecipe')=='Polish <safe>'
+  page.evaluate('recipes=[]');page.locator('[data-settings-tab="general"]').click();page.locator('[data-settings-tab="generation"]').click();expect(field.locator('option')).to_have_count(2);expect(field).to_have_value('Polish <safe>');expect(summary).to_contain_text('unavailable');field.select_option('');expect(summary).to_contain_text('saved AI Upscale');assert page.evaluate('T.storedStudioBehavior().inlineFinalizeRecipe')=='';assert not errors,errors
+  assert not page.evaluate('calls.some(m=>["generate","finalize_stage"].includes(m.type))');print(f'PASS Inline Finalize settings {width}px: legacy default, saved recipe, disabled local stages, missing recipe, persistence',flush=True);page.close()
+ browser.close()

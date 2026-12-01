@@ -121,7 +121,7 @@ class StudioCastNarrative {
     // the saved Cast flag or how legacy explicit packet moods are rendered.
     if(direction?.lightingDirected&&group)scoped={...scoped,groups:scoped.groups.map(item=>item.id===group.id?{...item,atmosphere:{...cleanCastAtmosphereSettings(item.atmosphere),enabled:true}}:item)}
     const packet=`<swarm-cast=${key}${wardrobe&&!selected?` wardrobe=${wardrobe}`:""}${effectiveBackground?` background=${effectiveBackground}`:""}${atmosphere?` atmosphere=${atmosphere}`:""}>${body}</swarm-cast>`
-    const html=renderCastTags(packet,scoped,castEscapeIsland)
+    const html=renderCastTags(packet,scoped,castEscapeIsland,direction?.weather||"")
     return html===packet?"":html
   }
   private paintCardGeometry(content:HTMLElement,override?:CastCardOverride):void {
@@ -268,10 +268,11 @@ class StudioCastNarrative {
       resize.hidden=tool==="crop";outline.dataset.selection=selection;outline.dataset.anchor="left"
     }
     const fit=()=>{
-      const available=Math.max(1,viewport.clientWidth-32),height=Math.max(1,viewport.clientHeight-32),w=originalWidth
+      const inset=mobile()?12:32
+      const available=Math.max(1,viewport.clientWidth-inset),height=Math.max(1,viewport.clientHeight-inset),w=mobile()?Math.min(originalWidth,available):originalWidth
       stageHost.style.width=`${w}px`
       const naturalHeight=Math.max(1,stageHost.offsetHeight)
-      const zoom=Math.min(1,available/w,Math.max(.40,height/naturalHeight))
+      const zoom=Math.min(1,available/w,Math.max(mobile()?.72:.40,height/naturalHeight))
       stage.style.width=`${w*zoom}px`;stageHost.style.zoom=String(zoom);positionOutline();syncWidth()
     }
     const dirtyMember=()=>JSON.stringify(castMemberPreferenceDiff(draft,member))!==JSON.stringify(savedPref||{})
@@ -678,9 +679,11 @@ class StudioCastNarrative {
     // cards, even when the later cards' packet identities do not change.
     this.observer=new MutationObserver(records=>{
       const selector="[data-ss-cast-slot],[data-ss-stage-cue]"
-      if(records.some(record=>[...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1 && ((node as Element).matches?.(selector) || (node as Element).querySelector?.(selector)))))this.schedule()
+      if(records.some(record=>record.type==="attributes" || [...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1 && ((node as Element).matches?.(selector) || (node as Element).querySelector?.(selector)))))this.schedule()
     })
-    this.observer.observe(document.body,{subtree:true,childList:true})
+    // React can reuse a placeholder and update only its packet attributes.
+    // Observe only our exact source markers, never general host UI attributes.
+    this.observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:["data-ss-cast-slot","data-ss-cast-key","data-ss-cast-packet","data-ss-cast-index","data-ss-cast-wardrobe","data-ss-cast-background","data-ss-cast-atmosphere","data-ss-cast-requested-expression","data-ss-stage-cue"]})
     document.addEventListener("contextmenu",this.onQuickContext,true)
     document.addEventListener("pointerdown",this.closeQuickOnPointer,true)
     document.addEventListener("keydown",this.closeQuickOnKey,true)
@@ -696,14 +699,19 @@ class StudioCastNarrative {
     if(this.cardSave){window.clearTimeout(this.cardSave.timer);this.cardSave=null}
     this.clearCardLoad();this.cardLoadError="";this.cardLoaded=false;this.cardOverrides=Object.create(null);this.memberPreferences=Object.create(null)
     this.chatId=String(this.ctx.getActiveChat?.()?.chatId||"")
-    this.library=cleanCastLibrary(null);this.librarySignature=""
+    // An explicit chat binding in the account-local library can paint immediately.
+    // An unbound chat must wait for the authoritative default.
+    if(!Object.prototype.hasOwnProperty.call(this.library.chatGroups,this.chatId)){
+      this.library=cleanCastLibrary(null);this.librarySignature=""
+    }
+    this.libraryRevision++
     this.loadId=createRequestId()
-    this.ctx.sendToBackend({type:"load_cast_library",requestId:this.loadId})
+    this.ctx.sendToBackend({type:"load_cast_library",requestId:this.loadId,presentationOnly:true})
     if(castKey(this.chatId))this.requestCardOverrides(0)
     this.schedule()
   }
-  theaterScene(chatId:string,key:string):{id:string;url:string;key:string;name:string}|undefined {
-    const library=castLibraryForChat(this.library,chatId),bg=library.groups.find(g=>g.id===library.activeGroupId)?.backgrounds.find(b=>b.key===key||b.aliases.includes(key));return bg?{id:bg.id,key:bg.key,name:bg.name,url:`/api/v1/images/${encodeURIComponent(bg.id)}`}:undefined
+  theaterScene(chatId:string,key:string):{id:string;url:string;key:string;name:string;variants?:StudioCastBackground["variants"]}|undefined {
+    const library=castLibraryForChat(this.library,chatId),rows=library.groups.find(g=>g.id===library.activeGroupId)?.backgrounds||[],bg=rows.find(b=>b.key===key||b.aliases.includes(key))||rows.find(b=>b.id===key)||rows.find(b=>castLocationImageIds(b).includes(key));return bg?{id:bg.id,key:bg.key,name:bg.name,variants:bg.variants,url:`/api/v1/images/${encodeURIComponent(bg.id)}`}:undefined
   }
   theaterAtmosphere(chatId:string):CastAtmosphereSettings {
     const library=castLibraryForChat(this.library,chatId);return cleanCastAtmosphereSettings(library.groups.find(group=>group.id===library.activeGroupId)?.atmosphere)
@@ -720,6 +728,7 @@ class StudioCastNarrative {
     this.frame=requestAnimationFrame(()=>{this.queued=false;this.frame=0;if(!this.disposed)this.hydrate()})
   }
   private hydrate():void{
+    if(String(this.ctx.getActiveChat?.()?.chatId||"")!==this.chatId){this.reload();return}
     const group=castLibraryForChat(this.library,this.chatId)
     const recent=this.recentCardMessages()
     const localRecent=recent.filter((m:any)=>!m.chat_id||m.chat_id===this.chatId)
@@ -735,6 +744,7 @@ class StudioCastNarrative {
     for(const messageId of order){
       const message=meta.get(messageId),element=mounted.get(messageId)
       if(!element){if(message?.is_user===false&&typeof message.content==='string')stageSceneHistory(direction,message.content);else if(!message||message.is_user!==true)direction=stageSceneState();continue}
+      if(!element.querySelector("[data-ss-cast-slot='1'],span[data-ss-stage-cue]"))continue
       const swipe=message?.swipe_id
       const source=theaterContentRoot(element)||element
       for(const host of source.querySelectorAll<HTMLElement>("[data-ss-cast-slot='1'],span[data-ss-stage-cue]")){
@@ -743,19 +753,20 @@ class StudioCastNarrative {
         this.stageDirections.set(host,{...direction})
         const key=host.dataset.ssCastKey||"",data=host.dataset.ssCastPacket||""
         if(!/^[\p{L}\p{N}_-]{1,130}$/u.test(key)||!data)continue
-        const body=castDecodeIsland(data)
-        if(!body)continue
         const explicitBackground=castKey(host.dataset.ssCastBackground)||""
         const background=explicitBackground||(direction.sceneDirected?direction.scene:"")
+        // Check exact inputs before decoding, hashing and resolving members.
+        // Direction is advanced even for unchanged slots above.
+        const signature=JSON.stringify([this.chatId,messageId,swipe,host.dataset.ssCastIndex,key,data,explicitBackground,background,host.dataset.ssCastWardrobe,host.dataset.ssCastRequestedExpression,host.dataset.ssCastAtmosphere,direction.lightingDirected?direction.lighting:"",direction.weather,direction.sceneDirected,this.libraryRevision,group.activeGroupId])
+        const previous=this.mounts.get(host)
+        if(previous?.signature===signature)continue
+        if(!castDecodeIsland(data))continue
         const identity=this.cardIdentity(host,messageId,swipe),candidate=this.cardOverrides[identity]
         const member=this.cardMember(key.toLowerCase(),group,castKey(host.dataset.ssCastWardrobe))
         const local=candidate?.memberId===member?.id?candidate:undefined
         const preference=member?this.memberPreferences[member.id]:undefined
         const override=member&&preference?castMemberCardGeometry(member.id,preference,local?.expression):local
         const scoped=member?this.preferredLibrary(group,member.id,preference):group
-        const signature=key+"|"+data+"|"+background+"|"+(host.dataset.ssCastAtmosphere||"")+"|"+(direction.lightingDirected?direction.lighting:"")+"|"+direction.sceneDirected+"|"+this.libraryRevision+"|"+group.activeGroupId+"|"+identity
-        const previous=this.mounts.get(host)
-        if(previous?.signature===signature)continue
         const html=this.renderCard(host,scoped,override)
         // No image in library? Keep the native fallback quotation readable.
         if(!html){
@@ -777,7 +788,10 @@ class StudioCastNarrative {
           if(!explicitBackground&&direction.sceneDirected)hydratedCard.dataset.castStageInheritedScene=direction.scene
           else delete hydratedCard.dataset.castStageInheritedScene
           // Explicit scenery survives even if the chosen card is not a scene template.
-          if(background&&background!=="none"){const castGroup=scoped.groups.find(item=>item.id===member.groupId);const bg=castGroup?.backgrounds.find(item=>item.key===background||item.aliases.includes(background))||(explicitBackground?castGroup?.backgrounds.find(item=>item.key===castGroup.defaultBackground):undefined);if(bg){hydratedCard.dataset.castSceneId=bg.id;hydratedCard.dataset.castSceneUrl=`/api/v1/images/${encodeURIComponent(bg.id)}`}}
+          if(background!=="none"){
+            const castGroup=scoped.groups.find(item=>item.id===member.groupId),bg=castGroup?.backgrounds.find(item=>item.key===background||item.aliases.includes(background))||((explicitBackground||!background)?castGroup?.backgrounds.find(item=>item.key===castGroup.defaultBackground):undefined)
+            if(bg&&(background||bg.variants&&hydratedCard.style.getPropertyValue("--cast-world"))){hydratedCard.dataset.castSceneId=bg.id;hydratedCard.dataset.castSceneUrl=`/api/v1/images/${encodeURIComponent(bg.id)}`;if(bg.variants)hydratedCard.dataset.castLocationBase=hydratedCard.dataset.castSceneUrl}
+          }
         }
         // Lazy image loading keeps a many-expression message inexpensive.
         for(const image of content.querySelectorAll<HTMLImageElement>("img")){image.loading="lazy";image.decoding="async"}

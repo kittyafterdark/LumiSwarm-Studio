@@ -106,5 +106,23 @@ with sync_playwright() as pw:
         assert page.locator('[data-role="mini-connection"]').inner_text() == 'Local SwarmUI'
         print('metadata fallback to connection name: PASS')
         page.close()
+        # A model-only response hydrates the composer on first open; it must not
+        # require or trigger chat-visuals rehydration.
+        lazy_html = no_label_html.replace('        } else if (message.type === "preview") {',
+            '        } else if (message.type === "get_quick_model_labels") {\n'
+            '          later({type:"quick_model_labels_result",requestId:message.requestId,data:{connectionId:message.connectionId,models:[{id:"anima-semi-v10.safetensors",label:"Lazy Anima label"}]}})\n'
+            '        } else if (message.type === "preview") {')
+        assert lazy_html != no_label_html
+        page=browser.new_page(viewport={'width':900,'height':800})
+        page.set_content(lazy_html,wait_until='domcontentloaded')
+        page.locator('.ss-shell').wait_for()
+        page.locator('[data-action="close-studio"]').first.click()
+        page.locator('.ss-mini-preview').click()
+        page.locator('[data-action="mini-compose"]').click()
+        from playwright.sync_api import expect
+        expect(page.locator('[data-role="mini-connection"]')).to_have_text('Lazy Anima label')
+        print('lazy model-only composer hydration: PASS')
+        page.close()
+
     finally:
         browser.close()

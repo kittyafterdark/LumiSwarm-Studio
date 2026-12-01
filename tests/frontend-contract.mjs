@@ -43,20 +43,16 @@ assert.deepEqual(capturedConsoleErrors[0][3], { operation: "generate" })
 
 const releaseUuid = bindRequestUuid({ uuid: { v4: () => "host-request-id" } })
 try {
-  assert.equal(createRequestId(null), "host-request-id")
+  assert.equal(createRequestId(), "host-request-id")
 } finally {
   releaseUuid()
 }
-assert.equal(
-  createRequestId({
-    getRandomValues(bytes) {
-      bytes.fill(0)
-      return bytes
-    },
-  }),
-  "00000000-0000-4000-8000-000000000000",
-)
-assert.match(createRequestId(null), /^swarm-studio-[a-z0-9]+-[a-z0-9]+-[a-z0-9]+$/)
+const oldHostId = createRequestId()
+assert.match(oldHostId, /^swarm-studio-[a-z0-9]+-[a-z0-9]+-[a-z0-9]*$/)
+assert.notEqual(createRequestId(), oldHostId)
+const releasePartialUuid = bindRequestUuid({ uuid: {} })
+assert.match(createRequestId(), /^swarm-studio-/)
+releasePartialUuid()
 const animaProtocolExample = swarmImageProtocolExample("anima")
 const illustriousProtocolExample = swarmImageProtocolExample("illustrious")
 assert.notEqual(animaProtocolExample, illustriousProtocolExample)
@@ -358,7 +354,7 @@ assert.doesNotMatch(source, /ss-library-folder-scroll|ss-library-folder-cards|cl
 assert.match(source, /class="ss-library-folder-header"[\s\S]*?data-action="open-visual-profile"[\s\S]*?data-role="library-grid"/)
 assert.doesNotMatch(source, /ss-library-currentbar/)
 assert.match(source, /data-role="library-visual-profile"/)
-assert.match(source, /<\/main>\s*<div class="ss-library-modal-layer" data-role="library-visual-profile" hidden>/)
+assert.match(source, /<\/main>\s*<[^>]+data-deferred-surface="library-visual-profile"/)
 assert.doesNotMatch(source, /<details class="ss-library-visual-profile|data-modal-open|ss-library-visual-caret/)
 assert.doesNotMatch(source, /ss-library-visual-modal|\.ss-library-modal-layer[^\{]*::before/)
 assert.match(source, /data-role="visual-positive"/)

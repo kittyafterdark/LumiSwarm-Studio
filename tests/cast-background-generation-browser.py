@@ -26,18 +26,19 @@ with sync_playwright() as pw:
       if(data.type==='load_cast_library')emit({type:'cast_result',requestId:data.requestId,data:{...mock.library,chatId:'chat',characterId:'',backgroundJobs:mock.jobs}});
       else if(data.type==='load_cast_background_settings')emit({type:'cast_result',requestId:data.requestId,data:{model:'Anima',connectionName:'SwarmUI',recipe:{width:1344,height:768,steps:28,cfg:5,sampler:'euler',scheduler:'normal'}}});
       else if(data.type==='save_cast_library'){
+        if(mock.failSave){mock.failSave=false;emit({type:'studio_error',requestId:data.requestId,error:'Save rejected'});return}
         if(data.baseSignature!==JSON.stringify(mock.library)){emit({type:'studio_error',requestId:data.requestId,error:'Stale Cast'});return}
         mock.library=t.cleanCastLibrary(data.library);emit({type:'cast_library_changed',library:mock.library});emit({type:'cast_result',requestId:data.requestId,data:mock.library});
       }else if(data.type==='generate_cast_background'){
         if(mock.fail){mock.fail=false;emit({type:'studio_error',requestId:data.requestId,error:'Provider unavailable'});return}
-        if(!data.review)throw new Error('Manual job must require review');mock.jobs=[{groupId:data.groupId,key:data.key,name:data.name,candidateId:'candidate-'+mock.sent.length,status:'queued',step:0,totalSteps:0}];emit({type:'cast_result',requestId:data.requestId,data:{status:'queued',backgroundJobs:mock.jobs}})
+        if(!data.review)throw new Error('Manual job must require review');mock.jobs=[{groupId:data.groupId,key:data.key,name:data.name,candidateId:'candidate-'+mock.sent.length,status:'queued',step:0,totalSteps:0,variant:data.variant}];emit({type:'cast_result',requestId:data.requestId,data:{status:'queued',backgroundJobs:mock.jobs}})
       }else if(data.type==='review_cast_background'){
         const job=mock.jobs.find(j=>j.key===data.key&&j.groupId===data.groupId&&j.candidateId===data.candidateId&&j.status==='review');if(!job)throw new Error('Missing review');mock.jobs=[];
-        if(data.action==='accept'){mock.folders=[{id:'cast-background-assets',name:'Background Assets',imageIds:[job.imageId],binding:null}];mock.library.groups[0].backgrounds.push({key:job.key,name:job.name,id:job.imageId,aliases:[]});mock.library=t.cleanCastLibrary(mock.library);emit({type:'cast_library_changed',library:mock.library,backgroundGenerated:true})}
+        if(data.action==='accept'){if(!mock.folders.length)mock.folders=[{id:'cast-background-assets',name:'Background Assets',imageIds:[],binding:null}];mock.folders[0].imageIds.push(job.imageId);const group=mock.library.groups.find(g=>g.id===job.groupId);if(job.variant){const bg=group.backgrounds.find(b=>b.key===job.variant.sceneKey);bg.variants={...bg.variants,[job.variant.condition]:job.imageId}}else group.backgrounds.push({key:job.key,name:job.name,id:job.imageId,aliases:[]});mock.library=t.cleanCastLibrary(mock.library);emit({type:'cast_library_changed',library:mock.library,backgroundGenerated:true})}
         emit({type:'cast_background_job',data:{...job,status:data.action==='accept'?'ready':'discarded'}});emit({type:'cast_result',requestId:data.requestId,data:{library:mock.library,backgroundJobs:mock.jobs}})
       }
     })}};
-    window.workspace=new t.StudioCastWorkspace(ctx,document.querySelector('#cast'),()=>mock.folders,()=>{},(initial,choose,folderId)=>{mock.picked=folderId;choose({id:'background-1',url:'/api/v1/images/background-1'})},()=>({checkpoints:[{name:'Anima'},{name:'Other checkpoint'}],samplers:['euler','dpmpp'],schedulers:['normal'],stacks:[{id:'scenic',name:'Scenic details'}],connectionId:'swarm'}),(image,target)=>{mock.edited={image,target}});
+    window.workspace=new t.StudioCastWorkspace(ctx,document.querySelector('#cast'),()=>mock.folders,()=>{},(initial,choose,folderId)=>{mock.picked=folderId;mock.pickError='';const id=mock.nextImage||'background-1';mock.pickPromise=Promise.resolve().then(()=>choose({id,url:'/api/v1/images/'+id})).catch(error=>{mock.pickError=String(error.message||error)})},()=>({checkpoints:[{name:'Anima'},{name:'Other checkpoint'}],samplers:['euler','dpmpp'],schedulers:['normal'],stacks:[{id:'scenic',name:'Scenic details'}],connectionId:'swarm'}),(image,target)=>{mock.edited={image,target}});
     document.querySelector('#message').innerHTML=t.castRenderIslands(mock.source);window.narrative=new t.StudioCastNarrative(ctx);
     mock.complete=()=>{const job={...mock.jobs[0],status:'review',imageId:'background-1'};mock.jobs=[job];emit({type:'cast_background_job',data:job})};
   }''')
@@ -95,15 +96,21 @@ with sync_playwright() as pw:
   modal.locator('[data-cast-action=close-dialog]').first.click()
   action('home').click();page.locator('.cast-card[data-id=another]').click();action('backgrounds').click()
   action('background-reuse').click();assert page.evaluate('mock.picked')=='cast-background-assets'
-  page.locator('[name=name]').fill('Reused library');page.locator('[name=key]').fill('shared-library')
-  page.locator('[form=ss-cast-background-form]').click();page.wait_for_function("mock.library.groups[1].backgrounds[0]?.id==='background-1'")
+  page.wait_for_function("mock.library.groups[1].backgrounds[0]?.id==='background-1'")
+  assert page.evaluate("mock.library.groups[1].backgrounds[0].key==='library' && mock.library.groups[1].backgrounds[0].name==='Library at dusk'")
+  assert not page.locator('#ss-cast-background-form').count()
+  assert modal.locator('.cast-background-tile').count()==1
+  saves=page.evaluate('mock.sent.filter(x=>x.type==="save_cast_library").length')
+  action('background-reuse').click();modal.locator('.cast-background-tile').wait_for()
+  assert page.evaluate('mock.library.groups[1].backgrounds.length')==1
+  assert page.evaluate('mock.sent.filter(x=>x.type==="save_cast_library").length')==saves
   assert page.evaluate('mock.sent.filter(x=>x.type==="generate_cast_background").length===3') # failed submission, vetoed candidate, accepted retry; reuse did not generate
   # Multiple live registrations should remain a compact, stable gallery.
   page.evaluate("""()=>{const g=mock.library.groups[1];for(let i=0;i<5;i++)g.backgrounds.push({key:'scene-'+i,name:['Evening kitchen','Moonlit balcony','Izakaya booth','A very long background scene name for overflow','Agency entrance'][i],id:'background-'+(i+2)});g.defaultBackground='scene-0';mock.library=t.cleanCastLibrary(mock.library);mock.emit({type:'cast_library_changed',library:mock.library,backgroundGenerated:true})}""")
   page.wait_for_function('document.querySelectorAll(".cast-background-tile").length===6')
   assert modal.locator('.cast-background-tile.is-default').count()==1
-  assert modal.locator('.cast-background-actions button').count()==30
-  assert modal.locator('.cast-background-actions button svg').count()==30
+  assert modal.locator('.cast-background-actions button').count()==36
+  assert modal.locator('.cast-background-actions button svg').count()==36
   assert modal.locator('.cast-background-actions button').evaluate_all('(nodes)=>nodes.every(n=>n.title&&n.getAttribute("aria-label"))')
   assert modal.locator('.cast-background-grid').evaluate('(e)=>e.scrollWidth<=e.clientWidth+2')
   assert modal.locator('.dialog-footer').evaluate('(e)=>e.getBoundingClientRect().bottom<=innerHeight')
@@ -111,7 +118,38 @@ with sync_playwright() as pw:
   if width in (1440,390):page.screenshot(path=str(OUT/f'background-gallery-{width}.png'))
   action('background-default').and_(page.locator('[data-key=scene-2]')).click();page.wait_for_function('mock.library.groups[1].defaultBackground==="scene-2"')
   action('background-edit-art').and_(page.locator('[data-key=scene-2]')).click();page.wait_for_function('mock.edited?.target.backgroundKey==="scene-2" && mock.edited.image.id==="background-4"')
+  # Reuse a source scene whose key is occupied by a different target image.
+  action('backgrounds').click()
+  page.evaluate("""()=>{mock.library.groups[0].backgrounds.push({id:'background-collision',key:'scene-2',name:'Moonlit scene',aliases:[]});mock.folders[0].imageIds.push('background-collision','background-orphan');mock.library=t.cleanCastLibrary(mock.library);mock.emit({type:'cast_library_changed',library:mock.library,backgroundGenerated:true});mock.nextImage='background-collision';mock.failSave=true}""")
+  action('background-reuse').click();page.wait_for_function("mock.pickError==='Save rejected'")
+  assert page.evaluate("!mock.library.groups[1].backgrounds.some(bg=>bg.id==='background-collision')")
+  action('backgrounds').click();action('background-reuse').click()
+  page.wait_for_function("mock.library.groups[1].backgrounds.some(bg=>bg.id==='background-collision'&&bg.key==='scene-2-2'&&bg.name==='Moonlit scene')")
+  assert not page.locator('#ss-cast-background-form').count()
+  page.evaluate("mock.nextImage='background-orphan'")
+  action('background-reuse').click();page.wait_for_function("mock.library.groups[1].backgrounds.some(bg=>bg.id==='background-orphan'&&bg.key==='background-background-orphan')")
+  assert page.evaluate('mock.library.groups[1].defaultBackground==="scene-2"')
+  assert page.evaluate('mock.sent.filter(x=>x.type==="generate_cast_background").length===3')
+  # New location variant controls use the same canonical scene key and review queue.
+  action('background-variants').and_(page.locator('[data-key=scene-2]')).click()
+  assert modal.locator('.cast-location-variant').count()==8
+  assert modal.locator('.cast-location-source img').get_attribute('src').endswith('/background-4')
+  assert modal.evaluate('(m)=>m.scrollWidth<=m.clientWidth+2')
+  page.evaluate("mock.nextImage='background-night'")
+  action('background-variant-import').and_(page.locator('[data-condition=moonlight]')).click()
+  page.wait_for_function("mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').variants?.moonlight==='background-night'")
+  action('background-variant-remove').and_(page.locator('[data-condition=moonlight]')).click()
+  page.wait_for_function("!mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').variants?.moonlight")
+  action('background-variant-generate').and_(page.locator('[data-condition=rain]')).click()
+  assert page.locator('[name=creativity]').input_value()=='0.65'
+  page.locator('[name=creativity]').fill('0.75')
+  page.locator('[form=ss-cast-background-generate]').click();modal.get_by_text('Queued',exact=True).wait_for()
+  assert page.evaluate("mock.sent.findLast(x=>x.type==='generate_cast_background').variant") == {'sceneKey':'scene-2','condition':'rain','baseId':'background-4','expectedId':'','creativity':.75}
+  page.evaluate("mock.jobs[0]={...mock.jobs[0],status:'review',imageId:'background-rain'};mock.emit({type:'cast_background_job',data:mock.jobs[0]})")
+  modal.get_by_text('Awaiting your approval',exact=True).wait_for();action('background-accept').click()
+  page.wait_for_function("mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').variants?.rain==='background-rain'")
+  assert page.evaluate("mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').id==='background-4'")
   assert not errors,errors
-  print(f'Cast background jobs UI {width}px: PASS',flush=True)
+  print(f'Cast background jobs and location variants UI {width}px: PASS',flush=True)
   page.close()
  browser.close()

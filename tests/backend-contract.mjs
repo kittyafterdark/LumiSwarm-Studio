@@ -739,6 +739,17 @@ train⠀platform,⠀waving, <preset:composition></swarm-image>`,
 }
 
 const backendModule = await import("../dist/backend.js")
+{
+  const validate=backendModule.validateStudioDerivativeDimensions
+  assert.doesNotThrow(()=>validate(3200,4320,"remove-background",2))
+  assert.doesNotThrow(()=>validate(3200,4320,"upscale",1))
+  assert.throws(()=>validate(3200,4320,"upscale",2),/output safety limit/)
+  assert.throws(()=>validate(5000,5000,"remove-background",2),/source safety limit/)
+  assert.throws(()=>validate(8193,1,"remove-background",2),/source safety limit/)
+  assert.throws(()=>validate(NaN,100,"upscale",1),/source safety limit/)
+  assert.throws(()=>validate(4096,4096,"upscale",2),/output safety limit/)
+  console.log("Derivative dimensions: tall cutout, same-size AI, source/output guards passed")
+}
 // Header geometry must be read from the actual byte slice, not the recipe or
 // an unrelated prefix of the underlying buffer. Verify real PNG/WebP fixtures.
 {
@@ -851,6 +862,12 @@ async function request(type, extra = {}) {
   return response.payload
 }
 
+async function readTimingCapture() {
+  const snapshot = (await request("read_studio_diagnostics")).data
+  const prefix = "[Swarm Studio timing] "
+  return snapshot.lines.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)))
+}
+
 const bootstrap = await request("bootstrap")
 assert.equal(bootstrap.data.connections.length, 1)
 assert.equal(bootstrap.data.connections[0].provider, "swarmui")
@@ -889,6 +906,100 @@ assert.equal(expandedPrompt.data.cancelled, false)
 const connection = await request("load_connection", { connectionId: "swarm-1" })
 assert.equal(connection.data.loras.length, 1)
 assert.equal(connection.data.loras[0].triggerPhrase, "ink style")
+
+// Lazy discovery must not request provider metadata until explicitly needed.
+{
+  const oldModels = spindle.imageGen.getModels, oldCors = spindle.cors
+  let modelReads = 0, workflowReads = 0
+  const metadataCalls = []
+  try {
+    spindle.imageGen.getModels = async (...args) => { modelReads++; return oldModels(...args) }
+    spindle.cors = async (url, options) => {
+      if (url.endsWith('/API/ComfyListWorkflows')) workflowReads++
+      if (url.endsWith('/API/ListModels')) metadataCalls.push(JSON.parse(options.body).subtype)
+      return oldCors(url, options)
+    }
+    const passive = await request('bootstrap', {deferModels:true})
+    assert.equal(modelReads, 0)
+    assert.deepEqual(passive.data.chatVisuals.models, [])
+    const lazy = await request('load_connection', {connectionId:'swarm-1', deferWorkflows:true})
+    assert.equal(modelReads, 1)
+    assert.equal(workflowReads, 0)
+    assert.equal(lazy.data.swarmOptions.workflowCatalogDeferred, true)
+    assert.deepEqual(lazy.data.swarmOptions.workflows, [])
+    assert.deepEqual(lazy.data.loras, connection.data.loras)
+    assert.deepEqual(lazy.data.checkpoints, connection.data.checkpoints)
+    assert.equal(metadataCalls.length, 2)
+    const catalog = await request('list_connection_workflows', {connectionId:'swarm-1'})
+    assert.equal(catalog.data.connectionId, 'swarm-1')
+    assert.equal(workflowReads, 1)
+    assert.deepEqual(catalog.data.workflows, connection.data.swarmOptions.workflows)
+    const quick = await request('get_quick_model_labels',{connectionId:'swarm-1'})
+    assert.equal(modelReads, 2)
+    assert.equal(quick.data.models[0].label, 'Base')
+    assert.equal(quick.data.connectionId,'swarm-1')
+    assert.equal('activeChat' in quick.data,false)
+    console.log('Lazy renderer and workflow discovery PASS')
+  } finally { spindle.imageGen.getModels = oldModels; spindle.cors = oldCors }
+}
+
+
+// Warm catalogs are a bounded optimization, not a bypass of provider ownership.
+{
+  const oldModels=spindle.imageGen.getModels,oldCors=spindle.cors,oldConnection=spindle.imageGen.getConnection,oldNow=Date.now
+  const oldToken=secrets.get('metadata_token.swarm-1')
+  let modelReads=0,remoteReads=0,changeName=false,failMetadata=false
+  try {
+    spindle.imageGen.getModels=async (id,userId)=>{modelReads++;return userId==='user-2'?[{id:'other-account-model',label:'Other account'}]:oldModels(id,userId)}
+    spindle.imageGen.getConnection=async (...args)=>{const result=await oldConnection(...args);return result&&changeName?{...result,name:'Updated connection'}:result}
+    spindle.cors=async (url,options)=>{remoteReads++;if(failMetadata&&url.endsWith('/API/ListModels'))throw new Error('Test metadata failure');return oldCors(url,options)}
+    const args={connectionId:'swarm-1',deferWorkflows:true}
+    await request('load_connection',args)
+    const coldReads=[modelReads,remoteReads]
+    const warm=await request('load_connection',{...args,reuseCatalog:true})
+    assert.equal(warm.data.cachedCatalog,true)
+    assert.deepEqual([modelReads,remoteReads],coldReads,'Warm opening needs no native models or remote metadata')
+    assert.equal(warm.data.swarmOptions.workflowCatalogDeferred,true)
+    const otherId='warm-catalog-other-user';await frontendHandler({type:'load_connection',requestId:otherId,...args,reuseCatalog:true},'user-2')
+    const other=sent.findLast(e=>e.payload.requestId===otherId).payload
+    assert.equal(other.data.cachedCatalog,undefined);assert.equal(other.data.models[0].id,'other-account-model')
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.models[0].id,'base.safetensors')
+    changeName=true
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,undefined,'Connection changed')
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,true)
+    secrets.set('metadata_token.swarm-1','warm-cache-token')
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,undefined,'Token changed')
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,true)
+    const now=oldNow();Date.now=()=>now+300001
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,undefined,'Expired catalog')
+    Date.now=oldNow
+    await request('refresh_metadata',{connectionId:'swarm-1'})
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,undefined,'Manual refresh invalidates both catalog modes')
+    permissions.delete('cors_proxy')
+    assert.notEqual((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,true,'Permission change never reuses catalog')
+    permissions.add('cors_proxy')
+    failMetadata=true
+    assert.ok((await request('load_connection',{...args,reuseCatalog:true})).data.metadataError)
+    failMetadata=false
+    assert.equal((await request('load_connection',{...args,reuseCatalog:true})).data.cachedCatalog,undefined,'Incomplete catalog never reused')
+    console.log('Warm renderer catalog PASS: zero remote reads on reopen, account/config/token isolation, expiry, refresh, permissions and error recovery')
+  } finally {
+    Date.now=oldNow;spindle.imageGen.getModels=oldModels;spindle.imageGen.getConnection=oldConnection;spindle.cors=oldCors;permissions.add('cors_proxy')
+    if(oldToken===undefined)secrets.delete('metadata_token.swarm-1');else secrets.set('metadata_token.swarm-1',oldToken)
+  }
+}
+{
+  const oldRead=spindle.userStorage.getJson,oldActive=spindle.chats.getActive,reads=[]
+  try {
+    spindle.userStorage.getJson=async (path,opts)=>{reads.push(path);return oldRead(path,opts)}
+    spindle.chats.getActive=async ()=>{throw new Error('Presentation must not load production context')}
+    const result=await request('load_cast_library',{presentationOnly:true})
+    assert.ok(Array.isArray(result.data.members));assert.equal('genesisJobs' in result.data,false)
+    assert.deepEqual(reads,['cast-library.json'])
+    console.log('Cast narrative-only read PASS: no production jobs or active-context round trip')
+  }finally{spindle.userStorage.getJson=oldRead;spindle.chats.getActive=oldActive}
+}
+
 
 const loraDownload = await request("start_lora_download", {
   connectionId: "swarm-1",
@@ -1501,6 +1612,42 @@ const deletedFormalLook = await request("delete_character_look", {
 assert.equal(deletedFormalLook.data.looks.some((look) => look.id === formalLook.id), false)
 assert.equal(deletedFormalLook.data.looks[0].id, "default")
 
+// Host UUID migration: missing legacy IDs are assigned once, before any read
+// exposes them. Existing IDs and unrelated legacy fields must survive.
+{
+  const previous = structuredClone(userFiles.get("output-folders.json"))
+  const fixture = structuredClone(previous)
+  const folder = fixture.find(item => item.binding?.characterId === "char-1")
+  folder.binding.looks.push({ name: "Legacy no ID", outfitPrompt: "legacy outfit", customLegacyField: "keep" }, { id: "existing-look-id", name: "Existing ID" })
+  userFiles.set("output-folders.json", fixture)
+  const savedUuid = spindle.uuid.v4
+  let generated = 0
+  const migrationId = "00000000-0000-4000-8000-000000000123"
+  spindle.uuid.v4 = async () => { generated++; return migrationId }
+  try {
+    await Promise.all(["migration-a", "migration-b"].map(requestId => frontendHandler({type:"get_character_visual_canon",requestId,characterId:"char-1"}, "user-1")))
+    for (const requestId of ["migration-a", "migration-b"]) {
+      const reply = sent.findLast(item => item.payload.requestId === requestId).payload
+      assert.equal(reply.type, "character_visual_canon_result")
+      assert.equal(reply.data.looks.find(look => look.name === "Legacy no ID").id, migrationId)
+      assert.equal(reply.data.looks.find(look => look.name === "Existing ID").id, "existing-look-id")
+    }
+    const stored = userFiles.get("output-folders.json").find(item => item.binding?.characterId === "char-1").binding.looks.find(look => look.name === "Legacy no ID")
+    assert.equal(stored.id,migrationId);assert.equal(stored.customLegacyField,"keep")
+    const reread = await request("get_character_visual_canon", {characterId:"char-1"})
+    assert.equal(reread.data.looks.find(look => look.name === "Legacy no ID").id,migrationId)
+    assert.equal(generated,1)
+    // Fail before any write when the host cannot mint the needed UUID.
+    userFiles.set("output-folders.json", structuredClone(fixture))
+    spindle.uuid.v4 = undefined
+    await frontendHandler({type:"get_character_visual_canon",requestId:"migration-missing-host",characterId:"char-1"},"user-1")
+    const rejected = sent.findLast(item => item.payload.requestId === "migration-missing-host").payload
+    assert.equal(rejected.type,"studio_error");assert.match(rejected.error,/uuid-v1/)
+    assert.deepEqual(userFiles.get("output-folders.json"),fixture)
+  } finally { spindle.uuid.v4 = savedUuid; userFiles.set("output-folders.json",previous) }
+  console.log("Legacy look UUID: concurrent reads, one persisted host ID, stable reread and no write on missing host: ok")
+}
+
 const visualFolders = await request("update_output_folder_profile", {
   folderId: storedCharacterFolderAfterTag.id,
   profile: {
@@ -1795,6 +1942,63 @@ assert.deepEqual(starred.data.folders.find((folder) => folder.id === folderId).i
 const library = await request("list_library_outputs")
 assert.equal(library.data.outputs.length, 1)
 assert.equal(library.data.folders[0].name, "Favorites")
+
+// Inventory pagination must retain every image without re-reading the same
+// generation-record registry for each 200-image host page.
+{
+  const oldList = spindle.images.list, oldGet = spindle.userStorage.getJson
+  const rows = Array.from({length: 5001}, (_, i) => ({ id: `perf-${i}`, url: `/api/v1/images/perf-${i}?size=sm` }))
+  const records = [{imageId: "perf-0", prompt: "first"}, {imageId: "perf-5000", prompt: "last"}]
+  const offsets = []
+  let registryReads = 0
+  try {
+    spindle.images.list = async options => {
+      assert.equal(options.onlyOwned, true)
+      assert.equal(options.specificity, "sm")
+      assert.equal(options.userId, "user-1")
+      assert.equal(options.chatId, undefined)
+      assert.equal(options.limit, 200)
+      offsets.push(options.offset)
+      return {data: rows.slice(options.offset, options.offset + options.limit), total: rows.length}
+    }
+    spindle.userStorage.getJson = async (path, options = {}) => {
+      if (path === "generation-records.json") {
+        assert.equal(options.userId, "user-1")
+        registryReads++
+        return structuredClone(records)
+      }
+      return oldGet(path, options)
+    }
+    const result = (await request("list_library_outputs")).data
+    assert.equal(result.total, rows.length)
+    assert.deepEqual(result.outputs.map(row => row.id), rows.map(row => row.id))
+    assert.equal(result.outputs[0].studioMetadata.prompt, "first")
+    assert.equal(result.outputs.at(-1).studioMetadata.prompt, "last")
+    assert.equal(result.outputs[200].studioMetadata, null)
+    assert.deepEqual(offsets, Array.from({length: 26}, (_, i) => i * 200))
+    assert.equal(registryReads, 1)
+    offsets.length = 0; registryReads = 0
+    const start = sent.length
+    const streamed = await request('list_library_outputs', {incremental:true})
+    const messages = sent.slice(start).filter(entry => entry.payload.requestId === streamed.requestId)
+    assert.ok(messages.every(entry => entry.userId === 'user-1'))
+    assert.equal(messages.length, 27)
+    const pages = messages.slice(0,-1).map(entry => { assert.equal(entry.payload.type,'library_outputs_page'); return entry.payload.data })
+    assert.deepEqual(pages.map(page => page.offset), offsets)
+    assert.deepEqual(pages.flatMap(page => page.outputs), result.outputs)
+    assert.deepEqual(pages[0].folders, result.folders)
+    assert.ok(pages.slice(1).every(page => !('folders' in page)))
+    assert.equal(streamed.data.received, 5001)
+    assert.equal(streamed.data.total, 5001)
+    assert.equal(streamed.data.incremental, true)
+    assert.equal('outputs' in streamed.data,false)
+    assert.equal(registryReads, 1)
+    console.log("Library inventory performance PASS: 5001 images, 26 pages, one generation-record read, unchanged order and metadata")
+  } finally {
+    spindle.images.list = oldList
+    spindle.userStorage.getJson = oldGet
+  }
+}
 
 const unstarred = await request("bulk_set_output_favorite", {
   imageIds: ["image-1"],
@@ -2582,8 +2786,7 @@ assert.equal(userFiles.get('tagged-image-jobs.json').filter(j=>j.generationId===
  const gen='three-saved-stopped', owner={id:'inline-stream:'+gen}
  const tags=[1,2,3].map(n=>inlineTag.replace('ordinary','stop-saved-'+n))
  const text=tags.join(' Between. '), msg={id:'three-saved-stopped-reply',role:'assistant',content:text,swipe_id:0,swipes:[text],metadata:{}}
- const savedSet=spindle.userStorage.setJson,savedStream=spindle.imageGen.generateStream,savedInfo=spindle.log.info
- const timings=[];spindle.log.info=line=>{if(line.startsWith('[Swarm Studio timing] '))timings.push(JSON.parse(line.slice('[Swarm Studio timing] '.length)))}
+ const savedSet=spindle.userStorage.setJson,savedStream=spindle.imageGen.generateStream
  const entered=deferred(),release=deferred();let renders=0
  spindle.userStorage.setJson=async function(path,...args){if(path==='generation-records.json'){entered.resolve();await release.promise}return savedSet.call(this,path,...args)}
  spindle.imageGen.generateStream=function(input){assert.equal(input.includeDataUrl,false);const imageId='three-saved-bitmap-'+(++renders);let delivered=false;return {next(){if(delivered) return new Promise(()=>{});delivered=true;return Promise.resolve({done:false,value:{type:'done',result:{imageId,imageUrl:'/api/v1/image-gen/results/'+imageId}}})}}}
@@ -2601,8 +2804,9 @@ assert.equal(userFiles.get('tagged-image-jobs.json').filter(j=>j.generationId===
   await waitRace(()=>jobs().length===3&&jobs().every(j=>j.inserted),'All three attach during stalled history after stop')
   assert.equal(msg.metadata.swarm_studio_tagged_images.length,3);assert.ok(jobs().every(j=>msg.content.includes(j.imageUrl)))
   assert.equal(renders,3)
- } finally {release.resolve();spindle.userStorage.setJson=savedSet;spindle.imageGen.generateStream=savedStream;try{await runs}finally{spindle.log.info=savedInfo}}
+ } finally {release.resolve();spindle.userStorage.setJson=savedSet;spindle.imageGen.generateStream=savedStream;await runs}
  assert.ok(jobs().every(j=>userFiles.get('generation-records.json').some(r=>r.imageId===j.imageId)))
+ const timings=await readTimingCapture()
  for(const job of jobs()){
   const events=timings.filter(e=>e.attemptId===job.clientJobId)
   assert.equal(events.filter(e=>e.action==='provider-dispatch').length,1)
@@ -2817,12 +3021,11 @@ console.log("upscale graph, draft/final round trip and swipe-safe completion: ok
 // Automatic upscale is a derivative, not the gate for the initial mount.
 {
  const savedConfig=structuredClone(userFiles.get('tag-automation-config.json')),savedSettings=structuredClone(userFiles.get('studio-upscale-settings.json'))
- const original={stream:spindle.imageGen.generateStream,get:spindle.images.get,read:spindle.images.readBinary,info:spindle.log.info}
- const timingEvents=[];spindle.log.info=line=>{if(line.startsWith('[Swarm Studio timing] '))timingEvents.push(JSON.parse(line.slice('[Swarm Studio timing] '.length)))}
- await request('set_tag_automation',{config:{...savedConfig,autoGenerate:true,autoFinalizeInline:true,deleteDrafts:false}})
+ const original={stream:spindle.imageGen.generateStream,get:spindle.images.get,read:spindle.images.readBinary,delete:spindle.images.delete}
+ await request('set_tag_automation',{config:{...savedConfig,autoGenerate:true,autoFinalizeInline:true,deleteDrafts:true}})
  userFiles.set('studio-upscale-settings.json',{'swarm-1':{mode:'model',factor:2,model:'RealESRGAN_x4plus_anime_6B.pth'}})
  let calls=0
- spindle.images.get=async(id,options)=>id.startsWith('auto-draft-')?{id,mime_type:'image/png',width:512,height:384}:original.get(id,options)
+ spindle.images.get=async(id,options)=>id.startsWith('auto-draft-')?{id,url:'/api/v1/images/'+id,mime_type:'image/png',width:512,height:384}:original.get(id,options)
  spindle.images.readBinary=async(id,...args)=>id.startsWith('auto-draft-')?Uint8Array.of(1,2,3):original.read(id,...args)
  try {
   for (const failure of [false,true]) {
@@ -2830,6 +3033,7 @@ console.log("upscale graph, draft/final round trip and swipe-safe completion: ok
    const msg={id:failure?'auto-final-failure':'auto-final-success',role:'assistant',content:raw,metadata:{}}
    taggedMessages.push(msg)
    const suffix=failure?'fail':'ok', draftId='auto-draft-'+suffix, finalId='auto-final-'+suffix
+   const deletes=[];spindle.images.delete=async(id,userId)=>{assert.equal(id,draftId);assert.equal(userId,'user-1');assert.ok(msg.content.includes(finalId));deletes.push(id);return true}
    const entered=deferred(),release=deferred()
    spindle.imageGen.generateStream=async function* (input){
     calls++
@@ -2840,13 +3044,29 @@ console.log("upscale graph, draft/final round trip and swipe-safe completion: ok
    try {
     await bounded(entered.promise)
     assert.ok(msg.content.includes(draftId),'The draft is mounted before upscale finishes')
-    assert.ok(userFiles.get('tagged-image-jobs.json').some(j=>j.messageId===msg.id&&j.inserted&&j.imageId===draftId))
+    const attached=userFiles.get('tagged-image-jobs.json').find(j=>j.messageId===msg.id&&j.inserted&&j.imageId===draftId)
+    assert.ok(attached)
+    // Local Edit can load an owned committed draft while its automatic derivative
+    // is running. Inpaint and attachment mutations retain the active-job guard.
+    const source=await request('load_inline_edit_source',{jobId:attached.id,imageId:draftId,workspace:true})
+    assert.equal(source.data.id,draftId);assert.equal(source.data.url,'/api/v1/images/'+draftId)
+    const ownedGet=spindle.images.get;try{spindle.images.get=async(id,opts)=>{if(id===draftId){assert.equal(opts.onlyOwned,true);assert.equal(opts.userId,'user-1');return null}return ownedGet(id,opts)}
+      await assert.rejects(()=>request('load_inline_edit_source',{jobId:attached.id,imageId:draftId,workspace:true}),/Lumiverse-owned/)
+    }finally{spindle.images.get=ownedGet}
+    await assert.rejects(()=>request('load_inline_edit_source',{jobId:attached.id,imageId:draftId}),/currently attached/)
+    await assert.rejects(()=>request('load_inline_edit_source',{jobId:attached.id,imageId:'wrong-image',workspace:true}),/currently attached/)
+    await assert.rejects(()=>request('select_inline_variant',{jobId:attached.id,imageId:draftId,action:'replace',replacementId:'other'}),/render in progress/)
+    assert.equal(calls,failure?4:2)
+    console.log('Inline Edit source during auto-finalize: owned draft reads only, mutation remains blocked')
    } finally {release.resolve()}
    const job=await bounded(running)
    assert.equal(job.status,'ready');assert.equal(job.inserted,true);assert.equal(job.imageId,failure?draftId:finalId)
-   assert.ok(msg.content.includes(failure?draftId:finalId))
+   assert.ok(msg.content.includes(failure?draftId:finalId));assert.deepEqual(deletes,failure?[]:[draftId]);assert.equal(job.draftImage,undefined)
   }
+  spindle.images.delete=original.delete
+  await request('set_tag_automation',{config:{...savedConfig,autoGenerate:true,autoFinalizeInline:true,deleteDrafts:false}})
   assert.equal(calls,4,'Each request has one draft and one upscale, no extra renders')
+  const timingEvents=await readTimingCapture()
   for(const suffix of ['ok','fail']){
    const parent='auto-draft-'+suffix
    const draft=timingEvents.find(e=>e.action==='provider-summary'&&e.imageId===parent)
@@ -2883,13 +3103,13 @@ console.log("upscale graph, draft/final round trip and swipe-safe completion: ok
     assert.equal(drafts,3);assert.equal(finals,3);
     assert.equal(jobRows().length,3);assert.deepEqual(slots.map(slot=>jobRows().find(j=>j.slot===slot).id),originalIds);
     for(const job of jobRows()){assert.equal(job.inserted,true);assert.ok(job.finalImage?.id.startsWith('auto-final-live-'));assert.ok(job.draftImage?.id.startsWith('auto-draft-live-'));assert.ok(msg.content.includes(job.finalImage.id))}
-    const derivativeParents=timingEvents.filter(e=>e.action==='provider-summary'&&e.stage==='inline_upscale_result'&&e.parentImageId?.startsWith('auto-draft-live-')).map(e=>e.parentImageId);
+    const derivativeParents=(await readTimingCapture()).filter(e=>e.action==='provider-summary'&&e.stage==='inline_upscale_result'&&e.parentImageId?.startsWith('auto-draft-live-')).map(e=>e.parentImageId);
     assert.deepEqual(derivativeParents.sort(),jobRows().map(j=>j.draftImage.id).sort());
     console.log('live saved-source replay with Finalize: three original drafts, three derivatives, three mounted final images: ok');
    }finally{draftGate.resolve();finalGate.resolve();await Promise.allSettled([...runs,...callbacks])}
   }
  } finally {
-  spindle.imageGen.generateStream=original.stream;spindle.images.get=original.get;spindle.images.readBinary=original.read;spindle.log.info=original.info
+  spindle.imageGen.generateStream=original.stream;spindle.images.get=original.get;spindle.images.readBinary=original.read
   userFiles.set('tag-automation-config.json',savedConfig);userFiles.set('studio-upscale-settings.json',savedSettings)
  }
 }
@@ -3368,6 +3588,10 @@ console.log('Cast wardrobes: scoped render and reference dispatch, managed folde
   assert.equal(typeof castRenderProcessor,'function','Supported pre-render API hook is registered')
   const packet='<swarm-cast=Mina-joy><font color="#599CE3">"Hello."</font></swarm-cast>'
   const transformed=await castRenderProcessor({origin:'render',content:'Before '+packet+' after.',isUser:false,extra:{role:'assistant'}})
+  const escapedPacket='&lt;swarm-cast=Shoto-shoto-joy wardrobe=default&gt;"Fine by me,"&lt;/swarm-cast&gt;'
+  const escapedResult=await castRenderProcessor({origin:'render',content:escapedPacket,isUser:false,extra:{role:'assistant'}})
+  assert.match(escapedResult.content,/data-ss-cast-slot="1"/)
+  assert.equal(await castRenderProcessor({origin:'render',content:escapedResult.content,isUser:false,extra:{role:'assistant'}}),undefined)
   const stageRaw='<font⠀color="#599ce3">"Earlier dialogue."</font>\n\n⠀[[scene:⠀izakaya-booth]]\n[[lighting: golden-hour]]\n\n'+packet
   const stageRender=await castRenderProcessor({origin:'render',content:stageRaw,isUser:false,extra:{role:'assistant'}})
   assert.equal((stageRender.content.match(/data-ss-stage-cue=/g)||[]).length,2,'Real backend render hook must consume braille-spaced consecutive directions')
@@ -3780,7 +4004,7 @@ console.log('Quick access PASS: targeted binding, saved/current stack, persona, 
 // Cast background generation is an isolated, opt-in environment-only job.
 {
   const savedFiles = new Map([...userFiles].map(([key,value])=>[key,structuredClone(value)]))
-  const oldStream=spindle.imageGen.generateStream,oldGet=spindle.images.get,oldActivated=spindle.world_books.getActivated,oldEntry=spindle.world_books.entries.get
+  const oldStream=spindle.imageGen.generateStream,oldGet=spindle.images.get,oldActivated=spindle.world_books.getActivated,oldEntry=spindle.world_books.entries.get,oldRead=spindle.images.readBinary
   const oldPermissions=new Set(permissions),inputs=[],owned=new Set()
   let hold=null,fail=false
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
@@ -3865,11 +4089,22 @@ console.log('Quick access PASS: targeted binding, saved/current stack, persona, 
     // Failed automatic render gets a durable receipt; a manual retry is allowed.
     fail=true;const failure=reply('failed','Empty hall');failure.emit();await wait(()=>job('failed','error'),'Expected failed job');assert.equal(scenes().length,2)
     failure.emit();await delay(50);assert.equal(inputs.length,3);fail=false
-    await generate('failed','Empty hall');await wait(()=>job('failed','ready'),'Manual retry failed');assert.equal(scenes().length,3)
+    const failedJob=(await request('list_cast_background_jobs')).data.find(x=>x.key==='failed');assert.ok(failedJob.retryable);assert.ok(failedJob.runId);assert.equal(failedJob.prompt,undefined)
+    const retry={groupId:group,key:'failed',runId:failedJob.runId}
+    await frontendHandler({type:'retry_cast_background',requestId:'foreign-bg-retry',...retry},'user-2')
+    assert.equal(sent.findLast(x=>x.payload.requestId==='foreign-bg-retry').payload.type,'studio_error')
+    await frontendHandler({type:'retry_cast_background',requestId:'stale-bg-retry',...retry,runId:'stale'},'user-1')
+    assert.equal(sent.findLast(x=>x.payload.requestId==='stale-bg-retry').payload.type,'studio_error')
+    hold=new Promise(resolve=>{release=resolve});await request('retry_cast_background',{...retry,prompt:'UNTRUSTED_OVERRIDE'})
+    await wait(()=>inputs.length===4,'Quick retry not started');assert.match(inputs.at(-1).prompt,/Empty hall/);assert.doesNotMatch(inputs.at(-1).prompt,/UNTRUSTED_OVERRIDE/)
+    await frontendHandler({type:'retry_cast_background',requestId:'double-bg-retry',...retry},'user-1')
+    assert.equal(sent.findLast(x=>x.payload.requestId==='double-bg-retry').payload.type,'studio_error');assert.equal(inputs.length,4)
+    release();hold=null;await wait(()=>job('failed','ready'),'Quick retry failed');assert.equal(scenes().length,3)
+    failure.emit();await delay(50);assert.equal(inputs.length,4)
     // Cast removed while provider runs: archive the asset instead of resurrecting the group.
     hold=new Promise(resolve=>{release=resolve});await generate('orphan','Empty garden');await wait(()=>inputs.length===5,'Render not started')
     await request('save_cast_library',{library:{...read(),activeGroupId:other,groups:read().groups.filter(g=>g.id!==group),members:[],chatGroups:{'chat-1':other}}})
-    release();hold=null;await wait(()=>job('orphan','error'),'Expected removed Cast error');assert.ok(assets().imageIds.includes('background-owned-5'));assert.ok(!read().groups.some(g=>g.id===group))
+    release();hold=null;await wait(()=>job('orphan','error'),'Expected removed Cast error');assert.ok(assets().imageIds.includes('background-owned-5'));assert.ok(!read().groups.some(g=>g.id===group));assert.equal((await request('list_cast_background_jobs')).data.find(x=>x.key==='orphan').retryable,false)
     assert.ok(userFiles.get('studio-assets-v1.json').some(x=>x.imageId==='background-owned-5'&&x.metadata.studio_stage==='cast_background'))
     // Stage Direction can request a location in narration with no Cast packet,
     // even for a Cast whose legacy inline injection/generation is disabled.
@@ -3916,11 +4151,53 @@ console.log('Quick access PASS: targeted binding, saved/current stack, persona, 
     const held=(await request('list_cast_background_jobs')).data.filter(x=>['manual-hold','manual-snapshot'].includes(x.key));assert.equal(held.length,2)
     for(const job of held)await request('review_cast_background',{groupId:other,key:job.key,candidateId:job.candidateId,action:'veto'})
 
+    // Variant generation uses the original owned source, never the previous derivative.
+    const base=backgrounds().find(b=>b.key==='manual-review'),png=new Uint8Array(await readFile(new URL('./fixtures/cast-portrait.png',import.meta.url))),reads=[]
+    spindle.images.readBinary=async(id,userId)=>{assert.equal(userId,'user-1');assert.ok(owned.has(id));reads.push(id);return png}
+    const variant={sceneKey:base.key,condition:'moonlight',baseId:base.id,expectedId:'',creativity:.65}
+    const variantDraft=(key,v=variant)=>request('generate_cast_background',{groupId:other,key,name:'Night version',prompt:'Empty restaurant at night',review:true,settings:{},variant:v})
+    const getCandidate=key=>(publicJobs()).then(rows=>rows.find(x=>x.key===key))
+    const publicJobs=async()=>(await request('list_cast_background_jobs')).data
+    const vote=(row,action)=>request('review_cast_background',{groupId:other,key:row.key,candidateId:row.candidateId,action})
+    await assert.rejects(()=>variantDraft('bad-variant',{...variant,baseId:'foreign'}),/owned canonical|source location/)
+    await assert.rejects(()=>variantDraft('bad-condition',{...variant,condition:'invalid'}),/Invalid location variant/)
+    await variantDraft('night-variant');await wait(()=>job('night-variant','review'),'No variant candidate')
+    let night=await getCandidate('night-variant');assert.equal(night.variant.sceneKey,base.key);assert.deepEqual(reads,[base.id]);assert.equal(inputs.at(-1).parameters.denoise,.65);assert.equal(inputs.at(-1).parameters.referenceImages[0].data,Buffer.from(png).toString('base64'));assert.equal(inputs.at(-1).studioParentImageId,base.id)
+    assert.equal(backgrounds().find(b=>b.key===base.key).variants,undefined);assert.ok(!assets().imageIds.includes(night.imageId))
+    await assert.rejects(()=>variantDraft('other-night'),/already pending/)
+    await frontendHandler({type:'review_cast_background',requestId:'foreign-variant-review',groupId:other,key:night.key,candidateId:night.candidateId,action:'accept'},'user-2');assert.equal(sent.findLast(x=>x.payload.requestId==='foreign-variant-review').payload.type,'studio_error')
+    await vote(night,'veto');assert.equal(backgrounds().find(b=>b.key===base.key).variants,undefined)
+    await variantDraft('night-accepted');await wait(()=>job('night-accepted','review'),'No new variant candidate');night=await getCandidate('night-accepted');await vote(night,'accept')
+    assert.equal(backgrounds().find(b=>b.key===base.key).variants.moonlight,night.imageId);assert.ok(assets().imageIds.includes(night.imageId));assert.ok(!backgrounds().some(b=>b.key==='night-accepted'))
+    const record=userFiles.get('studio-assets-v1.json').find(a=>a.imageId===night.imageId);assert.equal(record.metadata.studio_background_variant,'moonlight');assert.equal(record.metadata.studio_background_key,base.key)
+    await variantDraft('night-stale',{...variant,expectedId:night.imageId});await wait(()=>job('night-stale','review'),'No replacement candidate');const staleVariant=await getCandidate('night-stale')
+    const current=(await request('load_cast_library')).data;const {chatId,characterId,backgroundJobs,...rawLibrary}=current;const target=rawLibrary.groups.find(g=>g.id===other).backgrounds.find(b=>b.key===base.key);target.variants={moonlight:base.id};await request('save_cast_library',{library:rawLibrary});
+    await assert.rejects(()=>vote(staleVariant,'accept'),/source location or variant changed/);await vote(staleVariant,'veto');assert.ok(!assets().imageIds.includes(staleVariant.imageId))
+    const beforeInvalid=structuredClone(read());const invalid=structuredClone(beforeInvalid);invalid.groups.find(g=>g.id===other).backgrounds.find(b=>b.key===base.key).variants={rain:'unowned-variant'}
+    await assert.rejects(()=>request('save_cast_library',{library:invalid}),/available background image/);assert.deepEqual(read(),beforeInvalid)
+    console.log('Location variant backend PASS: canonical img2img, candidate review, duplicate/stale/cross-account checks, ownership, derivative provenance')
     console.log('Manual background review PASS: inherited settings, isolated overrides, preview gate, veto, retry, stale approval and accepted library references')
+    // Optimize only accepted candidates, including semantic variant provenance.
+    {
+      const originalGet=spindle.images.get,originalRead=spindle.images.readBinary,originalUpload=spindle.images.upload,originalBun=globalThis.Bun;
+      const sourceBytes=new Uint8Array(await readFile(new URL('./fixtures/delivery-source.png',import.meta.url))),optimizedBytes=new Uint8Array(await readFile(new URL('./fixtures/delivery-optimized.webp',import.meta.url))),encodedIds=[];
+      let lastRead='';const copies=new Set();
+      try{
+        await request('set_output_optimization',{autoOptimize:true,webpQuality:95});
+        spindle.images.get=async(id,opts)=>copies.has(id)?{id,url:`/api/v1/images/${id}`,mime_type:'image/webp'}:owned.has(id)?{id,url:`/api/v1/images/${id}`,mime_type:'image/png'}:originalGet(id,opts);
+        spindle.images.readBinary=async(id,userId)=>{assert.equal(userId,'user-1');assert.ok(owned.has(id));lastRead=id;return sourceBytes};
+        globalThis.Bun={Image:class{webp(){return this}async buffer(){encodedIds.push(lastRead);return optimizedBytes}}};
+        spindle.images.upload=async(input,userId)=>{assert.equal(userId,'user-1');assert.equal(input.mime_type,'image/webp');const id=`optimized-${lastRead}`;copies.add(id);return {id}};
+        await request('generate_cast_background',{groupId:other,key:'webp-veto',name:'Veto',prompt:'Empty room',review:true,settings:{}});await wait(()=>job('webp-veto','review'),'WebP veto candidate');const veto=await getCandidate('webp-veto');assert.equal(encodedIds.length,0);await vote(veto,'veto');assert.equal(encodedIds.length,0);
+        await request('generate_cast_background',{groupId:other,key:'webp-accept',name:'Accept',prompt:'Empty room',review:true,settings:{}});await wait(()=>job('webp-accept','review'),'WebP accepted candidate');const accepted=await getCandidate('webp-accept');assert.equal(encodedIds.length,0);await vote(accepted,'accept');assert.deepEqual(encodedIds,[accepted.imageId]);assert.equal(backgrounds().find(b=>b.key==='webp-accept').id,`optimized-${accepted.imageId}`);assert.ok(owned.has(accepted.imageId));
+        await variantDraft('webp-rain',{...variant,condition:'rain'});await wait(()=>job('webp-rain','review'),'WebP variant candidate');const rain=await getCandidate('webp-rain');assert.equal(encodedIds.length,1);await vote(rain,'accept');assert.equal(backgrounds().find(b=>b.key===base.key).variants.rain,`optimized-${rain.imageId}`);const derivative=userFiles.get('generation-records.json').find(r=>r.imageId===`optimized-${rain.imageId}`);assert.equal(derivative.studioMetadata.studio_background_variant,'rain');assert.equal(derivative.initImageId,rain.imageId);assert.ok(owned.has(rain.imageId));
+        console.log('WebP background publication PASS: veto and review untouched, accepted source retained, variants preserve lineage');
+      }finally{spindle.images.get=originalGet;spindle.images.readBinary=originalRead;spindle.images.upload=originalUpload;globalThis.Bun=originalBun;userFiles.delete('studio-output-optimization.json')}
+    }
 
 
   }finally{
-    spindle.imageGen.generateStream=oldStream;spindle.images.get=oldGet;spindle.world_books.getActivated=oldActivated;spindle.world_books.entries.get=oldEntry
+    spindle.imageGen.generateStream=oldStream;spindle.images.get=oldGet;spindle.world_books.getActivated=oldActivated;spindle.world_books.entries.get=oldEntry;spindle.images.readBinary=oldRead
     permissions.clear();for(const p of oldPermissions)permissions.add(p)
     userFiles.clear();for(const [k,v] of savedFiles)userFiles.set(k,v)
   }
@@ -4097,6 +4374,21 @@ console.log('Manual Lore PASS: explicit cross-book selection, authoritative mode
     first.fire();await delay(60);assert.equal(rows().filter(x=>x.key==='mina').length,1,'Original reply cannot recreate removed member')
     emit('recreate',packet('mina'));await wait(()=>rows().filter(x=>x.key==='mina').some(x=>x.status==='review'),'Fresh reply can recreate removed character')
     assert.equal(rows().filter(x=>x.key==='mina').length,2);assert.equal(member('mina'),undefined);assert.ok(oldImages.every(id=>owned.has(id)))
+    // A complete production job uses WebP only at expression publication, after cutout.
+    {
+      const oldRead=spindle.images.readBinary,oldUpload=spindle.images.upload,oldBun=globalThis.Bun;
+      const sourceBytes=new Uint8Array(await readFile(new URL('./fixtures/delivery-source.png',import.meta.url))),optimizedBytes=new Uint8Array(await readFile(new URL('./fixtures/delivery-optimized.webp',import.meta.url))),encodedIds=[];let lastRead='';
+      try{
+        await request('set_output_optimization',{autoOptimize:true,webpQuality:95});await request('set_cast_genesis_settings',{groupId:group,settings:{...settings,approval:'auto'}});
+        spindle.images.readBinary=async(id,userId)=>{assert.ok(owned.has(id));lastRead=id;return sourceBytes};
+        globalThis.Bun={Image:class{webp(){return this}async buffer(){encodedIds.push(lastRead);return optimizedBytes}}};
+        spindle.images.upload=async(input,userId)=>{assert.equal(userId,'user-1');const id=`optimized-${lastRead}`;owned.set(id,{id,url:`/api/v1/images/${id}`,mime_type:'image/webp'});return {id}};
+        emit('webp-delivery',packet('webp-actor'));await wait(()=>['ready','error'].includes(job('webp-actor')?.status),'WebP Genesis did not finish');assert.equal(job('webp-actor').status,'ready',job('webp-actor').error);
+        assert.equal(encodedIds.length,6);for(const id of encodedIds){assert.ok(owned.has(id),'Final original must be retained');const rec=userFiles.get('generation-records.json').find(r=>r.imageId===id);assert.equal(rec.studioMetadata.studio_stage,'background_removed');const delivery=userFiles.get('generation-records.json').find(r=>r.imageId===`optimized-${id}`);assert.equal(delivery.initImageId,id);assert.equal(delivery.studioMetadata.studio_genesis_job,job('webp-actor').id)}
+        assert.ok(Object.values(member('webp-actor').images).every(im=>im.id.startsWith('optimized-')));
+        console.log('WebP Genesis PASS: all six cutouts published, originals retained, no draft or enhancement encoding');
+      }finally{spindle.images.readBinary=oldRead;spindle.images.upload=oldUpload;globalThis.Bun=oldBun;userFiles.delete('studio-output-optimization.json')}
+    }
   }finally{spindle.imageGen.generateStream=old.stream;spindle.images.get=old.get;spindle.images.readBinary=old.read;spindle.images.delete=old.delete;spindle.generate.quiet=old.quiet;permissions.clear();for(const p of savedPermissions)permissions.add(p);userFiles.clear();for(const [k,v]of savedFiles)userFiles.set(k,v)}
 }
 console.log('Cast Genesis PASS: empty-album protocol, opt-in, sidecar, user budget, final-only cleanup, immutable reply, replay exclusion, review, failure and durable retry')
@@ -4212,7 +4504,7 @@ console.log('Explicit count PASS: strict validation, grouped weights, actor isol
 {
  const originalGet=spindle.images.get,originalList=spindle.images.list,originalUpload=spindle.images.uploadFromDataUrl,originalDelete=spindle.images.delete
  const libraryBefore=structuredClone(userFiles.get('cast-library.json')), images=new Map([['edit-source',{id:'edit-source',owner_chat_id:'chat-1'}],['other-expression',{id:'other-expression'}]])
- const png='data:image/png;base64,'+(await readFile(new URL('./fixtures/cast-portrait.png',import.meta.url))).toString('base64')
+ const png='data:image/png;base64,'+(await readFile(new URL('./fixtures/edit-native-portrait.png',import.meta.url))).toString('base64')
  let uploads=0
  try{
   spindle.images.get=async(id,options)=>{assert.equal(options.userId,'user-1');return images.get(id)||null}
@@ -4220,9 +4512,26 @@ console.log('Explicit count PASS: strict validation, grouped weights, actor isol
   spindle.images.uploadFromDataUrl=async(data,options)=>{assert.equal(data,png);assert.equal(options.userId,'user-1');assert.equal(options.owner_chat_id,'chat-1');assert.match(options.originalFilename,/edit\.png$/);const id=`edited-${++uploads}`;const image={id};images.set(id,image);return image}
   spindle.images.delete=async()=>{throw new Error('Editor must never delete images')}
   await request('save_cast_library',{library:{groups:[{id:'edit-group',name:'Edit',backgrounds:[{key:'scene',id:'edit-source',name:'Scene'}]}],members:[{id:'edit-member',groupId:'edit-group',name:'Actor',prefix:'actor',images:{neutral:{id:'edit-source',url:'/api/v1/images/edit-source'}}},{id:'edit-other',groupId:'edit-group',name:'Other',prefix:'other',images:{neutral:{id:'other-expression',url:'/api/v1/images/other-expression'}}}]}})
-  const result=(await request('save_local_edit',{png,sourceId:'edit-source',label:'Actor'})).data
+  // A valid real PNG crossing multiple transport frames must round-trip byte for byte.
+  const uploadId='edit-chunk-fixture',chunkSize=96*1024
+  assert.ok(png.length>chunkSize)
+  const first={uploadId,offset:0,total:png.length,chunk:png.slice(0,chunkSize)}
+  await assert.rejects(request('edit_png_chunk',{...first,offset:chunkSize}),/Invalid PNG transfer|out of order/)
+  assert.equal((await request('edit_png_chunk',first)).data.received,chunkSize)
+  await assert.rejects(request('edit_png_chunk',first),/out of order/)
+  await assert.rejects(request('save_local_edit',{uploadId,sourceId:'edit-source',label:'Actor'}),/incomplete/)
+  const foreignRequestId='foreign-edit-commit';await frontendHandler({type:'save_local_edit',requestId:foreignRequestId,uploadId,sourceId:'edit-source'},'user-2')
+  assert.equal(sent.findLast(e=>e.payload.requestId===foreignRequestId).payload.type,'studio_error')
+  assert.equal(uploads,0)
+  for(let offset=chunkSize;offset<png.length;offset+=chunkSize){const chunk=png.slice(offset,offset+chunkSize);assert.equal((await request('edit_png_chunk',{uploadId,offset,total:png.length,chunk})).data.received,offset+chunk.length)}
+  const result=(await request('save_local_edit',{uploadId,sourceId:'edit-source',label:'Actor'})).data
+  await assert.rejects(request('save_local_edit',{uploadId,sourceId:'edit-source',label:'Actor'}),/incomplete/)
+  await request('edit_png_chunk',{...first,uploadId:'discard-me'})
+  await frontendHandler({type:'discard_edit_png',uploadId:'discard-me'},'user-1')
+  await assert.rejects(request('save_local_edit',{uploadId:'discard-me',sourceId:'edit-source'}),/incomplete/)
+
   assert.equal(result.id,'edited-1');assert.equal(result.record.studioMetadata.studio_storage,'lumi_only');assert.equal(result.record.studioMetadata.studio_stage,'local_edit');assert.equal(result.record.swarmPathVerified,false)
-  assert.ok(result.record.parameters.width>0&&result.record.parameters.height>0)
+  assert.equal(result.record.parameters.width,1536);assert.equal(result.record.parameters.height,2048)
   await request('replace_cast_edit',{memberId:'edit-member',expression:'neutral',sourceId:'edit-source',imageId:result.id})
   const current=()=>userFiles.get('cast-library.json')
   assert.equal(current().members.find(m=>m.id==='edit-member').images.neutral.id,result.id)
@@ -4233,7 +4542,14 @@ console.log('Explicit count PASS: strict validation, grouped weights, actor isol
   await request('replace_cast_edit',{groupId:'edit-group',backgroundKey:'scene',sourceId:'edit-source',imageId:second.id})
   assert.equal(current().groups[0].backgrounds[0].id,second.id)
   await assert.rejects(request('save_local_edit',{png,sourceId:'unknown',label:'No access'}),/no longer available/)
-  assert.equal(uploads,2);assert.ok(images.has('edit-source'));assert.ok(images.has('edited-1'));assert.ok(images.has('edited-2'))
+  const getBeforeFinalize=spindle.images.get
+  spindle.images.get=async(id,options)=>{if(id==='edit-source')assert.equal(options.onlyOwned,true);return getBeforeFinalize(id,options)}
+  const finalizeId='finalize-chunk-fixture'
+  for(let offset=0;offset<png.length;offset+=chunkSize){const chunk=png.slice(offset,offset+chunkSize);assert.equal((await request('edit_png_chunk',{uploadId:finalizeId,offset,total:png.length,chunk})).data.received,offset+chunk.length)}
+  const finished=(await request('save_local_edit',{uploadId:finalizeId,sourceId:'edit-source',label:'Despill',operation:'finalize-despill',workspaceId:'finalize-fixture'})).data
+  assert.equal(finished.id,'edited-3');assert.equal(finished.record.studioMetadata.studio_surface,'finalize');assert.equal(finished.record.parameters.width,1536);assert.equal(finished.record.parameters.height,2048)
+  await frontendHandler({type:'finalize_protect',workspaceId:'finalize-fixture',ids:[],release:true},'user-1')
+  assert.equal(uploads,3);assert.ok(images.has('edit-source'));assert.ok(images.has('edited-1'));assert.ok(images.has('edited-2'));assert.ok(images.has('edited-3'))
  }finally{spindle.images.get=originalGet;spindle.images.list=originalList;spindle.images.uploadFromDataUrl=originalUpload;spindle.images.delete=originalDelete;userFiles.set('cast-library.json',libraryBefore)}
 }
 console.log('Studio Edit backend PASS: scoped PNG upload, local provenance, exact Cast expression/background replacement, stale edit rejection and original retention')
@@ -4265,7 +4581,7 @@ console.log('Studio Edit backend PASS: scoped PNG upload, local provenance, exac
   const second=await stage({kind:'refine',reference:true,guidance:2.75,end:.6,creativity:.25,steps:40,seed:42,cfg:5},{imageId:first.id});assert.equal(second.record.initImageId,first.id);assert.equal(second.record.studioMetadata.studio_parent_id,first.record.studioMetadata.studio_asset_id)
   const graph=(i)=>Object.values(JSON.parse(JSON.parse(calls[i].parameters.rawRequestOverride).comfyworkflowraw));const ref=graph(1).find(n=>n.class_type==='AnimaRefAdapter');assert.equal(ref.inputs.ref_guidance,2.75);assert.equal(ref.inputs.ref_end,.6);assert.equal(graph(1).find(n=>n.class_type==='KSampler').inputs.denoise,.25);assert.ok(graph(1).some(n=>n.class_type==='VAEEncode'));assert.ok(!graph(1).some(n=>n.class_type==='EmptyLatentImage'))
   const detail=await stage({kind:'detail',detector:'bbox/hand_yolov8s.pt',creativity:.3,seed:42,detailGuide:640,detailMax:1280,detailThreshold:.45,detailCrop:2,detailFeather:8,detailCycles:2,detailPrompt:'detailed eyes',detailNegative:'muddy eyes'},{imageId:second.id});assert.equal(detail.record.studioMetadata.studio_stage,'detailer_result');assert.equal(graph(2).find(n=>n.class_type==='UltralyticsDetectorProvider').inputs.model_name,'bbox/hand_yolov8s.pt');assert.equal(graph(2).find(n=>n.class_type==='FaceDetailer').inputs.denoise,.3);const d=graph(2).find(n=>n.class_type==='FaceDetailer').inputs;assert.equal(d.guide_size,640);assert.equal(d.max_size,1280);assert.equal(d.bbox_threshold,.45);assert.equal(d.bbox_crop_factor,2);assert.equal(d.feather,8);assert.equal(d.cycle,2);assert.equal(calls[2].prompt,'detailed eyes');assert.equal(calls[2].negativePrompt,'muddy eyes')
-  const upscale=await stage({kind:'upscale',model:caps.upscalers[0],scale:2},{imageId:detail.id});assert.equal(upscale.record.initImageId,detail.id);assert.ok(graph(3).some(n=>n.class_type==='UpscaleModelLoader'))
+  const upscale=await stage({kind:'upscale',model:caps.upscalers[0],scale:1},{imageId:detail.id});assert.equal(upscale.record.initImageId,detail.id);assert.ok(graph(3).some(n=>n.class_type==='UpscaleModelLoader'));const resized=graph(3).find(n=>n.class_type==='ImageScale');assert.equal(resized.inputs.upscale_method,'lanczos');assert.equal(resized.inputs.width,png.readUInt32BE(16));assert.equal(resized.inputs.height,png.readUInt32BE(20));assert.deepEqual(resized.inputs.image,['3',0]);assert.ok(graph(3).some(n=>n.class_type==='ImageUpscaleWithModel'))
   const cutout=await stage({kind:'cutout'},{imageId:upscale.id});assert.equal(cutout.record.studioMetadata.studio_stage,'background_removed');assert.ok(graph(4).some(n=>n.class_type==='JoinImageWithAlpha'))
   const mask=(await request('smart_selection',{...base,model:caps.samModels[0],device:'cpu',x:50,y:80})).data;assert.equal(mask.record.studioMetadata.studio_stage,'selection_mask');assert.equal(graph(5).find(n=>n.class_type==='DownloadAndLoadSAM2Model').inputs.precision,'fp32');assert.deepEqual(JSON.parse(graph(5).find(n=>n.class_type==='Sam2Segmentation').inputs.coordinates_positive),[{x:50,y:80}]);assert.equal(mask.record.initImageId,'post-source')
   const before=calls.length;await assert.rejects(stage({kind:'refine'},{imageId:'not-owned'}),/not available/);await assert.rejects(stage({kind:'detail',detector:'not-installed'}),/available detector/);await assert.rejects(request('smart_selection',{...base,model:caps.samModels[0],x:-1,y:3}),/outside/);assert.equal(calls.length,before)
@@ -4276,6 +4592,97 @@ console.log('Studio Edit backend PASS: scoped PNG upload, local provenance, exac
   const manualGraph=graph(6),manualRef=manualGraph.find(n=>n.class_type==='AnimaRefAdapter');assert.equal(manualRef.inputs.ref_guidance,3.25);assert.equal(manualRef.inputs.ref_end,.7);assert.ok(manualGraph.some(n=>n.class_type==='EmptyLatentImage'));assert.match(manualGraph.find(n=>n.class_type==='KSampler').inputs.cfg,/cfg_scale/);assert.equal(calls[6].parameters.cfgScale,3.5)
   await request('generate',{manualAnimaReference:{ids:['post-source',first.id],url:'data:image/png;base64,'+png.toString('base64')},input:{...manualInput,clientJobId:'post-manual-pair'}});assert.ok(graph(7).some(n=>n.class_type==='AnimaRefAdapter'))
   await assert.rejects(request('generate',{manualAnimaReference:{id:'not-owned'},input:{...manualInput,clientJobId:'post-manual-denied'}}),/valid saved reference/);assert.equal(calls.length,8)
+  // Inline recipe integration: same compiled backend, actual provider stage runner.
+  const savedAutomation=structuredClone(userFiles.get('tag-automation-config.json')),savedProfile=structuredClone(userFiles.get('studio-generation-profile.json')),savedRecipes=structuredClone(userFiles.get('finalize-recipes.json')),savedStyles=structuredClone(userFiles.get('studio-render-styles.json'));
+  const savedRetention=structuredClone(userFiles.get('studio-output-retention.json'));
+  const finishStyle={id:'finish-style-fixture',name:'Finishing ink',positiveAppend:'@finish_style_artist'};
+  const recipeName='Inline fixture polish',chain=[{kind:'refine',reference:true,guidance:2.75,end:.6,creativity:.2,steps:45,scale:1.5},{kind:'despill',enabled:false},{kind:'detail',detector:'bbox/hand_yolov8s.pt',detailPrompt:'detail-only prompt',creativity:.2},{kind:'upscale',model:caps.upscalers[0],scale:1}];
+  try{
+   await request('set_output_retention',{skipSwarmSave:true});
+   userFiles.set('studio-render-styles.json',[finishStyle]);
+   userFiles.set('studio-generation-profile.json',{input:{connection_id:'swarm-1',model:config.model,prompt:'',negativePrompt:'bad anatomy',parameters:{width:768,height:768,sampler:'euler',scheduler:'simple',loras:['line.safetensors'],loraWeights:[.7]}},recordHints:{styleId:finishStyle.id},updatedAt:Date.now()});
+   for(const mode of ['cleanup','cleanup-refused','cleanup-favorite','cleanup-referenced','cleanup-failure','cleanup-swipe','success','failure','swipe','missing','despill','manual']){
+    const cleanup=mode.startsWith('cleanup'), fails=mode.endsWith('failure'), swipes=mode.endsWith('swipe');
+    const name=mode==='missing'?'Missing recipe':recipeName;
+    userFiles.set('finalize-recipes.json',[{name:recipeName,stages:mode==='despill'?[chain[0],{kind:'despill'}]:chain}]);
+    const automation=(await request('set_tag_automation',{config:{...savedAutomation,autoGenerate:true,autoFinalizeInline:mode!=='manual',inlineFinalizeRecipe:name,deleteDrafts:cleanup}})).data;
+    assert.equal(automation.inlineFinalizeRecipe,name);
+    const raw=inlineTag.replace('ordinary','recipe-'+mode),msg={id:'recipe-'+mode,role:'assistant',content:raw,metadata:{},swipe_id:0};taggedMessages.push(msg);
+    const draftId='recipe-'+mode+'-draft',ids=[draftId,'recipe-'+mode+'-refine','recipe-'+mode+'-detail','recipe-'+mode+'-upscale'],renders=[];
+    const deletedIds=[];
+    spindle.images.delete=async(id,userId)=>{
+      assert.equal(userId,'user-1');assert.ok(cleanup,'Only opted-in runs may delete');assert.ok(msg.content.includes(ids[3]),'Final attachment must precede deletion');assert.ok(ids.slice(0,3).includes(id),'Only this attempt’s superseded stages may be deleted');assert.ok(images.has(id));
+      if(mode==='cleanup-refused'&&id===draftId)return false;
+      deletedIds.push(id);images.delete(id);return true;
+    };
+    spindle.imageGen.generateStream=async function*(input){
+     const index=renders.length;renders.push(structuredClone(input));assert.equal(input.userId,'user-1');
+     const override=JSON.parse(input.parameters.rawRequestOverride);assert.equal(override.donotsave,true,'Global retention applies to every inline recipe stage');assert.equal(override.extra_metadata.studio_storage,index===0?'lumi_only':'swarm_no_save_requested');
+     if(index>0){assert.ok(msg.content.includes(draftId),'Intermediate stages must leave the draft in chat');assert.equal(input.studioParentImageId,ids[index-1]);assert.ok(input.parameters.referenceImages?.[0]?.data);}
+     if(fails&&index===2)throw Error('Recipe stage failed');
+     if(swipes&&index===1){msg.swipes=[msg.content,'Unrelated swipe'];msg.swipe_id=1;msg.content=msg.swipes[1];}
+     const id=ids[index];assert.ok(id);images.set(id,{id,mime_type:'image/png',owner_chat_id:'chat-1'});
+     if(index===3&&mode==='cleanup-favorite')await request('set_output_favorite',{imageId:draftId,favorite:true});
+     if(index===3&&mode==='cleanup-referenced')taggedMessages.push({id:'other-reference',role:'assistant',content:'<img src="/api/v1/images/'+draftId+'">',metadata:{},swipe_id:0});
+     yield {type:'progress',step:2,totalSteps:4};return {imageId:id,imageUrl:'/api/v1/images/'+id};
+    };
+    let job=await submitUrl(msg,raw,{force:false});assert.equal(job.inserted,true);
+    if(mode==='manual'){
+      assert.equal(renders.length,1);await request('select_inline_variant',{jobId:job.id,imageId:draftId,action:'finalize'});job=userFiles.get('tagged-image-jobs.json').find(j=>j.id===job.id);
+    }
+    const success=mode==='success'||mode==='manual'||(cleanup&&!fails&&!swipes);assert.equal(job.imageId,success?ids[3]:draftId,mode);assert.equal(renders.length,success?4:fails?3:swipes?2:1,mode);
+    if(success){assert.equal(job.draftImage?.id,mode==='cleanup'?undefined:draftId);assert.equal(job.finalImage.id,ids[3]);assert.ok(msg.content.includes(ids[3]));assert.equal(msg.metadata.swarm_studio_tagged_images.length,1);assert.equal(renders[1].parameters.steps,45);assert.equal(renders[1].parameters.denoise,.2);assert.ok(Object.values(JSON.parse(JSON.parse(renders[1].parameters.rawRequestOverride).comfyworkflowraw)).some(n=>n.class_type==='AnimaRefAdapter'));assert.equal(renders[2].prompt,'detail-only prompt');assert.equal(renders[1].studioSurface,'inline');assert.equal(images.has(ids[1]),!cleanup);assert.equal(images.has(ids[2]),!cleanup);}
+    else if(swipes){assert.equal(msg.content,'Unrelated swipe');assert.ok(msg.swipes[0].includes(draftId));}
+    else assert.ok(msg.content.includes(draftId));
+    if(fails)assert.ok(images.has(ids[1]),'A completed intermediate remains saved after later stage failure');
+    const expectedDeletes=success&&cleanup?(mode==='cleanup'?ids.slice(0,3):ids.slice(1,3)):[];
+    assert.deepEqual(deletedIds,expectedDeletes,mode);
+    assert.equal(images.has(draftId),mode!=='cleanup');
+    for(const deletedId of expectedDeletes){assert.ok(!userFiles.get('generation-records.json').some(r=>r.imageId===deletedId));assert.ok(userFiles.get('studio-assets-v1.json').some(r=>r.imageId===deletedId),'Retain provenance');assert.ok(!userFiles.get('output-folders.json').some(f=>f.imageIds.includes(deletedId)));}
+    if(success&&mode!=='manual'){const receipt=sent.findLast(x=>x.payload.type==='inline_finalize_completed'&&x.payload.data.finalId===ids[3]);assert.deepEqual(receipt?.payload.data.deletedIds,expectedDeletes);}
+    if(success){const record=userFiles.get('generation-records.json').find(r=>r.imageId===ids[3]);assert.deepEqual(record.renderStyle,{id:finishStyle.id,name:finishStyle.name,source:'workspace',inherited:true});}
+    console.log('Inline recipe '+mode+': '+renders.length+' renders, correct final attachment or retained draft');
+   }
+   {
+    const previousRead=spindle.images.readBinary,previousUpload=spindle.images.upload,previousBun=globalThis.Bun;
+    const sourceBytes=new Uint8Array(await readFile(new URL('./fixtures/delivery-source.png',import.meta.url))),optimizedBytes=new Uint8Array(await readFile(new URL('./fixtures/delivery-optimized.webp',import.meta.url))),encodedIds=[];let lastRead='';
+    try{
+     spindle.images.readBinary=async(id,userId)=>{assert.ok(images.has(id));assert.equal(userId,'user-1');lastRead=id;return sourceBytes};
+     globalThis.Bun={Image:class{webp(){return this}async buffer(){encodedIds.push(lastRead);return optimizedBytes}}};
+     spindle.images.upload=async(input,userId)=>{assert.equal(userId,'user-1');const id=`optimized-${lastRead}`;images.set(id,{id,mime_type:'image/webp',url:`/api/v1/images/${id}`});return {id}};
+     spindle.images.delete=async()=>assert.fail('Delivery source must never be deleted');
+     for(const mode of ['base','chain','recipe-only']){
+      await request('set_output_optimization',{autoOptimize:mode!=='recipe-only',webpQuality:95});
+      await request('set_tag_automation',{config:{...savedAutomation,autoGenerate:true,autoFinalizeInline:mode!=='base',inlineFinalizeRecipe:recipeName,deleteDrafts:false}});
+      userFiles.set('finalize-recipes.json',[{name:recipeName,stages:chain,optimizeWebp:mode==='recipe-only'}]);
+      const raw=inlineTag.replace('ordinary','webp-inline-'+mode),msg={id:'webp-inline-'+mode,role:'assistant',content:raw,metadata:{},swipe_id:0};taggedMessages.push(msg);
+      const ids=Array.from({length:4},(_,i)=>`webp-inline-${mode}-${i}`),renders=[];encodedIds.length=0;
+      spindle.imageGen.generateStream=async function*(input){const index=renders.length;renders.push(input);const id=ids[index];assert.ok(id);if(index>0)assert.equal(input.studioParentImageId,ids[index-1],'Refinement must read lossless parent');images.set(id,{id,mime_type:'image/png',url:`/api/v1/images/${id}`});yield {type:'progress',step:2,totalSteps:4};return {imageId:id,imageUrl:`/api/v1/images/${id}`}};
+      let job=await submitUrl(msg,raw,{force:false});assert.equal(job.inserted,true);
+      if(mode==='base'){
+       assert.equal(renders.length,1);assert.deepEqual(encodedIds,[ids[0]]);assert.equal(job.imageId,`optimized-${ids[0]}`);assert.equal(job.finalImage,undefined,'Encoding must not disable manual Finalize');assert.ok(images.has(ids[0]));
+       await request('select_inline_variant',{jobId:job.id,imageId:job.imageId,action:'finalize'});job=userFiles.get('tagged-image-jobs.json').find(j=>j.id===job.id);assert.deepEqual(encodedIds,[ids[0],ids[3]]);
+      }else assert.deepEqual(encodedIds,[ids[3]]);
+      assert.equal(renders.length,4);assert.equal(job.imageId,`optimized-${ids[3]}`);assert.ok(msg.content.includes(job.imageId));assert.ok(ids.every(id=>images.has(id)));assert.equal(job.finalImage.id,job.imageId);
+      if(mode==='chain'){
+       const working=(await request('postproduction_source',{imageId:job.imageId,workingSource:true})).data;
+       assert.equal(working.image.id,ids[3]);assert.equal(working.record.imageId,ids[3]);
+       assert.equal((await request('postproduction_source',{imageId:job.imageId})).data.imageId,job.imageId);
+       const parent=images.get(ids[3]);images.delete(ids[3]);
+       try{const fallback=(await request('postproduction_source',{imageId:job.imageId,workingSource:true})).data;assert.equal(fallback.image.id,job.imageId);assert.equal(fallback.record.imageId,job.imageId)}finally{images.set(ids[3],parent)}
+       await assert.rejects(()=>request('postproduction_source',{imageId:'not-owned',workingSource:true}),/saved Studio output you own/);
+       const get=spindle.images.get;
+       try{spindle.images.get=async(id,opts)=>{assert.equal(opts.onlyOwned,true);if(opts.userId==='user-2')return null;return get(id,opts)};
+        await frontendHandler({type:'postproduction_source',requestId:'foreign-expression-source',imageId:job.imageId,workingSource:true},'user-2');
+        assert.equal(sent.findLast(x=>x.payload.requestId==='foreign-expression-source').payload.type,'studio_error');
+       }finally{spindle.images.get=get}
+       console.log('Expression Finalize working source PASS: retained parent, missing parent fallback, legacy response, account isolation');
+      }
+     }
+     console.log('WebP inline PASS: base-only publication, manual Finalize from original, auto chain and recipe-only terminal encoding');
+    }finally{spindle.images.readBinary=previousRead;spindle.images.upload=previousUpload;globalThis.Bun=previousBun;userFiles.delete('studio-output-optimization.json')}
+   }
+  }finally{userFiles.set('tag-automation-config.json',savedAutomation);userFiles.set('studio-generation-profile.json',savedProfile);userFiles.set('finalize-recipes.json',savedRecipes);userFiles.set('studio-render-styles.json',savedStyles);if(savedRetention===undefined)userFiles.delete('studio-output-retention.json');else userFiles.set('studio-output-retention.json',savedRetention)}
   await frontendHandler({type:'finalize_protect',workspaceId:'fixture-workspace',release:true},'user-1')
  }finally{spindle.images.get=saved.get;spindle.images.readBinary=saved.read;spindle.cors=saved.cors;spindle.imageGen.generateStream=saved.stream;spindle.images.delete=saved.delete}
 }
@@ -4366,8 +4773,10 @@ console.log('Stage Direction backend PASS: independent narration backgrounds, sc
 // the legacy provider, errors and a failing log sink without altering dispatch.
 {
   const previous={stream:spindle.imageGen.generateStream,generate:spindle.imageGen.generate,info:spindle.log.info,files:structuredClone(userFiles)}
-  const events=[], lines=[]
-  const collect=line=>{if(line.startsWith('[Swarm Studio timing] ')){lines.push(line);events.push(JSON.parse(line.slice('[Swarm Studio timing] '.length)))}}
+  let events=[], lines=[]
+  const hostTraces=[]
+  const collect=line=>{if(line.startsWith("[Swarm Studio timing] ")||line.startsWith("[Swarm Studio inline] "))hostTraces.push(line)}
+  const refresh=async()=>{lines=(await request("read_studio_diagnostics")).data.lines;events=lines.filter(line=>line.startsWith("[Swarm Studio timing] ")).map(line=>JSON.parse(line.slice("[Swarm Studio timing] ".length)))}
   const forAttempt=id=>events.filter(e=>e.attemptId===id)
   const run=id=>frontendHandler({type:'generate',requestId:id,input:{connection_id:'swarm-1',clientJobId:id,model:'base.safetensors',prompt:'PRIVATE_TIMING_PROMPT',negativePrompt:'PRIVATE_TIMING_NEGATIVE',parameters:{seed:42}}},'user-1')
   const summary=id=>forAttempt(id).find(e=>e.action==='provider-summary')
@@ -4390,6 +4799,7 @@ console.log('Stage Direction backend PASS: independent narration backgrounds, sc
     const id='timing-stream-fixture', pending=run(id)
     await bounded(entered.promise)
     assert.equal(calls,1)
+    await refresh()
     assert.equal(forAttempt(id).filter(e=>e.action==='provider-near-end').length,1)
     assert.equal(summary(id),undefined,'A delayed final result is not reported prematurely')
     const snapshot=(await request('read_studio_diagnostics')).data
@@ -4409,6 +4819,7 @@ console.log('Stage Direction backend PASS: independent narration backgrounds, sc
     const delta=(await request('read_studio_diagnostics',{captureId:snapshot.captureId,after:snapshot.lastSequence})).data
     assert.equal(delta.reset,false);assert.ok(delta.lines.some(line=>line.includes(id)&&line.includes('provider-summary')))
     assert.ok(!delta.lines.some(line=>line.includes(id)&&line.includes('provider-near-end')))
+    await refresh()
     const result=summary(id)
     assert.ok(result);assert.equal(result.outcome,'returned');assert.equal(result.transport,'stream');assert.equal(result.eventCount,5);assert.equal(result.progressCount,2);assert.equal(result.previewCount,2)
     assert.equal(result.lastStep,23);assert.equal(result.lastTotal,25);assert.ok(result.lastProgressToResultMs>=15);assert.ok(result.maxReadWaitMs>=15)
@@ -4417,18 +4828,60 @@ console.log('Stage Direction backend PASS: independent narration backgrounds, sc
     for(const action of ['manual-prepare-start','manual-prepare-complete','metadata-start','metadata-ready','provider-dispatch','provider-stream-open','provider-first-event','provider-first-progress','provider-first-preview','provider-summary','swarm-reported-timing','manual-result-published'])assert.ok(sequence.includes(action),action)
     assert.ok(sequence.indexOf('provider-summary')<sequence.indexOf('manual-result-published'))
     assert.equal(sent.filter(e=>e.payload.clientJobId===id&&e.payload.type==='generation_progress').length,4,'Diagnostics must not suppress or add progress messages')
+    const originalHost=spindle.host
+    try {
+      spindle.host={capabilities:{'image-gen-stream-trace-v1':1}}
+      spindle.imageGen.generateStream=async function*(input){
+        assert.equal(input.includeTrace,true)
+        yield {type:'status',step:23,totalSteps:25}
+        yield {type:'trace',traceId:'trace-fixture',action:'image-preview-ready',atMs:50,providerElapsedMs:50,details:{}}
+        yield {type:'preview',imageDataUrl:'fixture-preview'}
+        for(const [action,ms] of [['socket-cleanup-start',100],['socket-cleanup-complete',1100],['image-fetch-start',1100],['image-fetch-complete',1400],['host-persist-start',1500],['host-persist-complete',1750]]) {
+          yield {type:'trace',traceId:'trace-fixture',action,atMs:ms,providerElapsedMs:action.startsWith('host-')?undefined:ms,hostElapsedMs:action.startsWith('host-')?ms:undefined,details:{count:2,prompt:'PRIVATE_TIMING_NATIVE'}}
+        }
+        yield {type:'trace',traceId:'trace-fixture',action:'raw-progress-summary',atMs:100,providerElapsedMs:100,details:{lastProgressMs:100}}
+        yield {type:'trace',traceId:'trace-fixture',action:'provider-result-ready',atMs:1490,providerElapsedMs:1490}
+        yield {type:'trace',traceId:'trace-fixture',action:'host-provider-returned',atMs:1500,hostElapsedMs:1500}
+        // A duplicate terminal status must not change the native tail.
+        yield {type:'status',step:25,totalSteps:25}
+        yield {type:'done',result:{imageId:'native-trace-fixture',imageUrl:'/fixture'}}
+      }
+      await run('native-trace-fixture');await refresh()
+      const native=forAttempt('native-trace-fixture').filter(e=>e.action==='native-provider-trace')
+      assert.equal(native.length,10);assert.deepEqual(native.find(e=>e.nativeAction==='socket-cleanup-start').details,{count:2})
+      assert.equal(summary('native-trace-fixture').progressCount,2)
+      assert.equal(summary('native-trace-fixture').nativeLastProgressToSavedMs,1640)
+      const progress=sent.filter(e=>e.payload.clientJobId==='native-trace-fixture'&&e.payload.type==='generation_progress')
+      assert.ok(progress.some(e=>e.payload.data.phase==='Saving image in Lumiverse…'))
+      assert.ok(progress.some(e=>e.payload.data.preview==='fixture-preview'&&e.payload.data.phase==='Image available · processing batch…'))
+      assert.ok(forAttempt('native-trace-fixture').some(e=>e.action==='provider-image-preview-dispatch'&&e.previewCharacters===15))
+      await frontendHandler({type:'inline_preview_status',clientJobId:'native-trace-fixture',accepted:true,reason:'cached',previewCharacters:5500000},'user-1')
+      await frontendHandler({type:'inline_preview_status',clientJobId:'native-trace-fixture',accepted:'yes',reason:'cached',previewCharacters:5500000},'user-1')
+      await refresh()
+      const receipts=forAttempt('native-trace-fixture').filter(e=>e.action==='inline-preview-cached')
+      assert.equal(receipts.length,1);assert.equal(receipts[0].previewCharacters,5500000)
+
+      assert.ok(progress.every(e=>[23,25].includes(e.payload.data.step)&&e.payload.data.totalSteps===25))
+      assert.doesNotMatch(lines.join('\n'),/PRIVATE_TIMING_NATIVE/)
+    } finally {spindle.host=originalHost}
     delete spindle.imageGen.generateStream
     spindle.imageGen.generate=async()=>({imageId:'timing-legacy',imageUrl:'/api/v1/image-gen/results/timing-legacy'})
-    await run('timing-legacy-fixture');assert.equal(summary('timing-legacy-fixture').transport,'legacy');assert.equal(summary('timing-legacy-fixture').firstProgressMs,undefined)
+    await run('timing-legacy-fixture');await refresh();assert.equal(summary('timing-legacy-fixture').transport,'legacy');assert.equal(summary('timing-legacy-fixture').firstProgressMs,undefined)
     spindle.imageGen.generateStream=()=>{throw Error('PRIVATE_TIMING_ERROR')}
-    await run('timing-error-fixture');assert.equal(summary('timing-error-fixture').outcome,'error')
+    await run('timing-error-fixture');await refresh();assert.equal(summary('timing-error-fixture').outcome,'error')
     const abortEntered=deferred(), abortRelease=deferred()
     spindle.imageGen.generateStream=()=>({next(){abortEntered.resolve();return abortRelease.promise}})
     const aborted=run('timing-abort-fixture');await bounded(abortEntered.promise)
     await request('interrupt_generation',{clientJobId:'timing-abort-fixture',connectionId:'swarm-1'});await bounded(aborted)
+    await refresh()
+    assert.deepEqual(hostTraces,[], "Scoped timing and lifecycle records must not spam the host logger")
     assert.equal(summary('timing-abort-fixture').outcome,'aborted');abortRelease.resolve({done:true,value:{imageId:'late'}})
     assert.doesNotMatch(lines.join('\n'),/PRIVATE_TIMING_/,'Timing records must not leak prompts, preview contents or error text')
-    spindle.log.info=line=>{if(line.startsWith('[Swarm Studio timing] '))throw Error('mock logger failure')}
+    await frontendHandler({type:"settle_tagged_generation",chatId:"unscoped-trace-chat",generationId:"unscoped-trace-generation"})
+    assert.ok(hostTraces.some(line=>line.includes("unscoped-trace-generation")), "Unscoped callbacks retain a host-only trace")
+    assert.ok(!(await request("read_studio_diagnostics")).data.lines.some(line=>line.includes("unscoped-trace-generation")))
+    spindle.log.info=line=>{if(line.startsWith('[Swarm Studio timing] ')||line.startsWith('[Swarm Studio inline] '))throw Error('mock logger failure')}
+    await frontendHandler({type:"settle_tagged_generation",chatId:"unscoped-trace-chat",generationId:"unscoped-logger-failure"})
     spindle.imageGen.generateStream=async function*(){return {imageId:'timing-log-failure',imageUrl:'/api/v1/image-gen/results/timing-log-failure'}}
     await run('timing-log-failure-fixture');assert.ok(sent.some(e=>e.payload.type==='generation_result'&&e.payload.clientJobId==='timing-log-failure-fixture'))
     assert.ok((await request('read_studio_diagnostics')).data.lines.some(line=>line.includes('timing-log-failure-fixture')&&line.includes('provider-summary')),'Capture independent of failing host logger')
@@ -4455,3 +4908,186 @@ console.log('Provider timing: delayed result, progress semantics, legacy, abort,
   assert.ok(!wrongEpoch.lines.some(line=>line.includes('timing-stream-fixture')))
 }
 console.log('Studio diagnostic capture: active reads, deltas, user isolation, rollover, epoch recovery, logger failure: ok')
+
+// Render Style provenance: the real tagged path, not a frontend-only label.
+{
+  const saved=structuredClone(userFiles),stream=spindle.imageGen.generateStream
+  const style={id:'style-fixture',name:'Artist blend',positiveAppend:'@fixture_artist, @fixture_artist_two',negativeAppend:'fixture negative'}
+  const lookStyle={id:'look-style-fixture',name:'Look ink',positiveAppend:'@look_artist'}
+  const calls=[]
+  try {
+    userFiles.set('studio-render-styles.json',[style,lookStyle]);userFiles.set('output-folders.json',[])
+    const profile={input:{connection_id:'swarm-1',model:'anima-base.safetensors',prompt:'',negativePrompt:'',parameters:{width:832,height:640}},recordHints:{styleId:style.id},updatedAt:Date.now()}
+    userFiles.set('studio-generation-profile.json',profile)
+    await request('set_tag_automation',{config:{autoGenerate:true,autoFinalizeInline:false,requestMode:'inline',promptFamily:'anima'}})
+    assert.equal((await request('bootstrap')).data.activeRenderStyleId,style.id)
+    spindle.imageGen.generateStream=async function*(input){calls.push(structuredClone({...input,signal:undefined}));const imageId=`style-receipt-${calls.length}`;return {imageId,imageUrl:`/api/v1/image-gen/results/${imageId}`}}
+    const render=async(name,prompt,attrs='',expected=style,source='workspace')=>{
+      const raw=`<swarm-image request="generate" slot="style-${name}" ${attrs}>${prompt}</swarm-image>`,msg={id:`style-message-${name}`,role:'assistant',content:raw,metadata:{},swipe_id:0};taggedMessages.push(msg)
+      const job=await submitUrl(msg,raw,{force:false});assert.equal(job.inserted,true,job.error)
+      const input=calls.at(-1);if(expected){assert.ok(input.prompt.includes(expected.positiveAppend),input.prompt);assert.equal(input.prompt.split(expected.positiveAppend).length,2,'Style addition appears once');if(expected.negativeAppend)assert.ok(input.negativePrompt.includes(expected.negativeAppend))}else assert.ok(!input.prompt.includes(style.positiveAppend))
+      let record;for(let i=0;i<100&&!record;i++){record=userFiles.get('generation-records.json')?.find(r=>r.imageId===job.imageId);if(!record)await new Promise(r=>setTimeout(r,5))}
+      assert.ok(record,'Saved history receipt');assert.deepEqual(record.renderStyle,expected?{id:expected.id,name:expected.name,source}:undefined)
+    }
+    await render('raw','portrait at breakfast','character="none"')
+    await render('already','portrait at breakfast, '+style.positiveAppend,'character="none"')
+    const plan=(await readFile(new URL('../docs/prompt-compilers/examples/rooftop.scene.txt',import.meta.url),'utf8')).trim()
+    await render('structured',plan,'character="none"')
+    userFiles.set('output-folders.json',[{id:'style-character',name:'Character',imageIds:[],binding:{type:'character',characterId:'char-1',enabled:true,styleId:lookStyle.id,positivePrompt:'',looks:[]}}])
+    await render('character','portrait','',lookStyle,'character')
+    userFiles.set('output-folders.json',[{id:'style-character',name:'Character',imageIds:[],binding:{type:'character',characterId:'char-1',enabled:true,styleId:style.id,positivePrompt:'',activeLookId:'patrol',looks:[{id:'patrol',name:'Patrol',styleId:lookStyle.id}]}}])
+    await render('look','portrait','look="Patrol"',lookStyle,'look')
+    profile.recordHints.styleId='';userFiles.set('studio-generation-profile.json',profile);userFiles.set('output-folders.json',[])
+    await render('cleared','portrait','character="none"',null)
+    assert.equal(calls.length,6)
+  } finally {spindle.imageGen.generateStream=stream;userFiles.clear();for(const [k,v]of saved)userFiles.set(k,v)}
+}
+console.log('Render Style receipts: raw and structured inline dispatch, no duplicates, character/look precedence, clear and saved history: ok')
+
+// Persistent account retention must be independent from the generation profile.
+{
+ const saved=structuredClone(userFiles),stream=spindle.imageGen.generateStream;
+ const key='studio-output-retention.json',profileKey='studio-generation-profile.json',calls=[];
+ try {
+  userFiles.delete(key);
+  const legacy={connection_id:'swarm-1',model:'anima-base.safetensors',prompt:'portrait',parameters:{width:768,height:768,rawRequestOverride:'{"param_map":{"donotsave":true,"maskblur":7}}'}};
+  userFiles.set(profileKey,{input:legacy,recordHints:{},updatedAt:Date.now()});
+  assert.equal((await request('bootstrap')).data.skipSwarmSave,true,'Migrate legacy profile on bootstrap');
+  assert.deepEqual(userFiles.get(key),{skipSwarmSave:true});
+  await request('sync_studio_profile',{input:{...legacy,parameters:{width:896,height:640}},recordHints:{}});
+  assert.equal((await request('bootstrap')).data.skipSwarmSave,true,'Replacing profile cannot reset retention');
+  spindle.imageGen.generateStream=async function*(input){calls.push(structuredClone({...input,signal:undefined}));const imageId=`retention-fixture-${calls.length}`;return {imageId,imageUrl:`/api/v1/image-gen/results/${imageId}`}};
+  for(const surface of ['main_studio','quick_create']){
+   await request('generate',{input:{...legacy,studioSurface:surface,clientJobId:`retention-${surface}`,parameters:{width:768,height:768,rawRequestOverride:'{"donotsave":false,"maskblur":7}'}}});
+   const raw=JSON.parse(calls.at(-1).parameters.rawRequestOverride);assert.equal(raw.donotsave,true);assert.equal(raw.maskblur,7);assert.equal(raw.extra_metadata.studio_storage,'lumi_only');
+   const record=userFiles.get('generation-records.json').find(r=>r.imageId===`retention-fixture-${calls.length}`);assert.equal(record.swarmPathVerified,false);assert.equal(record.swarmPath,'');
+  }
+  await request('set_output_retention',{skipSwarmSave:false});
+  assert.equal((await request('bootstrap')).data.skipSwarmSave,false,'Explicit off wins over old raw profile');
+  await request('generate',{input:{...legacy,clientJobId:'retention-off'}});
+  const raw=JSON.parse(calls.at(-1).parameters.rawRequestOverride);assert.equal(raw.donotsave,undefined);assert.equal(raw.maskblur,7);assert.equal(raw.extra_metadata.studio_storage,undefined);
+  await assert.rejects(request('set_output_retention',{skipSwarmSave:'true'}),/valid output retention/);assert.deepEqual(userFiles.get(key),{skipSwarmSave:false});
+  assert.equal(calls.length,3);
+ } finally {spindle.imageGen.generateStream=stream;userFiles.clear();for(const [k,v] of saved)userFiles.set(k,v)}
+}
+console.log('Global output retention: legacy migration, profile independence, manual and Quick Create dispatch, native history and explicit off: ok')
+
+// Terminal WebP delivery: real encoded fixture bytes, mocked native codec and
+// actual worker request/ownership/provenance path. No provider generation.
+{
+ const saved=structuredClone(userFiles),oldGet=spindle.images.get,oldRead=spindle.images.readBinary,oldUpload=spindle.images.upload,oldData=spindle.images.uploadFromDataUrl,oldBun=globalThis.Bun;
+ const png=new Uint8Array(await readFile(new URL('./fixtures/delivery-source.png',import.meta.url))),webp=new Uint8Array(await readFile(new URL('./fixtures/delivery-optimized.webp',import.meta.url))),images=new Map([['delivery-source',{id:'delivery-source',mime_type:'image/png',original_filename:'portrait.png',owner_chat_id:'chat-1'}]])
+ let uploads=0,encodes=0,quality=0,output=webp
+ try{
+  userFiles.delete('studio-output-optimization.json');userFiles.set('generation-records.json',[])
+  spindle.images.get=async(id,opt)=>{assert.equal(opt.userId,'user-1');return images.get(id)||null}
+  spindle.images.readBinary=async(id,userId)=>{assert.equal(id,'delivery-source');assert.equal(userId,'user-1');return png}
+  spindle.images.upload=async(input,userId)=>{assert.equal(userId,'user-1');assert.equal(input.mime_type,'image/webp');assert.equal(input.owner_chat_id,'chat-1');assert.deepEqual(input.data,webp);assert.match(input.filename,/\.webp$/);const id=`delivery-webp-${++uploads}`;const image={id,mime_type:'image/webp'};images.set(id,image);return image}
+  globalThis.Bun={Image:class {constructor(input,opts){assert.deepEqual(input,png);assert.equal(opts.autoOrient,false)}webp(opts){quality=opts.quality;encodes++;return this}async buffer(){return output}}}
+  assert.deepEqual((await request('bootstrap')).data.outputOptimization,{autoOptimize:false,webpQuality:95})
+  assert.equal((await request('optimize_delivery_image',{imageId:'delivery-source'})).data.reason,'disabled');assert.equal(encodes,0)
+  await assert.rejects(request('set_output_optimization',{autoOptimize:true,webpQuality:101}),/valid WebP/)
+  await request('set_output_optimization',{autoOptimize:true,webpQuality:93})
+  assert.deepEqual((await request('bootstrap')).data.outputOptimization,{autoOptimize:true,webpQuality:93})
+  await assert.rejects(request('optimize_delivery_image',{imageId:'foreign-image',force:true}),/owned image/)
+  const result=await request('optimize_delivery_image',{imageId:'delivery-source'});assert.equal(result.data.optimized,true);assert.equal(quality,93);assert.equal(result.data.originalBytes,png.length);assert.equal(result.data.encodedBytes,webp.length);assert.equal(result.data.record.initImageId,'delivery-source');assert.equal(result.data.record.studioMetadata.studio_stage,'delivery_optimized');assert.equal(result.data.record.studioMetadata.studio_storage,'lumi_only')
+  const reuse=(await request('optimize_delivery_image',{imageId:'delivery-source'})).data;assert.equal(reuse.id,result.data.id);assert.equal(reuse.reason,'reused');assert.equal(uploads,1);assert.equal(encodes,1)
+  assert.equal((await request('optimize_delivery_image',{imageId:result.data.id,force:true})).data.reason,'already-webp')
+  // Cast native imports belong to the account, not necessarily this extension.
+  const native={id:'native-import',mime_type:'image/png',original_filename:'native.png',owner_chat_id:'chat-1'};
+  const normalGet=spindle.images.get,normalRead=spindle.images.readBinary;
+  spindle.images.get=async(id,opt)=>{assert.equal(opt.userId,'user-1');if(id===native.id)return opt.onlyOwned?null:native;return normalGet(id,opt)};
+  spindle.images.readBinary=async(id,userId)=>{assert.equal(userId,'user-1');return id===native.id?png:normalRead(id,userId)};
+  assert.equal((await request('optimize_delivery_image',{imageId:native.id})).data.reason,'unavailable','Automatic delivery must not scan native imports');
+  const nativeResult=(await request('optimize_delivery_image',{imageId:native.id,force:true})).data;
+  assert.ok(nativeResult.optimized);assert.equal(nativeResult.record.initImageId,native.id);
+  // A batch may outlive the Cast snapshot. Only exact matching slots may be
+  // replaced, including shared identity projections. Preserve a concurrent edit.
+  const beforeLibrary={groups:[{id:'group-a'},{id:'group-b'}],members:[{id:'actor',groupId:'group-a',name:'Actor',prefix:'actor',images:{neutral:{id:native.id},joy:{id:'delivery-source'},anger:{id:'new-concurrent'}}},{id:'linked',registryId:'actor',groupId:'group-b',name:'Actor',prefix:'actor',images:{neutral:{id:native.id},joy:{id:'delivery-source'},anger:{id:'new-concurrent'}}}]};
+  userFiles.set('cast-library.json',beforeLibrary);
+  const entries=[{label:'neutral',sourceId:native.id,imageId:nativeResult.id},{label:'joy',sourceId:'delivery-source',imageId:result.data.id},{label:'anger',sourceId:'delivery-source',imageId:result.data.id}];
+  const commit=(await request('commit_cast_delivery_optimization',{memberId:'actor',wardrobeKey:'default',entries})).data;
+  assert.deepEqual(commit.results.map(r=>r.applied),[true,true,false]);
+  for(const member of commit.library.members){assert.equal(member.images.neutral.id,nativeResult.id);assert.equal(member.images.joy.id,result.data.id);assert.equal(member.images.anger.id,'new-concurrent')}
+  assert.deepEqual((await request('commit_cast_delivery_optimization',{memberId:'actor',entries})).data.results.map(r=>r.applied),[true,true,false],'Retry is idempotent');
+  const wrongParent=(await request('commit_cast_delivery_optimization',{memberId:'actor',entries:[{label:'anger',sourceId:'new-concurrent',imageId:result.data.id}]})).data;
+  assert.equal(wrongParent.results[0].applied,false);assert.equal(wrongParent.library.members[0].images.anger.id,'new-concurrent');
+  await assert.rejects(request('commit_cast_delivery_optimization',{memberId:'actor',entries:[entries[0],entries[0]]}),/duplicate/);
+  spindle.images.get=normalGet;spindle.images.readBinary=normalRead;
+
+  await request('set_output_optimization',{autoOptimize:true,webpQuality:94});output=new Uint8Array(webp.length+png.length);output.set(webp)
+  assert.equal((await request('optimize_delivery_image',{imageId:'delivery-source'})).data.reason,'not-smaller');assert.equal(uploads,2)
+  output=Uint8Array.of(1,2,3);assert.equal((await request('optimize_delivery_image',{imageId:'delivery-source'})).data.reason,'unavailable');assert.equal(uploads,2)
+  const data='data:image/webp;base64,'+Buffer.from(webp).toString('base64')
+  spindle.images.uploadFromDataUrl=async(input,opts)=>{assert.equal(input,data);assert.equal(opts.userId,'user-1');assert.match(opts.originalFilename,/\.webp$/);assert.equal(opts.owner_chat_id,'chat-1');return {id:'delivery-local'}}
+  await request('edit_png_chunk',{uploadId:'webp-transport',offset:0,total:data.length,chunk:data});const local=(await request('save_local_edit',{uploadId:'webp-transport',sourceId:'delivery-source',label:'Test'})).data;assert.equal(local.id,'delivery-local');assert.equal(local.record.parameters.width,240);assert.equal(local.record.parameters.height,320)
+  await assert.rejects(request('save_local_edit',{png:data.replace('image/webp','image/png'),sourceId:'delivery-source'}),/header or dimensions/)
+  assert.ok(images.has('delivery-source'))
+  // Scope preferences independently of all other mock storage paths.
+  const oldStorageGet=spindle.userStorage.getJson,oldStorageSet=spindle.userStorage.setJson,oldStream=spindle.imageGen.generateStream;
+  const accountPrefs=new Map();
+  try{
+    spindle.userStorage.getJson=async(path,opts={})=>path==='studio-output-optimization.json'?structuredClone(accountPrefs.get(opts.userId)??opts.fallback):oldStorageGet(path,opts);
+    spindle.userStorage.setJson=async(path,value,opts={})=>{if(path==='studio-output-optimization.json'){if(opts.userId==='reject-account')throw Error('write rejected');accountPrefs.set(opts.userId,structuredClone(value));return}return oldStorageSet(path,value,opts)};
+    await request('set_output_optimization',{autoOptimize:true,webpQuality:93});
+    await frontendHandler({type:'set_output_optimization',requestId:'other-optimization',autoOptimize:false,webpQuality:80},'user-2');assert.deepEqual(accountPrefs.get('user-2'),{autoOptimize:false,webpQuality:80});assert.deepEqual(accountPrefs.get('user-1'),{autoOptimize:true,webpQuality:93});
+    await frontendHandler({type:'set_output_optimization',requestId:'rejected-optimization',autoOptimize:true,webpQuality:85},'reject-account');assert.equal(sent.findLast(e=>e.payload.requestId==='rejected-optimization').payload.type,'studio_error');assert.equal(accountPrefs.has('reject-account'),false);
+    output=webp;let gen=0;const reads=[];spindle.images.readBinary=async(id,userId)=>{assert.ok(images.has(id));assert.equal(userId,'user-1');reads.push(id);return png};
+    spindle.imageGen.generateStream=async function*(input){const id=`delivery-render-${++gen}`;images.set(id,{id,mime_type:'image/png',owner_chat_id:'chat-1'});yield {step:1,totalSteps:2};return {imageId:id,imageUrl:`/api/v1/images/${id}`,model:input.model}};
+    const generate=surface=>request('generate',{input:{connection_id:'swarm-1',model:'anima-base.safetensors',prompt:'A portrait',studioSurface:surface,clientJobId:`delivery-${surface}-${gen}`,parameters:{width:240,height:320}}});
+    for(const surface of ['main_studio','quick_create']){const response=await generate(surface);assert.equal(response.data.record.studioMetadata.studio_stage,'delivery_optimized');assert.equal(response.data.record.initImageId,`delivery-render-${gen}`);assert.equal(response.data.result.imageId,response.data.record.imageId);assert.ok(images.has(`delivery-render-${gen}`))}
+    await request('set_output_optimization',{autoOptimize:false,webpQuality:95});const original=(await generate('main_studio')).data;assert.equal(original.result.imageId,`delivery-render-${gen}`);assert.equal(reads.length,2);
+    await request('set_output_optimization',{autoOptimize:true,webpQuality:95});
+    const settings={mode:'model',model:'4x-AnimeSharp.pth',factor:1};
+    // Native upscale graph is covered above. Use the already-supported saved workflow settings here.
+    const upscaleOptions=(await request('load_upscale_options',{connectionId:'swarm-1'})).data;
+    const upscaleSettings={mode:'model',model:upscaleOptions.models?.[0]||settings.model,factor:1};
+    const working=(await request('upscale_output',{imageId:'delivery-source',connectionId:'swarm-1',settings:upscaleSettings,workingCopy:true})).data;assert.equal(working.id,`delivery-render-${gen}`);assert.ok(!reads.includes(working.id),'Working copy must not encode');
+    const delivery=(await request('upscale_output',{imageId:'delivery-source',connectionId:'swarm-1',settings:upscaleSettings})).data;assert.equal(delivery.record.studioMetadata.studio_stage,'delivery_optimized');assert.equal(delivery.record.initImageId,`delivery-render-${gen}`);assert.ok(images.has(delivery.record.initImageId));
+    console.log('WebP generation PASS: main and quick generation, disabled preference, working upscale, terminal upscale, account isolation and rejection');
+  }finally{spindle.userStorage.getJson=oldStorageGet;spindle.userStorage.setJson=oldStorageSet;spindle.imageGen.generateStream=oldStream}
+ }finally{spindle.images.get=oldGet;spindle.images.readBinary=oldRead;spindle.images.upload=oldUpload;spindle.images.uploadFromDataUrl=oldData;globalThis.Bun=oldBun;userFiles.clear();for(const [k,v]of saved)userFiles.set(k,v)}
+}
+console.log('WebP delivery PASS: account preference, owned native reads, real encoded dimensions, derivative lineage, idempotence, no enlargement, failure fallback, WebP chunk upload and MIME rejection')
+
+// Expression folder usage: actual backend inventory + guarded destructive RPC.
+{
+ const saved=structuredClone(userFiles),oldList=spindle.images.list,oldGet=spindle.images.get,oldDelete=spindle.images.delete,oldStorageGet=spindle.userStorage.getJson;
+ const folderId='cast:usage-actor',ids=['usage-current','usage-root','usage-middle','usage-recent-parent','usage-native-parent','usage-native-current','usage-archive','usage-stash','usage-old','usage-new','usage-favorite','usage-elsewhere','usage-bank','usage-unowned','usage-ambiguous','usage-unlinked'];
+ const images=new Map(ids.map(id=>[id,{id,url:`/api/v1/images/${id}`,original_filename:id+'.png'}]));
+ const deletions=[];let reads=0;
+ const asset=(imageId,id,parent='',extra={})=>({imageId,assetId:id,metadata:{studio_asset_id:id,studio_parent_id:parent,studio_stage:'general_generation',...extra}});
+ try{
+  userFiles.clear();
+  userFiles.set('cast-library.json',{version:2,groups:[{id:'usage-group'},{id:'usage-other-group'}],members:[{id:'usage-actor',groupId:'usage-group',images:{joy:{id:'usage-current'},native:{id:'usage-native-current'}}},{id:'usage-other',groupId:'usage-other-group',hiddenWardrobes:['patrol'],wardrobes:[{key:'patrol',archived:true}],images:{'patrol:joy':{id:'usage-archive'}}}],stash:[{id:'usage-detached',referenceImageId:'usage-stash'}]});
+  userFiles.set('output-folders.json',[{id:folderId,name:'Expression usage',imageIds:ids.filter(id=>!['usage-ambiguous','usage-unlinked'].includes(id)),updatedAt:1},{id:'cast:usage-ambiguous-folder',name:'Ambiguous',imageIds:['usage-ambiguous','usage-unlinked'],updatedAt:1},{id:'__swarm_studio_favorites__',name:'Favorites',imageIds:['usage-favorite'],updatedAt:1},{id:'custom-folder',name:'Other',imageIds:['usage-elsewhere'],updatedAt:1}]);
+  userFiles.set('studio-assets-v1.json',[asset('usage-root','usage-root-asset'),asset('usage-middle','usage-mid-asset','usage-root-asset'),asset('usage-current','usage-current-asset','usage-mid-asset',{studio_stage:'delivery_optimized'}),asset('usage-native-current','usage-native-asset','',{studio_stage:'delivery_optimized',studio_delivery_source_image_id:'usage-native-parent'}),asset('usage-ambiguous','usage-ambiguous-asset','',{studio_stage:'delivery_optimized'})]);
+  userFiles.set('generation-records.json',[{imageId:'usage-current',initImageId:'usage-recent-parent',studioMetadata:{studio_asset_id:'usage-current-asset',studio_stage:'delivery_optimized'}}]);
+  userFiles.set('expression-bank.json',{rows:[{imageId:'usage-bank'}]});
+  spindle.images.list=async opt=>{assert.equal(opt.userId,'user-1');const rows=[...images.values()];return {data:rows.slice(opt.offset,opt.offset+opt.limit),total:rows.length}};
+  spindle.images.get=async(id,opt)=>{assert.equal(opt.userId,'user-1');assert.equal(opt.onlyOwned,true);return id==='usage-unowned'?null:images.get(id)||null};
+  spindle.images.delete=async(id,userId)=>{assert.equal(userId,'user-1');deletions.push(id);return images.delete(id)};
+  spindle.userStorage.getJson=async(path,opt={})=>{if(path==='cast-library.json'){assert.equal(opt.userId,'user-1');reads++}return oldStorageGet(path,opt)};
+  const inventory=async()=>Object.fromEntries((await request('list_library_outputs')).data.outputs.map(o=>[o.id,o.castUsage]));
+  const status=await inventory();assert.equal(reads,1);
+  for(const id of ['usage-current','usage-native-current','usage-archive','usage-stash'])assert.equal(status[id],'cast',id);
+  for(const id of ['usage-root','usage-middle','usage-recent-parent','usage-native-parent'])assert.equal(status[id],'original',id);
+  for(const id of ['usage-old','usage-new','usage-favorite','usage-bank'])assert.equal(status[id],'unused',id);
+  // Current WebP with an unresolved historical native source makes its folder uncertain.
+  const cast=userFiles.get('cast-library.json');cast.members[0].images.ambiguous={id:'usage-ambiguous'};userFiles.set('cast-library.json',cast);
+  assert.equal((await inventory())['usage-unlinked'],'unchecked');
+  // One asset is newly adopted after the UI saw it as unused.
+  cast.members[1].images.adopted={id:'usage-new'};userFiles.set('cast-library.json',cast);
+  const selection=['usage-old','usage-new','usage-current','usage-root','usage-middle','usage-favorite','usage-elsewhere','usage-bank','usage-unowned','usage-unlinked'];
+  const expectedUsage=Object.fromEntries(selection.map(id=>[id,'unused']));expectedUsage['usage-middle']='original';
+  const result=(await request('bulk_delete_outputs',{imageIds:selection,expressionFolderId:folderId,expectedUsage})).data;
+  assert.deepEqual(result.deletedIds,['usage-old','usage-middle']);assert.deepEqual(deletions,result.deletedIds);
+  assert.deepEqual(new Set(result.protectedIds),new Set(['usage-new','usage-current','usage-root','usage-favorite','usage-elsewhere','usage-bank','usage-unlinked']));
+  assert.ok(result.failedIds.includes('usage-unowned'));assert.equal(result.expressionCleanup,true);
+  assert.ok(images.has('usage-current'));assert.ok(images.has('usage-root'));assert.ok(!result.folders.find(f=>f.id===folderId).imageIds.includes('usage-old'));
+  userFiles.delete('studio-assets-v1.json');const incomplete=await inventory();assert.equal(incomplete['usage-current'],'cast');assert.equal(incomplete['usage-unowned'],'unchecked');
+  await assert.rejects(request('bulk_delete_outputs',{imageIds:['usage-unowned'],expressionFolderId:folderId,expectedUsage:{'usage-unowned':'unused'}}),/usage could not be checked/);
+  userFiles.delete('cast-library.json');assert.equal((await inventory())['usage-current'],'unchecked');assert.deepEqual(deletions,['usage-old','usage-middle']);
+  console.log('Expression asset usage PASS: permanent lineage, native source, hidden/archived/stashed use, stale scope, explicit original removal, favorites, other bindings, unowned/missing provenance');
+ }finally{userFiles.clear();for(const [k,v] of saved)userFiles.set(k,v);spindle.images.list=oldList;spindle.images.get=oldGet;spindle.images.delete=oldDelete;spindle.userStorage.getJson=oldStorageGet}
+}

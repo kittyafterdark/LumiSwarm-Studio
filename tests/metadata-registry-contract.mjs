@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 
 const source = (await readFile(new URL('../src/backend.ts', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
-const helper = source.slice(source.indexOf('// Permanent provenance;'), source.indexOf('// Older hosts'));
+const helper = source.slice(source.indexOf('// Permanent provenance;'), source.indexOf('async function backendUuid('));
 assert.ok(helper.includes('studioReferenceSnapshot'));
 const store = new Map(), jobs = [];
 let id = 0, active = false;
