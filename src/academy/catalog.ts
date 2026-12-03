@@ -13,7 +13,7 @@ const ACADEMY_LESSONS = [
   {id:"library",title:"Tidy your collection",description:"Folders, expression usage, inspection and safe cleanup.",kind:"studio"},
   {id:"widgets",title:"Your creative shortcuts",description:"The sidebar, floating toolkit, Quick Create and recent artwork.",kind:"studio"},
   {id:"genesis",title:"Let the Cast grow",description:"Genesis, design approval, production recipes and new outfits.",kind:"studio"},
-  {id:"settings",title:"Make Studio yours",description:"Connections, generation, Stage Direction, theme, metadata and diagnostics.",kind:"studio"},
+  {id:"settings",title:"Make Studio yours",description:"General automation, Inline Art, renderer tools, Stage Direction, theme, metadata and diagnostics.",kind:"studio"},
   {id:"theater-controls",title:"Direct the Theater",description:"Playback, scene direction, the full Atelier and saved presentations.",kind:"theater"},
   {id:"theater",title:"A little café rehearsal",description:"Watch a Cast scene, dialogue and a live expression change.",kind:"theater"},
 ] as const

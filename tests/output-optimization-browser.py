@@ -19,7 +19,7 @@ with sync_playwright() as p:
   page=browser.new_page(viewport={'width':width,'height':850},has_touch=width<=720);page.set_default_timeout(7000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.set_content(fixture)
   field=page.locator('[data-role="auto-optimize"]');quality=page.locator('[data-role="webp-quality"]');raw=page.locator('[data-role="raw-override"]')
   def settings():
-   page.locator('[data-action="toggle-config"]').click();page.locator('[data-settings-tab="generation"]').click()
+   page.locator('[data-action="toggle-config"]').click();page.locator('[data-settings-tab="general"]').click()
   def change_quality(value):
    quality.evaluate('(e,v)=>{e.value=String(v);e.dispatchEvent(new Event("change",{bubbles:true}))}',value)
   settings();expect(field).to_be_checked();expect(quality).to_have_value('91');assert quality.is_visible()

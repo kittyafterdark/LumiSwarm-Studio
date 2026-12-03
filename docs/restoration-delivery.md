@@ -17,7 +17,7 @@ A repair needs another layer within the eight-layer/128 MiB live raster budget. 
 
 ## Delivery optimization
 
-**Settings → Generation → Output storage → Auto optimize · WebP**, directly below Keep Studio outputs only in Lumiverse. This is account-scoped, off by default, with initial quality 95 (integer 70–100). Quality 100 is not a lossless guarantee. Enable it for final artwork, not as a replacement for resolution changes or AI enhancement.
+**Settings → General → Output storage → Auto optimize · WebP**, directly below Keep Studio outputs only in Lumiverse. This is account-scoped, off by default, with initial quality 95 (integer 70–100). Quality 100 is not a lossless guarantee. Enable it for final artwork, not as a replacement for resolution changes or AI enhancement.
 
 | Surface | Delivery boundary |
 |---|---|

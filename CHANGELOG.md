@@ -1,3 +1,10 @@
+## 2.1.0 - A place for every setting
+
+- Group workspace switches, automation and storage in General; keep parser, protocol and finishing recipes in Inline Art. Update Academy navigation and add component selection practice.
+- Introduce one contextual Tool Settings modal for shared and workspace-specific renderer component defaults, isolated by account, connection, checkpoint architecture and adapter/stage. Distinguish inherit, automatic and exact installed filenames.
+- Keep existing explicit profile/recipe values, custom workflows and raw overrides authoritative; preserve connection component fallbacks in reference graphs. Correct native Automatic VAE and effective model preset export. Snapshot tool settings during generation preparation and across inline Finalize/Genesis render batches.
+- Center Tool Settings explicitly against the host CSS reset, keep its height stable across tabs and component discovery, and scroll the body independently of the header and footer.
+
 ## 2.0.0 - A little more creative freedom
 
 - Bring together Studio Academy, layered Edit, smoother Cast and inline image recovery, and expanded Anima/Krea reference methods from the alpha series below.

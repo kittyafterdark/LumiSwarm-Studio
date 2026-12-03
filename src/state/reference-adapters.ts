@@ -14,7 +14,7 @@ function referenceAdapterMethod(value: unknown): string {
 
 function cleanReferenceSettings(value:unknown):Record<string,any>{
   const raw=recipeRecord(value),result:Record<string,any>={}
-  for(const key of ["referenceAdapterModel","referenceTextEncoder"] as const)if(typeof raw[key]==="string")result[key]=raw[key].trim().slice(0,500)
+  for(const key of ["referenceAdapterModel","referenceTextEncoder","referenceVae"] as const)if(typeof raw[key]==="string")result[key]=raw[key].trim().slice(0,500)
   if(typeof raw.referenceStrength==="number"&&Number.isFinite(raw.referenceStrength))result.referenceStrength=Math.max(0,Math.min(10,raw.referenceStrength))
   if(["keep the same subject","suggest the visual style","copy pose and layout","balanced"].includes(raw.referencePurpose))result.referencePurpose=raw.referencePurpose
   return result

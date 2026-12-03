@@ -139,6 +139,7 @@ function openCharacterExpressions(
     checkpoints?: CheckpointMetadata[]
     loras?: LoraMetadata[]
     stacks?: StackPreset[]
+    openToolSettings?:(model:string,method:string)=>void
     deleteDrafts: boolean
     pickImage: (kind: "reference" | "saved", initialId: string, choose: (image: StudioExpressionImage) => void) => void
     optimize?: (image:StudioExpressionImage,force:boolean,signal:AbortSignal)=>Promise<StudioExpressionImage&{optimized:boolean;reason?:string;originalBytes?:number;encodedBytes?:number}>
@@ -976,6 +977,7 @@ function openCharacterExpressions(
     const checkpoint=select([["",options.model?`Inherit · ${options.model}`:"Inherit checkpoint"],...[...new Set([...(renderOverrides.checkpoint?[renderOverrides.checkpoint]:[]),...(options.checkpoints||[]).map(item=>item.name)])].map(name=>[name,options.checkpoints?.find(item=>item.name===name)?.title||name] as [string,string])]);checkpoint.value=renderOverrides.checkpoint||""
     checkpoint.addEventListener("change",()=>{if(checkpoint.value)renderOverrides.checkpoint=checkpoint.value;else delete renderOverrides.checkpoint;syncMethods();renderSettings()})
     modelSection.append(fields("Checkpoint",checkpoint))
+    if(options.openToolSettings)modelSection.append(action("Reference tool settings",()=>options.openToolSettings?.(effectiveModel(),method.value)))
     const loraSection=section("03 / LoRAs","Expression stack","Copy a saved stack, add installed LoRAs, or edit the inherited stack. Changes only affect this workshop.")
     const stackSource=select([["","Copy a saved stack…"],...(options.stacks||[]).map(item=>[item.id,item.name] as [string,string])]);
     const stackRows=element("div","ss-expression-lora-rows")
@@ -1066,6 +1068,7 @@ function openCharacterExpressions(
         input.addEventListener("change",()=>{referenceSettings.referenceAdapterModel=input.value.trim();saveSet()})
         referenceFields.append(fields("Adapter weights · installed filename",input))
       }
+      const vae=element("input","ss-input");vae.value=referenceSettings.referenceVae||"";vae.placeholder="Inherit tool settings";vae.maxLength=500;vae.addEventListener("change",()=>{referenceSettings.referenceVae=vae.value.trim();saveSet()});referenceFields.append(fields("Reference VAE · workshop override",vae))
       const encoder=element("input","ss-input");encoder.value=referenceSettings.referenceTextEncoder||"";encoder.placeholder="Auto · one matching text encoder";encoder.maxLength=500
       encoder.addEventListener("change",()=>{referenceSettings.referenceTextEncoder=encoder.value.trim();saveSet()})
       referenceFields.append(fields("Reference text encoder",encoder))
@@ -1646,6 +1649,7 @@ function openCharacterExpressions(
       settings.disabled = disabled
       settings.classList.add("ss-expression-config-settings")
       config.append(settings)
+      if(options.openToolSettings){const gear=action("Tool settings",()=>options.openToolSettings?.(effectiveModel(),method.value));gear.classList.add("ss-expression-config-settings");config.append(gear)}
     } else if (stage === 1) {
       config.classList.add("ss-expression-enhance-config")
       if(options.finalize){

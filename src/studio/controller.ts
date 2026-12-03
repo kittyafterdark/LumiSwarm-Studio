@@ -180,7 +180,7 @@ class StudioController {
   private manualAnimaBusy=false
   onOpenUpdateNotice: (()=>void)|null=null
   private manualAnimaEpoch=0
-  private referenceMethodSettings=new Map<string,{model:string;encoder:string;strength:string;purpose:string}>()
+  private referenceMethodSettings=new Map<string,{model:string;encoder:string;vae:string;strength:string;purpose:string}>()
   private activeReferenceMethod="anima"
   private editUpscaleAccept: ((image:CurrentImage)=>Promise<void>) | null = null
   private visualLore: VisualLorebookHostController | null = null
@@ -220,8 +220,10 @@ class StudioController {
   private upscaleOptionsRequestId = ""
   private upscaleWorkflowRequestId = ""
   private upscaleSession: StudioUpscaleSession | null = null
+  private toolSettings:StudioToolSettings|null=null
   private disposed = false
   private readonly handleKeyDown = (event: KeyboardEvent) => {
+    if (this.toolSettings?.open) return
     if (this.referenceLinkDialog?.open || (event.key === "Escape" && this.root.querySelector(".ss-settings-help-popover:popover-open"))) return
     if (event.key === "Escape" && event.target instanceof Node && this.root.querySelector('.ss-edit-workspace [data-op="layer-menu"][aria-expanded="true"], .ss-edit-workspace[data-edit-pen="true"]') && (event.target instanceof Element && event.target.closest(".ss-edit-workspace"))) return
     if (event.key === "Escape") {
@@ -411,6 +413,7 @@ class StudioController {
   }
 
   dispose(): void {
+    this.toolSettings?.close()
     this.referenceLinkDialog?.close()
     this.referenceCopyAbort.abort()
     this.persistWorkspaceState()
@@ -859,7 +862,7 @@ class StudioController {
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M10 14v6"/></svg><span>General</span>
                     </button>
                     <button class="ss-settings-tab" data-action="settings-tab" data-settings-tab="generation" data-active="false">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 2-8 12h7l-1 8 8-12h-7l1-8Z"/></svg><span>Generation</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 2-8 12h7l-1 8 8-12h-7l1-8Z"/></svg><span>Inline Art</span>
                     </button>
                     <button class="ss-settings-tab" data-action="settings-tab" data-settings-tab="stage-direction" data-active="false">
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h18v11H3zM3 9V4l17-2 1 5-18 2M8 3l3 5M15 2l3 5M8 14h8"/></svg><span>Stage Direction</span>
@@ -876,10 +879,8 @@ class StudioController {
                   </nav>
                   <div class="ss-settings-content">
                     <div class="ss-settings-panel" data-settings-panel="general">
-                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>What’s new</strong><span>Studio ${UPDATE_NOTICE.version} · curated release notes</span></div><button type="button" class="ss-button" data-action="open-update-notice">${UPDATE_NOTICE_ICON} What’s new</button></section>
-                      ${activeAcademy?`<section class="ss-config-section"><div class="ss-config-section-head"><strong>Studio Academy</strong><span>Discover features, replay lessons or restore contextual Guide pills.</span></div><button type="button" class="ss-button" data-academy-open="all">${ACADEMY_ICON} Open Academy</button></section>`:""}
                       <section class="ss-config-section">
-                        <div class="ss-config-section-head"><strong>Current behavior</strong><span>Notifications and floating widget</span></div>
+                        <div class="ss-config-section-head"><strong>Workspace</strong><span>Notifications and floating widget</span></div>
                         <label class="ss-settings-toggle">
                           <span class="ss-settings-toggle-copy"><strong>Finished generation toast</strong><span>Show a Lumiverse notification after a generation is saved. Off by default.</span></span>
                           <input type="checkbox" data-role="completion-toast" ${this.behavior.completionToast ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
@@ -893,9 +894,43 @@ class StudioController {
                           <input type="checkbox" data-role="mobile-quick-create" ${this.behavior.mobileQuickCreate ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
                         </label>
                       </section>
+                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Automation</strong><span>Chat-driven generation</span></div>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Inject image protocol</strong><span>Teach the active model how to request local SwarmUI illustrations in its replies.</span></span>
+                          <input type="checkbox" data-role="tag-prompt-injection" ${this.behavior.tagPromptInjection ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Automatically generate image tags</strong><span>Completed &lt;swarm-image&gt; requests start immediately. When off, they become lazy Generate placeholders.</span></span>
+                          <input type="checkbox" data-role="tag-auto-generate" ${this.behavior.tagAutoGenerate ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Live inline previews</strong><span>${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "Reserve the illustration in the story and update its artwork while sampling. Display only; never changes the active reply." : "Requires Lumiverse's display-slot capability. Older hosts keep silent automatic generation."}</span></span>
+                          <input type="checkbox" data-role="live-inline-previews" ${this.behavior.liveInlinePreviews ? "checked" : ""} ${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "" : "disabled"} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Auto-finalize inline images</strong><span>After attaching an inline draft, run the selected finishing pipeline and replace the image only when it succeeds.</span></span>
+                          <input type="checkbox" data-role="auto-finalize-inline" ${this.behavior.autoFinalizeInline ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Auto-print current character positive prompt</strong><span>Always prepend the bound character identity to tagged generations. Off lets the model choose only the relevant identities from the protocol—useful for multi-NPC character cards.</span></span>
+                          <input type="checkbox" data-role="auto-print-character-positive" ${this.behavior.autoPrintCharacterPositive ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Strip LoRA stack from User-only composition</strong><span>When character="none" and only the active persona is requested, remove matching character-bound LoRAs. Off keeps the current Studio stack intact.</span></span>
+                          <input type="checkbox" data-role="strip-user-only-lora-stack" ${this.behavior.stripUserOnlyLoraStack ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                      </section>
+                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Output storage</strong><span>All Studio generation surfaces</span></div><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Keep Studio outputs only in Lumiverse</strong><span>Global account preference. Requests no Swarm original for Generate, inline art, Cast, Quick Create and Finalize. Custom Comfy nodes may still write their own files. Lumiverse keeps its normal saved outputs.</span></span><input type="checkbox" data-role="skip-swarm-save" ${this.behavior.skipSwarmSave ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Auto optimize · WebP</strong><span>Optimize final delivery images when smaller. Keep originals and intermediate processing untouched.</span></span><input type="checkbox" data-role="auto-optimize" ${this.behavior.autoOptimize?"checked":""}/><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-field" ${this.behavior.autoOptimize?"":"hidden"}>WebP quality (70–100)<input class="ss-input" type="number" min="70" max="100" step="1" data-role="webp-quality" value="${this.behavior.webpQuality??95}" ${this.behavior.autoOptimize?"":"disabled"}></label>                        <label class="ss-settings-toggle">
+                          <span class="ss-settings-toggle-copy"><strong>Delete drafts from Lumiverse Storage</strong><span>Remove replaced expression drafts after sending the set, and superseded inline recipe stages after successful automatic finalization replaces the draft in chat.</span></span>
+                          <input type="checkbox" data-role="delete-expression-drafts" ${this.behavior.deleteExpressionDrafts ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
+                        </label>
+                      </section>
+                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Configuration</strong><span>Configure how Studio generates artwork</span></div><button type="button" class="ss-button" data-action="open-inline-settings">Configure inline art</button><button type="button" class="ss-button" data-action="open-tool-settings" data-tool-tab="components">${SETTINGS_ICON} Tool settings</button></section>
+                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>What’s new</strong><span>Studio ${UPDATE_NOTICE.version} · curated release notes</span></div><button type="button" class="ss-button" data-action="open-update-notice">${UPDATE_NOTICE_ICON} What’s new</button></section>
+                      ${activeAcademy?`<section class="ss-config-section"><div class="ss-config-section-head"><strong>Studio Academy</strong><span>Discover features, replay lessons or restore contextual Guide pills.</span></div><button type="button" class="ss-button" data-academy-open="all">${ACADEMY_ICON} Open Academy</button></section>`:""}
                     </div>
                     <div class="ss-settings-panel" data-settings-panel="generation" hidden>
-                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>Output storage</strong><span>All Studio generation surfaces</span></div><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Keep Studio outputs only in Lumiverse</strong><span>Global account preference. Requests no Swarm original for Generate, inline art, Cast, Quick Create and Finalize. Custom Comfy nodes may still write their own files. Lumiverse keeps its normal saved outputs.</span></span><input type="checkbox" data-role="skip-swarm-save" ${this.behavior.skipSwarmSave ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-settings-toggle"><span class="ss-settings-toggle-copy"><strong>Auto optimize · WebP</strong><span>Optimize final delivery images when smaller. Keep originals and intermediate processing untouched.</span></span><input type="checkbox" data-role="auto-optimize" ${this.behavior.autoOptimize?"checked":""}/><span class="ss-switch-track" aria-hidden="true"></span></label><label class="ss-field" ${this.behavior.autoOptimize?"":"hidden"}>WebP quality (70–100)<input class="ss-input" type="number" min="70" max="100" step="1" data-role="webp-quality" value="${this.behavior.webpQuality??95}" ${this.behavior.autoOptimize?"":"disabled"}></label></section>
+                      <button type="button" class="ss-button" data-action="open-tool-settings" data-tool-tab="components" data-tool-scope="inline">${SETTINGS_ICON} Inline Art tool settings</button>
                       <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Request completion</strong><span>One-pass or dedicated parser</span></div>
                         <div class="ss-request-mode-grid" role="group" aria-label="Image request completion mode">
@@ -926,14 +961,6 @@ class StudioController {
                       </section>
                       <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Inline images</strong><span>Model requests and composition</span></div>
-                        <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Automatically generate image tags</strong><span>Completed &lt;swarm-image&gt; requests start immediately. When off, they become lazy Generate placeholders.</span></span>
-                          <input type="checkbox" data-role="tag-auto-generate" ${this.behavior.tagAutoGenerate ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
-                        </label>
-                        <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Inject image protocol</strong><span>Teach the active model how to request local SwarmUI illustrations in its replies.</span></span>
-                          <input type="checkbox" data-role="tag-prompt-injection" ${this.behavior.tagPromptInjection ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
-                        </label>
                         <label class="ss-config-field">
                           <span>History image markers</span>
                           <select class="ss-select" data-role="history-image-markers" aria-describedby="ss-history-markers-help">
@@ -942,26 +969,6 @@ class StudioController {
                           </select>
                         </label>
                         <p id="ss-history-markers-help" class="ss-muted ss-tiny">Applies to outgoing text context only. Both modes avoid a rolling history cutoff. Strip also avoids caption changes when a pending image becomes a finished illustration. Changing modes can invalidate an existing prompt cache once; chat images and Theater are unchanged.</p>
-                        <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Strip LoRA stack from User-only composition</strong><span>When character="none" and only the active persona is requested, remove matching character-bound LoRAs. Off keeps the current Studio stack intact.</span></span>
-                          <input type="checkbox" data-role="strip-user-only-lora-stack" ${this.behavior.stripUserOnlyLoraStack ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
-                        </label>
-                        <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Auto-print current character positive prompt</strong><span>Always prepend the bound character identity to tagged generations. Off lets the model choose only the relevant identities from the protocol—useful for multi-NPC character cards.</span></span>
-                          <input type="checkbox" data-role="auto-print-character-positive" ${this.behavior.autoPrintCharacterPositive ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
-                        </label>
-                        <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Live inline previews</strong><span>${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "Reserve the illustration in the story and update its artwork while sampling. Display only; never changes the active reply." : "Requires Lumiverse's display-slot capability. Older hosts keep silent automatic generation."}</span></span>
-                          <input type="checkbox" data-role="live-inline-previews" ${this.behavior.liveInlinePreviews ? "checked" : ""} ${(this.ctx.host?.capabilities?.["message-tag-display-slot-v1"] ?? 0) >= 1 ? "" : "disabled"} /><span class="ss-switch-track" aria-hidden="true"></span>
-                        </label>
-                        <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Auto-finalize inline images</strong><span>After attaching an inline draft, run the selected finishing pipeline and replace the image only when it succeeds.</span></span>
-                          <input type="checkbox" data-role="auto-finalize-inline" ${this.behavior.autoFinalizeInline ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
-                        </label>
-                        <label class="ss-settings-toggle">
-                          <span class="ss-settings-toggle-copy"><strong>Delete drafts from Lumiverse Storage</strong><span>Remove replaced expression drafts after sending the set, and superseded inline recipe stages after successful automatic finalization replaces the draft in chat.</span></span>
-                          <input type="checkbox" data-role="delete-expression-drafts" ${this.behavior.deleteExpressionDrafts ? "checked" : ""} /><span class="ss-switch-track" aria-hidden="true"></span>
-                        </label>
                         <label class="ss-config-field"><span>Inline Finalize pipeline</span><select class="ss-select" data-role="inline-finalize-recipe"><option value="">Saved AI Upscale setup</option>${this.behavior.inlineFinalizeRecipe?`<option selected value="${finalizeEscape(this.behavior.inlineFinalizeRecipe)}">${finalizeEscape(this.behavior.inlineFinalizeRecipe)}</option>`:""}</select></label>
                         <p class="ss-muted ss-tiny" data-role="inline-finalize-recipe-summary">Save recipes in the Finalize workspace. Automatic processing keeps the draft until all enabled stages succeed.</p>
                         <label class="ss-config-field">
@@ -1150,6 +1157,33 @@ are removed when CSS is applied.</pre>
           </div>
         </div>
 
+        ${toolSettingsMarkup(`                  <div class="ss-field">
+                    <label>VAE override</label>
+                    <input class="ss-input" data-role="vae" placeholder="Built-in/default" />
+                  </div>
+                  <div class="ss-field">
+                    <label>UNet override</label>
+                    <input class="ss-input" data-role="unet" placeholder="Use checkpoint" />
+                  </div>
+                  <div class="ss-field">
+                    <label>CLIP-L</label>
+                    <input class="ss-input" data-role="clip-l" placeholder="Optional" />
+                  </div>
+                  <div class="ss-field">
+                    <label>CLIP-G</label>
+                    <input class="ss-input" data-role="clip-g" placeholder="Optional" />
+                  </div>
+                  <div class="ss-field">
+                    <label>T5-XXL</label>
+                    <input class="ss-input" data-role="t5" placeholder="Optional" />
+                  </div>
+                  <label class="ss-field">Qwen encoder<input class="ss-input" data-role="qwen-model" placeholder="Optional" /></label>
+                  <div class="ss-field ss-wide">
+                    <label>Raw request override (JSON)</label>
+                    <textarea class="ss-textarea" data-role="raw-override" spellcheck="false" placeholder='{"refinerupscale": 1.25}'></textarea>
+                    <div class="ss-field-help">Merged after these controls. Protected connection, model, and authentication fields stay protected.</div>
+                  </div>
+`,`<label class="ss-field" data-role="reference-weight-field"><span>Adapter weights · installed filename</span><input class="ss-input" data-role="reference-adapter-model" placeholder="Auto · one matching installed file"></label><label class="ss-field" data-role="reference-encoder-field"><span>Text encoder · installed filename</span><input class="ss-input" data-role="reference-text-encoder" placeholder="Auto · one matching text encoder"></label><label class="ss-field" data-role="reference-vae-field"><span>Reference VAE · installed filename</span><input class="ss-input" data-role="reference-vae" placeholder="Inherit / automatic"></label>`)}
         <nav class="ss-view-nav" aria-label="Studio workspaces">
           <button class="ss-button" data-action="studio-view" data-view="generate" aria-current="page">Generate</button>
           <button class="ss-button" data-action="studio-view" data-view="styles">Styles</button>
@@ -1276,7 +1310,7 @@ are removed when CSS is applied.</pre>
                 </div>
                     <div class="ss-seed-actions"><button class="ss-button" data-action="random-seed-mobile" title="Set seed to -1 for a random generation">${RANDOM_SEED_ICON}<span>Random</span></button><button class="ss-button" data-action="use-output-seed" title="Reuse the latest generated output's seed">${CURRENT_SEED_ICON}<span>Use output seed</span></button></div>
                     <div class="ss-field-help ss-seed-hint">-1 generates a random seed.</div>
-                    <details class="ss-finalize-ref-tune"><summary>Reference conditioning <span aria-hidden="true">⌄</span></summary><label class="ss-field"><span>Reference method</span><select class="ss-select" data-role="reference-adapter">${REFERENCE_ADAPTERS.map(adapter=>`<option value="${adapter.id}">${adapter.label}</option>`).join("")}</select></label><label class="ss-field" data-role="reference-weight-field"><span>Adapter weights · installed filename</span><input class="ss-input" data-role="reference-adapter-model" placeholder="Auto · one matching installed file"></label><label class="ss-field" data-role="reference-encoder-field"><span>Text encoder · installed filename</span><input class="ss-input" data-role="reference-text-encoder" placeholder="Auto · one matching text encoder"></label><label class="ss-field" data-role="reference-strength-field"><span>Reference strength</span><input class="ss-input" data-role="reference-strength" type="number" min="0" max="3" step="0.05" value="0.65"></label><label class="ss-field" data-role="reference-purpose-field"><span>Use reference for</span><select class="ss-select" data-role="reference-purpose"><option value="keep the same subject">Keep the same subject</option><option value="suggest the visual style">Visual style</option><option value="copy pose and layout">Pose and layout</option><option value="balanced">Balanced</option></select></label><div class="ss-sampling-pair" data-role="legacy-reference-guidance"><label class="ss-field"><span>Reference guidance</span><input class="ss-input" type="number" data-role="anima-ref-guidance" min="1" max="12" step="0.25" value="4.5"></label><label class="ss-field"><span>Guidance end</span><input class="ss-input" type="number" data-role="anima-ref-end" min="0" max="1" step="0.05" value="1"></label></div><div class="ss-anima-ref-slots"><button class="ss-button" data-action="anima-ref-pick" data-index="0"><img data-role="anima-ref-thumb-0" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-0">Reference A</span></button><button class="ss-button" data-action="anima-ref-pick" data-index="1"><img data-role="anima-ref-thumb-1" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-1">Reference B</span></button><button class="ss-icon-button" data-action="anima-ref-clear" title="Clear manual references" aria-label="Clear manual references">${editIcon("erase")}</button></div><p class="ss-muted ss-tiny" data-role="anima-ref-info">Use the active character binding, or choose one or two saved references. Two are stitched left/right; describe subjects in that order. Text CFG is independent.</p></details>
+                    <details class="ss-finalize-ref-tune"><summary>Reference conditioning <span aria-hidden="true">⌄</span></summary><button type="button" class="ss-button" data-action="open-tool-settings" data-tool-tab="reference" data-tool-scope="generate">${SETTINGS_ICON} Reference tool settings</button><label class="ss-field"><span>Reference method</span><select class="ss-select" data-role="reference-adapter">${REFERENCE_ADAPTERS.map(adapter=>`<option value="${adapter.id}">${adapter.label}</option>`).join("")}</select></label><label class="ss-field" data-role="reference-strength-field"><span>Reference strength</span><input class="ss-input" data-role="reference-strength" type="number" min="0" max="3" step="0.05" value="0.65"></label><label class="ss-field" data-role="reference-purpose-field"><span>Use reference for</span><select class="ss-select" data-role="reference-purpose"><option value="keep the same subject">Keep the same subject</option><option value="suggest the visual style">Visual style</option><option value="copy pose and layout">Pose and layout</option><option value="balanced">Balanced</option></select></label><div class="ss-sampling-pair" data-role="legacy-reference-guidance"><label class="ss-field"><span>Reference guidance</span><input class="ss-input" type="number" data-role="anima-ref-guidance" min="1" max="12" step="0.25" value="4.5"></label><label class="ss-field"><span>Guidance end</span><input class="ss-input" type="number" data-role="anima-ref-end" min="0" max="1" step="0.05" value="1"></label></div><div class="ss-anima-ref-slots"><button class="ss-button" data-action="anima-ref-pick" data-index="0"><img data-role="anima-ref-thumb-0" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-0">Reference A</span></button><button class="ss-button" data-action="anima-ref-pick" data-index="1"><img data-role="anima-ref-thumb-1" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-1">Reference B</span></button><button type="button" class="ss-icon-button" data-action="open-tool-settings" data-tool-tab="reference" data-tool-scope="generate" title="Reference tool settings" aria-label="Reference tool settings">${SETTINGS_ICON}</button><button class="ss-icon-button" data-action="anima-ref-clear" title="Clear manual references" aria-label="Clear manual references">${editIcon("erase")}</button></div><p class="ss-muted ss-tiny" data-role="anima-ref-info">Use the active character binding, or choose one or two saved references. Two are stitched left/right; describe subjects in that order. Text CFG is independent.</p></details>
                     <div class="ss-sampling-pair">
                 <div class="ss-field ss-wide">
                   <label>Sampler</label>
@@ -1295,7 +1329,7 @@ are removed when CSS is applied.</pre>
                 <div class="ss-init-slot" data-role="tune-init-slot"><div class="ss-init-panel">
                   <div class="ss-init-preview" data-role="init-preview">No init</div>
                   <div class="ss-init-content">
-                    <div class="ss-init-head"><strong class="ss-tiny">Init image</strong><span class="ss-init-label" data-role="init-label">Text-to-image</span></div>
+                    <div class="ss-init-head"><strong class="ss-tiny">Init image</strong><span class="ss-init-label" data-role="init-label">Text-to-image</span><button type="button" class="ss-icon-button" data-action="open-tool-settings" data-tool-tab="img2img" data-tool-scope="edit" title="Img2img tool settings" aria-label="Img2img tool settings">${SETTINGS_ICON}</button></div>
                     <div class="ss-init-actions">
                       <button class="ss-button" data-action="use-current-init" disabled>Use current</button>
                       <button class="ss-button" data-action="pick-init">Choose file</button>
@@ -1322,31 +1356,7 @@ are removed when CSS is applied.</pre>
                     </div>
                     <div class="ss-field-help" data-role="preset-resolved">Enabled presets are applied from top to bottom.</div>
                   </div>
-                  <div class="ss-field">
-                    <label>VAE override</label>
-                    <input class="ss-input" data-role="vae" placeholder="Built-in/default" />
-                  </div>
-                  <div class="ss-field">
-                    <label>UNet override</label>
-                    <input class="ss-input" data-role="unet" placeholder="Use checkpoint" />
-                  </div>
-                  <div class="ss-field">
-                    <label>CLIP-L</label>
-                    <input class="ss-input" data-role="clip-l" placeholder="Optional" />
-                  </div>
-                  <div class="ss-field">
-                    <label>CLIP-G</label>
-                    <input class="ss-input" data-role="clip-g" placeholder="Optional" />
-                  </div>
-                  <div class="ss-field">
-                    <label>T5-XXL</label>
-                    <input class="ss-input" data-role="t5" placeholder="Optional" />
-                  </div>
-                  <div class="ss-field ss-wide">
-                    <label>Raw request override (JSON)</label>
-                    <textarea class="ss-textarea" data-role="raw-override" spellcheck="false" placeholder='{"refinerupscale": 1.25}'></textarea>
-                    <div class="ss-field-help">Merged after these controls. Protected connection, model, and authentication fields stay protected.</div>
-                  </div>
+                  <button type="button" class="ss-button ss-wide" data-action="open-tool-settings" data-tool-tab="components" data-tool-scope="generate">${SETTINGS_ICON} Tool settings · components</button>
                 </div>
               </details>
             </div>
@@ -1396,7 +1406,7 @@ are removed when CSS is applied.</pre>
               <details class="ss-create-init"><summary>Image to image</summary><div data-role="create-init-slot"></div></details>
               <div class="ss-section-head ss-prompt-head">
                 <div class="ss-section-title"><strong>Prompt</strong><span class="ss-muted ss-tiny">LoRA triggers are opt-in</span></div>
-                <div class="ss-prompt-status" data-role="prompt-run-status">Waiting for SwarmUI.</div>
+                <div class="ss-prompt-status" data-role="prompt-run-status">Waiting for SwarmUI.</div><button type="button" class="ss-button" data-role="resolve-component-error" data-action="open-tool-settings" data-tool-tab="reference" data-tool-scope="generate" hidden>Choose installed component</button>
                 <div class="ss-prompt-actions">
                   <label class="ss-mobile-stack-picker">
                     <span>Stack</span>
@@ -2273,6 +2283,7 @@ are removed when CSS is applied.</pre>
     const scheduleProfileFromControl = (event: Event) => {
       const target = event.target as HTMLElement
       if (target.closest('[data-studio-page="cast"], [data-studio-page="lore"], [data-studio-page="edit"], [data-studio-page="finalize"]')) return
+      if(target.closest(".ss-tool-settings")&&!target.closest("[data-tool-job]"))return
       const role = target.dataset.role || ""
       if (
         /search|appearance|metadata-token|custom-css|library-output-check/.test(role)
@@ -2285,6 +2296,7 @@ are removed when CSS is applied.</pre>
 
     this.root.addEventListener("click", (event) => {
       const target = event.target as HTMLElement
+      if(target.closest(".ss-tool-settings"))return
       const libraryToggle = target.closest<HTMLInputElement>('[data-role="library-output-check"]')
       if (libraryToggle?.dataset.imageId) {
         this.setLibrarySelection(
@@ -2304,6 +2316,19 @@ are removed when CSS is applied.</pre>
       const button = target.closest<HTMLElement>("[data-action]")
       if (!button) return
       const action = button.dataset.action
+      if(action==="open-tool-settings"){
+        const focus=button.dataset.toolFocus as ToolComponentKey|undefined
+        const entry:ToolSettingsOpen={tab:(TOOL_TABS.some(([key])=>key===button.dataset.toolTab)?button.dataset.toolTab:"components") as ToolTab,scope:toolScope(button.dataset.toolScope||"shared"),focusField:focus}
+        if(focus&&button.dataset.role==="resolve-component-error"){
+          const role=focus==="referenceVae"?"reference-vae":focus==="referenceTextEncoder"?"reference-text-encoder":"reference-adapter-model"
+          const native=focus==="referenceVae"?"vae":focus==="referenceTextEncoder"?"qwen-model":""
+          let raw:Record<string,unknown>={};try{const parsed=JSON.parse(this.get<HTMLTextAreaElement>('[data-role="raw-override"]').value||"{}");raw=parsed.param_map||parsed}catch{}
+          if(native&&Object.keys(raw).some(key=>key.toLowerCase()===(native==="vae"?"vae":"qwenmodel"))){entry.tab="components";entry.preferJob=true;entry.focusRaw=true}
+          else if(this.get<HTMLInputElement>(`[data-role="${role}"]`).value.trim()){entry.preferJob=true}
+          else if(native&&this.get<HTMLInputElement>(`[data-role="${native}"]`).value.trim()){entry.tab="components";entry.preferJob=true;entry.focusField=native==="vae"?"vae":"qwenModel"}
+        }
+        this.openToolSettings(entry);return
+      }
       if (button.closest('.ss-recipe-menu')) this.get<HTMLDetailsElement>('[data-role="recipe-menu"]').open = false
       if (action === "use-output-seed") this.useOutputSeed()
       if (action === "lora-page-prev" || action === "lora-page-next") {
@@ -2349,6 +2374,7 @@ are removed when CSS is applied.</pre>
       if (action === "toggle-config") this.toggleConfigPopover(button)
       if (action === "close-settings") this.closeConfigPopover()
       if (action === "settings-tab") this.setSettingsTab(button.dataset.settingsTab || "general")
+      if (action === "open-inline-settings") this.setSettingsTab("generation")
       if (action === "diagnostic-refresh") this.refreshDiagnostics()
       if (action === "diagnostic-live") {
         this.diagnosticLive = !this.diagnosticLive
@@ -2578,10 +2604,11 @@ are removed when CSS is applied.</pre>
     const look = folder.binding?.looks.find(item => item.id === folder.binding?.activeLookId)
     const recipe = cast?.recipe?resolveGenerationConfig({provider:connection?.default_parameters,studioDefaults:this.studioDefaults,job:cast.recipe.generation.recipe}):resolveGenerationConfig({ provider: connection?.default_parameters, characterBase: folder.binding || undefined, characterLook: look })
     const model = cast?.recipe?.checkpoint || recipe.checkpoint ||
-      this.get<HTMLSelectElement>('[data-role="model"]').value || connection?.model || ""
+      (sameConnection?this.get<HTMLSelectElement>('[data-role="model"]').value:"") || connection?.model || ""
     const mount = this.get<HTMLElement>(".ss-shell")
     this.expressionDialog = openCharacterExpressions(mount, {
       folder, model, cast,
+      openToolSettings:(model,method)=>this.openToolSettings({tab:method?"reference":"expressions",scope:"expressions",connectionId:connection?.id||"",model,method}),
       family: inferModelFamily(model, sameConnection?this.state.checkpoints.find(item => normalizeModelName(item.name) === normalizeModelName(model))?.architecture || "":""),
       checkpoints: sameConnection?this.state.checkpoints:[],
       loras: sameConnection?this.state.loras:[],
@@ -4212,7 +4239,7 @@ are removed when CSS is applied.</pre>
     }
     add("prompt", this.get<HTMLTextAreaElement>('[data-role="positive"]').value.trim())
     add("negativeprompt", this.get<HTMLTextAreaElement>('[data-role="negative"]').value.trim())
-    add("model", this.get<HTMLSelectElement>('[data-role="model"]').value)
+    add("model", this.get<HTMLInputElement>('[data-role="unet"]').value.trim() || this.get<HTMLSelectElement>('[data-role="model"]').value)
     add("width", Math.trunc(numberValue(this.get<HTMLInputElement>('[data-role="width"]'), 1024)))
     add("height", Math.trunc(numberValue(this.get<HTMLInputElement>('[data-role="height"]'), 1024)))
     add("steps", Math.trunc(numberValue(this.get<HTMLInputElement>('[data-role="steps"]'), 20)))
@@ -4221,8 +4248,10 @@ are removed when CSS is applied.</pre>
     add("sampler", this.get<HTMLSelectElement>('[data-role="sampler"]').value)
     add("scheduler", this.get<HTMLSelectElement>('[data-role="scheduler"]').value)
     add("vae", this.get<HTMLInputElement>('[data-role="vae"]').value)
-    add("automaticvae", this.get<HTMLInputElement>('[data-role="vae"]').value)
-    add("refinermodel", this.get<HTMLInputElement>('[data-role="unet"]').value)
+    add("cliplmodel", this.get<HTMLInputElement>('[data-role="clip-l"]').value)
+    add("clipgmodel", this.get<HTMLInputElement>('[data-role="clip-g"]').value)
+    add("txxlmodel", this.get<HTMLInputElement>('[data-role="t5"]').value)
+    add("qwenmodel", this.get<HTMLInputElement>('[data-role="qwen-model"]').value)
     const enabledLoras = this.state.stack.filter((item) => item.enabled)
     if (enabledLoras.length) {
       add("loras", serializeSwarmPresetList(enabledLoras.map((item) => item.lora.name)))
@@ -4418,8 +4447,13 @@ are removed when CSS is applied.</pre>
     setInput("seed", take("seed"))
     setSelect("sampler", take("sampler"))
     setSelect("scheduler", take("scheduler"))
-    setInput("vae", take("vae", "automaticvae"))
-    setInput("unet", take("refinermodel", "unet"))
+    setInput("vae", take("vae"))
+    if(take("model"))this.get<HTMLInputElement>('[data-role="unet"]').value=take("unet")
+    else setInput("unet",take("unet"))
+    setInput("clip-l", take("cliplmodel"))
+    setInput("clip-g", take("clipgmodel"))
+    setInput("t5", take("txxlmodel"))
+    setInput("qwen-model",take("qwenmodel"))
 
     const extracted = lorasFromSwarmPreset(preset.paramMap)
     for (const candidate of extracted) {
@@ -4438,7 +4472,7 @@ are removed when CSS is applied.</pre>
 
     const handled = new Set([
       "prompt", "negativeprompt", "model", "width", "height", "steps", "cfgscale", "cfg", "seed",
-      "sampler", "scheduler", "vae", "automaticvae", "refinermodel", "unet", "loras", "loraweights",
+      "sampler", "scheduler", "vae", "unet", "cliplmodel", "clipgmodel", "txxlmodel", "qwenmodel", "loras", "loraweights",
     ])
     let raw: Record<string, unknown> = {}
     try {
@@ -4566,11 +4600,17 @@ are removed when CSS is applied.</pre>
     assign("seed", "seed", -1)
     assign("sampler", "sampler", "")
     assign("scheduler", "scheduler", "")
-    assign("vae", "vae", "")
+    this.get<HTMLInputElement>('[data-role="vae"]').value=""
+    this.get<HTMLInputElement>('[data-role="vae"]').placeholder=defaults.vae?`Connection default · ${defaults.vae}`:"Inherit tool / connection defaults"
     assign("unet", "unet", "")
-    assign("clip-l", "clipLModel", "")
-    assign("clip-g", "clipGModel", "")
-    assign("t5", "t5XXLModel", "")
+    this.get<HTMLInputElement>('[data-role="clip-l"]').value=""
+    this.get<HTMLInputElement>('[data-role="clip-l"]').placeholder=defaults.clipLModel?`Connection default · ${defaults.clipLModel}`:"Inherit tool / connection defaults"
+    this.get<HTMLInputElement>('[data-role="clip-g"]').value=""
+    this.get<HTMLInputElement>('[data-role="clip-g"]').placeholder=defaults.clipGModel?`Connection default · ${defaults.clipGModel}`:"Inherit tool / connection defaults"
+    this.get<HTMLInputElement>('[data-role="t5"]').value=""
+    this.get<HTMLInputElement>('[data-role="t5"]').placeholder=defaults.t5XXLModel?`Connection default · ${defaults.t5XXLModel}`:"Inherit tool / connection defaults"
+    this.get<HTMLInputElement>('[data-role="qwen-model"]').value=""
+    this.get<HTMLInputElement>('[data-role="qwen-model"]').placeholder=defaults.qwenModel?`Connection default · ${defaults.qwenModel}`:"Inherit tool / connection defaults"
     assign("denoise", "denoise", .6)
     this.setDimensions(
       Number(defaults.width) || 1024,
@@ -6416,7 +6456,7 @@ are removed when CSS is applied.</pre>
       else this.visualLore.activate()
     }
     if (this.studioView === "cast") {
-      if (!this.castWorkspace) this.castWorkspace = new StudioCastWorkspace(this.ctx, this.get<HTMLElement>('[data-studio-page="cast"]'), () => this.state.outputFolders, options => this.openFolderExpressions(options), (initial, choose, folderId) => this.openExpressionImagePicker("reference", folderId||"", initial, choose),()=>this.castRecipeContext(), (image,target)=>this.openArtworkEditor(image,target))
+      if (!this.castWorkspace) this.castWorkspace = new StudioCastWorkspace(this.ctx, this.get<HTMLElement>('[data-studio-page="cast"]'), () => this.state.outputFolders, options => this.openFolderExpressions(options), (initial, choose, folderId) => this.openExpressionImagePicker("reference", folderId||"", initial, choose),()=>this.castRecipeContext(), (image,target)=>this.openArtworkEditor(image,target),entry=>this.openToolSettings(entry))
       else this.castWorkspace.render()
     }
     const shell = this.get<HTMLElement>(".ss-shell")
@@ -6430,6 +6470,15 @@ are removed when CSS is applied.</pre>
     for (const page of this.root.querySelectorAll<HTMLElement>("[data-studio-page]")) page.hidden = page.dataset.studioPage !== this.studioView
     for (const button of this.root.querySelectorAll<HTMLElement>('[data-action="studio-view"]')) button.setAttribute("aria-current", button.dataset.view === this.studioView ? "page" : "false")
     if (this.studioView === "styles" && this.lorasDirty) this.renderLoras()
+  }
+
+  openToolSettings(entry:ToolSettingsOpen):void {
+    const connection=entry.connectionId!==undefined?this.state.connections.find(c=>c.id===entry.connectionId):this.state.connection
+    const currentModel=this.get<HTMLInputElement>('[data-role="unet"]').value.trim()||this.effectiveRecipe().checkpoint||this.get<HTMLSelectElement>('[data-role="model"]').value||this.state.connection?.model||""
+    const model=entry.model||(connection?.id===this.state.connection?.id?currentModel:connection?.model)||""
+    const method=entry.method||this.get<HTMLSelectElement>('[data-role="reference-adapter"]').value
+    if(!this.toolSettings)this.toolSettings=new StudioToolSettings(this.get<HTMLDialogElement>('[data-role="tool-settings-dialog"]'),(type,data)=>this.editRequest(type,data,undefined,undefined,45_000))
+    this.toolSettings.show(entry,{connectionId:connection?.id||"",connectionName:connection?.name||"",model,method,currentJob:!!connection?.id&&connection.id===this.state.connection?.id&&model===currentModel})
   }
 
   private editRequest<T>(type:string,data:Record<string,unknown>,progress?:(update:any)=>void,signal?:AbortSignal, idleMs=240_000):Promise<T> {
@@ -6503,6 +6552,7 @@ are removed when CSS is applied.</pre>
       saveRecipe:recipe=>this.editRequest<FinalizeRecipe[]>("save_finalize_recipe",{recipe}),
       removeRecipe:name=>this.editRequest<FinalizeRecipe[]>("delete_finalize_recipe",{name}),
       edit:image=>this.openArtworkEditor(image),
+      toolSettings:model=>this.openToolSettings({tab:"finalize",scope:"finalize",model}),
     })}
     return this.finalizeWorkspace
   }
@@ -6523,6 +6573,7 @@ are removed when CSS is applied.</pre>
     if(!this.editWorkspace)this.editWorkspace=new StudioEditWorkspace(this.get<HTMLElement>('[data-studio-page="edit"]'),{
       pick:choose=>this.openExpressionImagePicker("reference","","",choose),
       finalize:image=>this.openFinalize(image),
+      toolSettings:model=>this.openToolSettings({tab:"img2img",scope:"edit",model}),
       smartOptions:async()=>{const connectionId=this.state.connection?.id;if(!connectionId)throw new Error("Select a SwarmUI connection in Generate.");return this.editRequest<FinalizeCapabilities>("postproduction_capabilities",{connectionId})},
       smart:async(image,point,model,device,signal,progress)=>{const connectionId=this.state.connection?.id;if(!connectionId||!this.state.permissions.imageGen)throw new Error("Select an available SwarmUI connection.");const result=await this.editRequest<{id:string;url:string}>("smart_selection",{imageId:image.id,connectionId,x:point.x,y:point.y,model,device},update=>progress(update.totalSteps?`Segmenting · ${update.step||0}/${update.totalSteps}`:"Segmenting object…"),signal);this.send("list_library_outputs");return {id:result.id,url:result.url,src:result.url,label:"Selection mask"}},
       delivery:()=>({enabled:this.behavior.autoOptimize===true,quality:this.behavior.webpQuality??95}),
@@ -6995,6 +7046,7 @@ are removed when CSS is applied.</pre>
     assign("reference-adapter", referenceAdapterMethod(parameters.referenceAdapter))
     assign("reference-adapter-model", parameters.referenceAdapterModel || "")
     assign("reference-text-encoder", parameters.referenceTextEncoder || "")
+    assign("reference-vae", parameters.referenceVae || "")
     assign("reference-strength", parameters.referenceStrength ?? REFERENCE_ADAPTERS.find(adapter=>adapter.id===referenceAdapterMethod(parameters.referenceAdapter))!.strength)
     assign("reference-purpose", parameters.referencePurpose || "keep the same subject")
     this.syncReferenceControls()
@@ -7006,6 +7058,7 @@ are removed when CSS is applied.</pre>
     assign("clip-l", parameters.clipLModel)
     assign("clip-g", parameters.clipGModel)
     assign("t5", parameters.t5XXLModel)
+    assign("qwen-model", parameters.qwenModel)
     assign("raw-override", parameters.rawRequestOverride)
     const workflowDraft = draft?.workflow || null
     const workflowName = workflowDraft?.name || details.workflow || ""
@@ -8757,6 +8810,7 @@ are removed when CSS is applied.</pre>
       referenceAdapter: referenceAdapterMethod(optional("reference-adapter")),
       referenceAdapterModel: optional("reference-adapter-model") || undefined,
       referenceTextEncoder: optional("reference-text-encoder") || undefined,
+      referenceVae: optional("reference-vae") || undefined,
       referenceStrength: numberValue(this.get<HTMLInputElement>('[data-role="reference-strength"]'),1),
       referencePurpose: optional("reference-purpose") || undefined,
       seed: Math.trunc(numberValue(this.get<HTMLInputElement>('[data-role="seed"]'), -1)),
@@ -8767,10 +8821,12 @@ are removed when CSS is applied.</pre>
       clipLModel: optional("clip-l") || undefined,
       clipGModel: optional("clip-g") || undefined,
       t5XXLModel: optional("t5") || undefined,
+      qwenModel: optional("qwen-model") || undefined,
       loras: enabled.map((item) => item.lora.name),
       loraWeights: enabled.map((item) => item.weight),
       rawRequestOverride,
     }
+    for(const key of [...Object.keys(TOOL_NATIVE_COMPONENTS),...Object.keys(TOOL_REFERENCE_COMPONENTS)])if(parameters[key]===undefined)delete parameters[key]
     if (this.state.initImage) {
       parameters.referenceImages = [{
         data: this.state.initImage.data,
@@ -8802,16 +8858,17 @@ are removed when CSS is applied.</pre>
     const legacy=method==="anima",strength=this.root.querySelector<HTMLInputElement>('[data-role="reference-strength"]')
     if(reset){
       const model=this.get<HTMLInputElement>('[data-role="reference-adapter-model"]'),encoder=this.get<HTMLInputElement>('[data-role="reference-text-encoder"]'),purpose=this.get<HTMLSelectElement>('[data-role="reference-purpose"]')
-      this.referenceMethodSettings.set(this.activeReferenceMethod,{model:model.value,encoder:encoder.value,strength:strength?.value||"",purpose:purpose.value})
+      const vae=this.get<HTMLInputElement>('[data-role="reference-vae"]')
+      this.referenceMethodSettings.set(this.activeReferenceMethod,{model:model.value,encoder:encoder.value,vae:vae.value,strength:strength?.value||"",purpose:purpose.value})
       const previous=this.referenceMethodSettings.get(method)
-      model.value=previous?.model||"";encoder.value=previous?.encoder||"";purpose.value=previous?.purpose||"keep the same subject"
+      model.value=previous?.model||"";encoder.value=previous?.encoder||"";vae.value=previous?.vae||"";purpose.value=previous?.purpose||"keep the same subject"
       if(strength)strength.value=previous?.strength||String(REFERENCE_ADAPTERS.find(adapter=>adapter.id===method)!.strength)
     }
     this.activeReferenceMethod=method
     const visible=(role:string,on:boolean)=>{const node=this.root.querySelector<HTMLElement>(`[data-role="${role}"]`);if(node)node.hidden=!on}
     visible("legacy-reference-guidance",legacy);visible("reference-strength-field",!legacy&&method!=="krea-reid")
     visible("reference-weight-field",!legacy&&method!=="illustrious"&&method!=="krea-reference")
-    visible("reference-encoder-field",!legacy&&method!=="illustrious")
+    visible("reference-encoder-field",method!=="illustrious");visible("reference-vae-field",method!=="illustrious")
     visible("reference-purpose-field",method==="krea-reference")
     if(strength){strength.max=method==="krea-identity"?"10":method==="anima-ipadapter"||method==="illustrious"?"2":"3"}
     const second=this.root.querySelector<HTMLButtonElement>('[data-action="anima-ref-pick"][data-index="1"]');if(second)second.disabled=!legacy
@@ -9470,6 +9527,7 @@ are removed when CSS is applied.</pre>
 
   private setRunStatus(message: string, error = false): void {
     if (error && message) reportStudioError("Studio", message)
+    const fix=this.root.querySelector<HTMLButtonElement>('[data-role="resolve-component-error"]');if(fix){const key=/vae_name|multiple.*vae/i.test(message)?"referenceVae":/clip_name|multiple.*encoder/i.test(message)?"referenceTextEncoder":/ip_adapter_name|lora_name/i.test(message)?"referenceAdapterModel":"";fix.hidden=!error||!key;fix.dataset.toolFocus=key}
     for (const status of this.root.querySelectorAll<HTMLElement>(
       '[data-role="run-status"], [data-role="prompt-run-status"]',
     )) {

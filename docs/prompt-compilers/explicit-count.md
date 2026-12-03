@@ -2,7 +2,7 @@
 
 Optional tagged image attribute: `count="2boys, 1girl"`. The attribute describes only visible characters, not everyone present in the story. Use quoted, unweighted Booru count tags (`1boy`, `2boys`, `1girl`, `2girls`, `1other`, etc.), one tag per category, at most 20 total. The parser preserves the original attribute and must match its authored subject sections to it. No additional sidecar call is needed.
 
-In Studio settings > Generation > Prompt composition, Explicit character count defaults to 1.5×. Choose Off, Unweighted, or a listed weight. Without the attribute, generation is unchanged.
+In Studio settings > Inline Art > Prompt composition, Explicit character count defaults to 1.5×. Choose Off, Unweighted, or a listed weight. Without the attribute, generation is unchanged.
 
 Anima and Illustrious replace equivalent global unweighted count tags with one grouped weight, e.g. `(2boys, 1girl:1.5)`. Existing authored count weights are not multiplied or overwritten. Conflicting count tags, mismatched structured actor totals, unrecoverable invalid attributes, unknown Auto dialects and raw structured prompts are skipped with diagnostics. Subject descriptions and explicit visible-text fields are not rewritten. The helper does not enable regional conditioning or invent actor classifications. MOSS and Krea use a plain-language count; native MOSS layouts receive it in the summary caption before JSON serialization, not as a JSON prefix.
 

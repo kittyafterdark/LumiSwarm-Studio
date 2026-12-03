@@ -4,7 +4,7 @@
 
 Install the current complete Studio package on a host advertising `message-tag-display-slot-v1 >= 1`. The bundled public SDK types (0.6.84) declare the slot contract; no additional overlay is needed on hosts already exposing it. Older hosts fall back to silent generation. Back up the installed extension; do not replace user data.
 
-Studio Settings → Generation → Live inline previews defaults to enabled when the host advertises `message-tag-display-slot-v1 >= 1`. The checkbox can be turned off; an existing row may need a fresh render to acquire a new slot after enabling. URL-only and manual approval remain unchanged.
+Studio Settings → General → Automation → Live inline previews defaults to enabled when the host advertises `message-tag-display-slot-v1 >= 1`. The checkbox can be turned off; an existing row may need a fresh render to acquire a new slot after enabling. URL-only and manual approval remain unchanged.
 
 ## Installation identity
 

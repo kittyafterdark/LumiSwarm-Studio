@@ -24,7 +24,7 @@ with sync_playwright() as p:
   page=browser.new_page(viewport={'width':width,'height':850},has_touch=width<=720);page.set_default_timeout(7000);errors=[];page.on('pageerror',lambda e:errors.append(str(e)));page.set_content(fixture)
   field=page.locator('[data-role="skip-swarm-save"]');raw=page.locator('[data-role="raw-override"]')
   def settings():
-   page.locator('[data-action="toggle-config"]').click();page.locator('[data-settings-tab="generation"]').click()
+   page.locator('[data-action="toggle-config"]').click();page.locator('[data-settings-tab="general"]').click()
   settings();expect(field).to_be_checked();expect(field.locator('..')).to_contain_text('Keep Studio outputs only in Lumiverse');
   raw.evaluate('(el)=>{el.value=\'{"cfgscale":4,"donotsave":true}\'}');field.locator("..").click();expect(field).not_to_be_checked();page.wait_for_function('accountRetention===false');assert raw.input_value()=='{"cfgscale":4,"donotsave":true}'
   raw.evaluate('(el)=>{el.value="{invalid JSON"}');field.locator("..").click();expect(field).to_be_checked();page.wait_for_function('accountRetention===true');assert raw.input_value()=='{invalid JSON';raw.evaluate('(el)=>{el.value=""}')

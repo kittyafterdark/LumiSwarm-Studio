@@ -18,7 +18,7 @@ async function postNode(connection:SwarmConnection,name:string,userId?:string):P
   return asRecord(parseResponseBody(response,"postproduction node discovery")[name])
 }
 function postFields(info:JsonObject):JsonObject{const input=asRecord(info.input);return {...asRecord(input.required),...asRecord(input.optional)}}
-function postChoices(info:JsonObject,key:string):string[]{const field=postFields(info)[key];return Array.isArray(field)?stringList(Array.isArray(field[0])?field[0]:asRecord(field[1]).options,500):[]}
+function postChoices(info:JsonObject,key:string):string[]{const field=postFields(info)[key];return Array.isArray(field)?exactToolChoices(Array.isArray(field[0])?field[0]:asRecord(field[1]).options):[]}
 function postHas(info:JsonObject,fields:string[]):boolean{return fields.every(key=>Object.hasOwn(postFields(info),key))}
 async function postCapabilities(connection:SwarmConnection,userId?:string){
   const names=["DownloadAndLoadSAM2Model","Sam2Segmentation","MaskToImage","AnimaRefAdapter","UltralyticsDetectorProvider","FaceDetailer"]
@@ -39,7 +39,7 @@ async function postSource(id:string,userId?:string,maxSide=4096){
 function postRenderConfig(raw:unknown,original:GenerationRecord|undefined,connection:SwarmConnection){
   const input=asRecord(raw),p=asRecord(input.parameters),op=asRecord(original?.parameters)
   const parameters:JsonObject={}
-  for(const key of ["sampler","scheduler","vae","qwenModel","clipLModel","clipGModel","t5XXLModel"]){const value=asString(p[key]??op[key]);if(value)parameters[key]=value.slice(0,500)}
+  for(const key of ["sampler","scheduler",...Object.keys(TOOL_NATIVE_COMPONENTS),...Object.keys(TOOL_REFERENCE_COMPONENTS),...Object.keys(TOOL_DETAILER_COMPONENTS)]){const value=Object.hasOwn(p,key)?p[key]:op[key];if(value===null)parameters[key]=null;else if(typeof value==="string"&&value)parameters[key]=value.slice(0,1000)}
   const loras=Array.isArray(p.loras)?p.loras:op.loras,weights=Array.isArray(p.loraWeights)?p.loraWeights:op.loraWeights
   if(Array.isArray(loras)){parameters.loras=loras.slice(0,32).map(value=>asString(value).slice(0,500));parameters.loraWeights=(parameters.loras as string[]).map((_,i)=>finalizeNumber(Array.isArray(weights)?weights[i]:undefined,1,-4,4))}
   return {connection_id:connection.id,model:asString(input.model||original?.model||connection.model).slice(0,500),prompt:asString(input.prompt??original?.prompt).slice(0,12000),negativePrompt:asString(input.negativePrompt??original?.negativePrompt).slice(0,12000),parameters}
@@ -62,8 +62,8 @@ function postDetailGraph(info:JsonObject,stage:FinalizeStage,input:ReturnType<ty
   const image=node("SwarmLoadImageB64",{image_base64:"${init_image}"})
   const p=input.parameters
   let model:[string,number],clip:[string,number],vae:[string,number]
-  if(anima){model=node("UNETLoader",{unet_name:"${model}",weight_dtype:"default"});clip=node("CLIPLoader",{clip_name:asString(p.qwenModel)||"qwen_3_06b_base.safetensors",type:"stable_diffusion",device:"default"});vae=node("VAELoader",{vae_name:asString(p.vae)||"qwen_image_vae.safetensors"})}
-  else{model=node("CheckpointLoaderSimple",{ckpt_name:"${model}"});clip=[model[0],1];vae=[model[0],2]}
+  if(anima){model=node("UNETLoader",{unet_name:"${model}",weight_dtype:"default"});clip=node("CLIPLoader",{clip_name:asString(p.detailerTextEncoder||p.qwenModel)||"qwen_3_06b_base.safetensors",type:"stable_diffusion",device:"default"});vae=node("VAELoader",{vae_name:asString(p.detailerVae||p.vae)||"qwen_image_vae.safetensors"})}
+  else{model=node("CheckpointLoaderSimple",{ckpt_name:"${model}"});clip=[model[0],1];vae=asString(p.detailerVae)?node("VAELoader",{vae_name:p.detailerVae}):[model[0],2]}
   const loras=Array.isArray(p.loras)?p.loras:[],weights=Array.isArray(p.loraWeights)?p.loraWeights:[]
   for(let i=0;i<loras.length;i++){if(!loras[i])continue;const strength=finalizeNumber(weights[i],1,-4,4);model=node("LoraLoader",{model,clip,lora_name:loras[i],strength_model:strength,strength_clip:strength});clip=[model[0],1]}
   const positive=node("CLIPTextEncode",{clip,text:"${prompt}"}),negative=node("CLIPTextEncode",{clip,text:"${negative_prompt}"})
@@ -78,8 +78,10 @@ async function postSave(result:JsonObject,input:JsonObject,sourceId:string,label
   const record=await saveGenerationRecord({...result,imageUrl:url},input,{workflow:label,initImageId:sourceId,initImageLabel:"Postproduction source",renderStyle:sourceStyle?{...sourceStyle,inherited:true}:undefined},{totalMs:Date.now()-started,prep:"",generation:"",source:"measured",resolvedPrompt:"",resolvedNegativePrompt:"",presets:[],swarmPath:"",swarmPathVerified:false,resolvedSeed:null},userId)
   return {id,url,record}
 }
-async function runFinalizeStage(payload:JsonObject,controller:AbortController,progress:(p:ImageGenerationProgress)=>void,userId?:string,surface="finalize"){
-  const {signal}=controller,stage=finalizeStage(payload.stage),id=asString(payload.imageId),connection=await getConnection(asString(payload.connectionId),userId)
+async function runFinalizeStage(payload:JsonObject,controller:AbortController,progress:(p:ImageGenerationProgress)=>void,userId?:string,surface="finalize",toolSnapshot?:ToolSettingsStore){
+  const {signal}=controller,stage=finalizeStage(payload.stage),id=asString(payload.imageId)
+  const snapshot=toolSnapshot||await awaitGenerationTask(signal,()=>readToolSettings(userId))
+  const connection=await getConnection(asString(payload.connectionId),userId)
   signal.throwIfAborted();if(!stage.enabled||stage.kind==="despill")throw new Error("Disabled or local-only stage.")
   if(stage.kind==="upscale"||stage.kind==="cutout"){
     await awaitGenerationTask(signal,()=>postSource(id,userId,8192))
@@ -92,11 +94,15 @@ async function runFinalizeStage(payload:JsonObject,controller:AbortController,pr
   const width=Math.max(64,Math.round(source.width*stage.scale/8)*8),height=Math.max(64,Math.round(source.height*stage.scale/8)*8)
   if(stage.kind==="refine"&&(Math.max(width,height)>4096||width*height>16_777_216))throw new Error("Refinement dimensions exceed the 4096px / 16MP limit.")
   let input:JsonObject={...config,userId,owner_chat_id:source.image.owner_chat_id||undefined,owner_character_id:source.image.owner_character_id||undefined,studioSurface:surface,includeDataUrl:surface==="inline"?false:undefined,studioStage:stage.kind==="detail"?"detailer_result":"refinement_result",studioParentImageId:id,parameters:{...config.parameters,width:stage.kind==="detail"?source.width:width,height:stage.kind==="detail"?source.height:height,steps:stage.steps,cfgScale:stage.cfg,denoise:stage.creativity,seed:stage.seed,referenceImages:[source.reference]}}
+  input=await awaitGenerationTask(signal,()=>resolveStudioToolInput(input,"finalize",userId,config.parameters,stage.kind==="detail"?"detailer":stage.reference?"anima":"",snapshot))
+  config.parameters=stage.kind==="detail"||stage.reference?graphComponentParameters({parameters:config.parameters},connection):{...config.parameters}
+  for(const key of [...Object.keys(TOOL_NATIVE_COMPONENTS),...Object.keys(TOOL_REFERENCE_COMPONENTS),...Object.keys(TOOL_DETAILER_COMPONENTS)])if(Object.hasOwn(asRecord(input.parameters),key))config.parameters[key]=asRecord(input.parameters)[key]
   const started=Date.now()
   if(stage.kind==="detail"||stage.reference){
-    const family=await resolveEffectiveCompiler("auto",config.model,connection,userId),anima=family.family.startsWith("anima")&&family.known
+    const family=await resolveEffectiveCompiler("auto",asString(asRecord(input.parameters).unet??asRecord(connection.default_parameters).unet).trim()||config.model,connection,userId),anima=family.family.startsWith("anima")&&family.known
     if(stage.kind==="detail"){
       if(!anima&&!(family.known&&family.family==="illustrious"))throw new Error("Built-in detailer supports Anima and Illustrious checkpoints; use the existing custom workflow editor for other architectures.")
+      for(const [key,node,port,pattern] of [["detailerVae","VAELoader","vae_name",/qwen.*vae/i],["detailerTextEncoder","CLIPLoader","clip_name",/qwen[_-]?3[_-]?0?6b/i]] as const){if(key==="detailerTextEncoder"&&!anima)continue;const value=config.parameters[key];if(typeof value==="string"&&value||value===null&&anima){config.parameters[key]=await chooseGraphComponent(connection,node,port,value,pattern,userId,"Finalize → Detailer");asRecord(input.parameters)[key]=config.parameters[key]}}
       const [det,detail]=await Promise.all([postNode(connection,"UltralyticsDetectorProvider",userId),postNode(connection,"FaceDetailer",userId)])
       if(!postChoices(det,"model_name").includes(stage.detector)||!postHas(detail,["image","bbox_detector","model","clip","vae","positive","negative","denoise"]))throw new Error("Install Impact Pack / Impact Subpack and choose an available detector.")
       if(stage.detailGuide>stage.detailMax)throw new Error("Detailer guide size cannot exceed its maximum crop size.")
@@ -120,7 +126,7 @@ async function runFinalizeStage(payload:JsonObject,controller:AbortController,pr
 // Snapshot the named account recipe once. Keep the original render context
 // across all stages, even if an upscale or detailer record changes its prompt.
 // No intermediate image ever becomes the chat attachment.
-async function runAttachedFinalizeRecipe(job:TaggedImageJob,connection:SwarmConnection,name:string,record:GenerationRecord|undefined,userId?:string,controller=new AbortController(),workingSourceId=job.imageId):Promise<{id:string;url:string;supersededIds:string[]}> {
+async function runAttachedFinalizeRecipe(job:TaggedImageJob,connection:SwarmConnection,name:string,record:GenerationRecord|undefined,userId?:string,controller=new AbortController(),workingSourceId=job.imageId,snapshot?:ToolSettingsStore):Promise<{id:string;url:string;supersededIds:string[]}> {
   const stored=await spindle.userStorage.getJson("finalize-recipes.json",{fallback:[],userId})
   if(!Array.isArray(stored))throw new Error("Finalize recipe storage is corrupt.")
   const matches=stored.map(finalizeRecipe).filter(recipe=>recipe.name===name)
@@ -145,10 +151,11 @@ async function runAttachedFinalizeRecipe(job:TaggedImageJob,connection:SwarmConn
   let finished=false
   try{
     finalizeLease(userId,workspace,[sourceId,workingSourceId])
+    const toolSnapshot=snapshot||await readToolSettings(userId)
     for(const [index,stage] of stages.entries()){
       await assertOwner()
       traceTaggedLifecycle("finalize-stage-start",job,`${index+1}/${stages.length} ${stage.kind}`,userId)
-      const output=await runFinalizeStage({imageId:working.id,connectionId:connection.id,stage,config},controller,()=>{},userId,"inline")
+      const output=await runFinalizeStage({imageId:working.id,connectionId:connection.id,stage,config},controller,()=>{},userId,"inline",toolSnapshot)
       if(output.id===working.id||supersededIds.includes(output.id))throw new Error("Finalize returned a previously used image ID.")
       supersededIds.push(working.id)
       working={id:output.id,url:output.url}

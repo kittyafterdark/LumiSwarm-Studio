@@ -3596,7 +3596,8 @@ async function executeGenerationWithProgress(
   input.prompt = normalizePromptSpaces(input.prompt)
   input.negativePrompt = normalizePromptSpaces(input.negativePrompt)
   const providerInput={...input,parameters:{...asRecord(input.parameters)}}
-  for(const key of ["animaRefGuidance","animaRefEnd","animaRefRefine","referenceAdapter","referenceAdapterModel","referenceStrength","referencePurpose","referenceTextEncoder"])delete providerInput.parameters[key]
+  if(providerInput.parameters.vae===null){const connection=await awaitGenerationTask(controller.signal,()=>getConnection(asString(input.connection_id),userId));applyNativeAutomaticVae(providerInput.parameters,asRecord(connection.default_parameters))}
+  for(const key of ["animaRefGuidance","animaRefEnd","animaRefRefine","referenceAdapter","referenceAdapterModel","referenceStrength","referencePurpose","referenceTextEncoder","referenceVae","detailerVae","detailerTextEncoder"])delete providerInput.parameters[key]
   const streamFactory = spindle.imageGen?.generateStream
   if (typeof streamFactory !== "function") {
     if (!legacyGenerationFallbackLogged) {
@@ -4908,7 +4909,8 @@ async function withAnimaReference(
   source: { id: string; url: string },
   userId?: string,
 ): Promise<JsonObject> {
-  const parameters = asRecord(input.parameters)
+  const connection=await getConnection(asString(input.connection_id),userId)
+  const parameters = graphComponentParameters(input,connection)
   const raw = asString(parameters.rawRequestOverride)
   const parsed = raw ? asRecord(JSON.parse(raw)) : {}
   const override = parsed.param_map ? asRecord(parsed.param_map) : parsed
@@ -4928,11 +4930,16 @@ async function withAnimaReference(
     return [id, 0]
   }
   const numberTag = (name: string) => `%%_COMFYFIXME_\${${name}}_ENDFIXME_%%`
-  const vae = node("VAELoader", { vae_name: asString(override.vae ?? parameters.vae) || "qwen_image_vae.safetensors" })
+  const referenceVae=override.vae!==undefined?asString(override.vae):parameters.referenceVae===null?"":asString(parameters.referenceVae||parameters.vae)
+  const referenceEncoder=override.qwenmodel!==undefined?asString(override.qwenmodel):parameters.referenceTextEncoder===null?"":asString(parameters.referenceTextEncoder||parameters.qwenModel)
+  const choose=async(node:string,port:string,value:unknown,pattern:RegExp)=>chooseGraphComponent(connection,node,port,value,pattern,userId)
+  const vaeName=override.vae===undefined&&parameters.referenceVae!==undefined&&parameters.referenceVae!==""?await choose("VAELoader","vae_name",parameters.referenceVae,/qwen.*vae/i):referenceVae||"qwen_image_vae.safetensors"
+  const clipName=override.qwenmodel===undefined&&parameters.referenceTextEncoder!==undefined&&parameters.referenceTextEncoder!==""?await choose("CLIPLoader","clip_name",parameters.referenceTextEncoder,/qwen[_-]?3[_-]?0?6b/i):referenceEncoder||"qwen_3_06b_base.safetensors"
+  const vae = node("VAELoader", { vae_name: vaeName })
   const image = node("SwarmLoadImageB64", { image_base64: "${init_image}" })
   let model = node("UNETLoader", { unet_name: "${model}", weight_dtype: "default" })
   let clip = node("CLIPLoader", {
-    clip_name: asString(override.qwenmodel ?? parameters.qwenModel) || "qwen_3_06b_base.safetensors",
+    clip_name: clipName,
     type: "stable_diffusion",
     device: "default",
   })
@@ -6459,6 +6466,7 @@ async function runTaggedImageJob(
   useOriginalProfile: boolean,
   userId?: string,
   overrides: TaggedImageRetryOverrides = {},
+  toolSnapshot?:ToolSettingsStore,
 ): Promise<void> {
   if (runningTaggedJobs.has(job.id)) return
   runningTaggedJobs.add(job.id)
@@ -6466,6 +6474,7 @@ async function runTaggedImageJob(
   let controller: AbortController | undefined
   let controllerKey = ""
   try {
+    const snapshot=toolSnapshot||await readToolSettings(userId)
     const storedProfile = await loadStudioGenerationProfile(userId)
     const profile = useOriginalProfile && job.generationInput
       ? sanitizeStudioProfile({ input: job.generationInput, recordHints: job.recordHints, updatedAt: job.updatedAt })
@@ -6562,6 +6571,7 @@ async function runTaggedImageJob(
       parameters.loraWeights = [...merged.values()].map((item) => item.weight)
     }
     input.parameters = parameters
+    if(!(useOriginalProfile&&job.generationInput)){const resolved=await resolveStudioToolInput(input,"inline",userId,asRecord(profileInput.parameters),characterLayer.animaReference?referenceAdapterMethod(parameters.referenceAdapter):"",snapshot);input.parameters=resolved.parameters}
     input.clientJobId = await backendUuid()
     input.prompt = normalizePromptSpaces(input.prompt)
     input.negativePrompt = normalizePromptSpaces(input.negativePrompt)
@@ -6695,7 +6705,7 @@ async function runTaggedImageJob(
           attemptedFinalize=true
           const draftImage = { id: job.imageId, url: job.imageUrl }
           let final = automation.inlineFinalizeRecipe
-            ? await runAttachedFinalizeRecipe(job, connection, automation.inlineFinalizeRecipe, record, userId)
+            ? await runAttachedFinalizeRecipe(job, connection, automation.inlineFinalizeRecipe, record, userId, undefined, undefined, snapshot)
             : { ...await upscaleOutput(job.imageId, connection, userId, job, undefined, savedUpscale), supersededIds: [draftImage.id] }
           if (final.id === draftImage.id) throw new Error("Finalize returned the original image.")
           const delivery=await optimizeDeliveryImage(final.id,userId)
@@ -6957,7 +6967,9 @@ async function requestTaggedImageGenerationUnlocked(payload: any, userId?: strin
   }
   const reserved = job
   pendingTaggedJobs.add(reserved.id)
+  let toolSnapshot:ToolSettingsStore|undefined
   try {
+    if(reserved.status==="queued")toolSnapshot=await readToolSettings(userId)
     try { await resolveTaggedTerminalSource(reserved, userId) } catch { /* Native save may still be pending. */ }
     await upsertTaggedImageJob(reserved, userId)
     sendTaggedJobState(reserved, userId)
@@ -6965,7 +6977,7 @@ async function requestTaggedImageGenerationUnlocked(payload: any, userId?: strin
   } catch (error) { pendingTaggedJobs.delete(reserved.id); throw error }
   return { job: reserved, work: async () => {
     try {
-      if (reserved.status === "queued") await runTaggedImageJob(reserved, useOriginalProfile, userId)
+      if (reserved.status === "queued") await runTaggedImageJob(reserved, useOriginalProfile, userId, {},toolSnapshot)
       else if (reserved.awaitingSource && reserved.generationId) {
         const terminal = taggedTerminalSources.get(taggedTerminalKey(userId, reserved.chatId, reserved.generationId))
         if (terminal) void settleTaggedImageSources({ chatId: reserved.chatId, generationId: reserved.generationId, ...terminal }, userId, terminal.authoritative === true).catch(error => reportBackendError("Settling requested image", error))
@@ -7209,8 +7221,9 @@ async function castExpressionSource(memberId: string, userId?: string, wardrobeK
   })
 }
 
-async function generateFolderExpression(payload: JsonObject, controller: AbortController, onProgress: (data: ImageGenerationProgress) => void, userId?: string, genesis?:{jobId:string;groupId:string;retention:"normal"|"final";negative:string;stack:StackPresetItem[];recipe?:CastRenderRecipe;identity?:string}) {
+async function generateFolderExpression(payload: JsonObject, controller: AbortController, onProgress: (data: ImageGenerationProgress) => void, userId?: string, genesis?:{jobId:string;groupId:string;retention:"normal"|"final";negative:string;stack:StackPresetItem[];recipe?:CastRenderRecipe;identity?:string},toolSnapshot?:ToolSettingsStore) {
   const { signal } = controller
+  const snapshot=toolSnapshot||await awaitGenerationTask(signal,()=>readToolSettings(userId))
   if (!spindle.permissions.has("image_gen") || !spindle.permissions.has("images")) {
     throw new Error("Grant Image Generation and Images permissions to render expressions.")
   }
@@ -7259,10 +7272,11 @@ async function generateFolderExpression(payload: JsonObject, controller: AbortCo
   }
   let renderInput = input
   if (["anima-ipadapter","krea-identity","krea-reid","krea-reference"].includes(family) && !visualSource.id && !visualSource.url) throw new Error("Choose a reference image or select Prompt only.")
-  if (REFERENCE_ADAPTERS.some(adapter=>adapter.id===family) && (visualSource.id || visualSource.url)) {
-    input.parameters={...asRecord(input.parameters),referenceAdapter:family,...cleanReferenceSettings(payload.referenceSettings)}
-    renderInput = await awaitGenerationTask(signal, () => withReferenceAdapter(input, visualSource, userId))
-  }
+  const useReference=REFERENCE_ADAPTERS.some(adapter=>adapter.id===family)&&Boolean(visualSource.id||visualSource.url)
+  if(useReference)input.parameters={...asRecord(input.parameters),referenceAdapter:family,...cleanReferenceSettings(payload.referenceSettings)}
+  const resolvedTools=await awaitGenerationTask(signal,()=>resolveStudioToolInput(input,genesis?"genesis":"expressions",userId,asRecord(input.parameters),useReference?family:"",snapshot))
+  input.parameters=resolvedTools.parameters
+  if(useReference)renderInput=await awaitGenerationTask(signal,()=>withReferenceAdapter(input,visualSource,userId))
   if(genesis?.retention==="final"){
     const params=asRecord(renderInput.parameters),raw=asRecord(params.rawRequestOverride?JSON.parse(asString(params.rawRequestOverride)):null)
     // Native no-save is not promised for custom graph transport.
@@ -7629,10 +7643,11 @@ async function retryTaggedImageGeneration(
     }
     if (receipt) job.retryRequestIds = [receipt, ...(job.retryRequestIds || [])].slice(0, 16)
     pendingTaggedJobs.add(job.id)
-    try { await upsertTaggedImageJob(job, userId); sendTaggedJobState(job, userId) }
+    let toolSnapshot:ToolSettingsStore
+    try { toolSnapshot=await readToolSettings(userId);await upsertTaggedImageJob(job, userId); sendTaggedJobState(job, userId) }
     catch (error) { pendingTaggedJobs.delete(job.id); throw error }
     return { job, work: async () => {
-      try { await runTaggedImageJob(job, retryMode === "original", userId, overrides) }
+      try { await runTaggedImageJob(job, retryMode === "original", userId, overrides,toolSnapshot) }
       finally { pendingTaggedJobs.delete(job.id) }
     } }
   })
@@ -7997,6 +8012,7 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
   const restoreFailed=()=>{if(castBackgroundJobs.get(lock)!==job)return;if(existing?.status==="error")castBackgroundJobs.set(lock,existing);else castBackgroundJobs.delete(lock)}
   const notify=(preview="")=>{if(castBackgroundJobs.get(lock)===job&&!controller.signal.aborted)spindle.sendToFrontend({type:"cast_background_job",data:{...job,...(preview?{preview}:{})}},userId)}
   let manualInherited:Awaited<ReturnType<typeof inheritedCastBackgroundSettings>>|undefined,manualStack:StackPresetItem[]|undefined
+  let toolSnapshot:ToolSettingsStore|undefined
   try {
     const library=await readCastLibrary(userId),group=library.groups.find(item=>item.id===groupId)
     if(!group)throw new Error("Choose a saved Cast group.")
@@ -8006,6 +8022,7 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
     else {if(group.backgrounds.some(bg=>bg.key===key||bg.aliases.includes(key))){restoreFailed();return "exists"}
     if(group.backgrounds.length>=100)throw new Error("This Cast has reached its background limit.")}
     await checkBackgroundCapacity(userId)
+    toolSnapshot=await readToolSettings(userId)
     if(manual){
       // Resolve the inherited profile and explicitly selected stack at submit,
       // not when an earlier background job eventually releases the render lock.
@@ -8070,6 +8087,7 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
         if(!manual?.recipe.width||!manual.recipe.height){parameters.width=base.width;parameters.height=base.height}
       }
       const input:JsonObject={connection_id:connection.id,model,parameters,prompt:normalizePromptSpaces(positive),negativePrompt:normalizePromptSpaces(negativePrompt),clientJobId:await backendUuid(),studioStage:"cast_background",studioSurface:"cast_background",studioCastGroup:groupId,studioBackgroundKey:variant?.sceneKey||key,...(variant?{studioParentImageId:variant.baseId,studioBackgroundVariant:variant.condition}:{}),userId}
+      input.parameters=(await resolveStudioToolInput(input,"backgrounds",userId,parameters,"",toolSnapshot)).parameters
       if(manual)job.candidateId=asString(input.clientJobId)
       controller.signal.throwIfAborted()
       const started=Date.now()
@@ -8305,6 +8323,7 @@ function runGenesisJob(job:CastGenesisJob,userId?:string):void {
       const member=await ensureGenesisMember(job,userId)
       if(!job.intermediates&&Object.keys(member.images).length){job.status="ready";job.completed=Object.keys(member.images).length;job.total=job.completed;job.stage="Existing expressions reused";await update();return}
       const set=job.expressionSet!,connectionId=job.connectionId!,model=job.model!
+      const toolSnapshot=await awaitGenerationTask(signal,()=>readToolSettings(userId))
       // Only the new explicit opt-in enables automatic reference conditioning.
       // Legacy neutral preferences were retired in alpha.8.3.
       job.settings.reference=cleanCastGenesisSettings(job.settings).reference
@@ -8334,7 +8353,7 @@ function runGenesisJob(job:CastGenesisJob,userId?:string):void {
                 referenceId=job.neutralReferenceId||""
                 if(!referenceId||!await available(referenceId))throw new Error("The registered Neutral reference is unavailable. Restore it before resuming Genesis.")
               }
-              const output=await generateFolderExpression({castMemberId:member.id,...(member.wardrobes?{wardrobeKey:"default"}:{}),connectionId,model,direction,family:referenceId?"anima":"",referenceId,generation:set.generation},controller,progress,userId,{jobId:job.id,groupId:job.groupId,retention:job.settings.retention,negative:job.lore?.negative||"",stack:job.lore?.stack||[],recipe:job.castRecipe,identity:job.prompt})
+              const output=await generateFolderExpression({castMemberId:member.id,...(member.wardrobes?{wardrobeKey:"default"}:{}),connectionId,model,direction,family:referenceId?"anima":"",referenceId,generation:set.generation},controller,progress,userId,{jobId:job.id,groupId:job.groupId,retention:job.settings.retention,negative:job.lore?.negative||"",stack:job.lore?.stack||[],recipe:job.castRecipe,identity:job.prompt},toolSnapshot)
               record.draft=output.id;record.enhanced=undefined;record.final=undefined;await update()
             }
             if(job.upscale&&hasConfiguredStudioUpscale(job.upscale)){
@@ -8808,6 +8827,11 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
       case "set_academy_preferences":
       case "academy_document_chunk":
         await handleAcademyMessage(type,requestId,payload,userId);return
+      case "load_tool_settings":
+      case "save_tool_settings": {
+        const data=await (type==="load_tool_settings"?loadStudioToolView:saveStudioToolView)(asRecord(payload),userId)
+        spindle.sendToFrontend({type:"edit_result",requestId,data},userId);return
+      }
       case "optimize_delivery_image": {
         const id=castKey(payload.imageId);if(!id)throw new Error("Choose a saved image.")
         const data=await optimizeDeliveryImage(id,userId,payload.force===true,undefined,payload.force!==true)
@@ -10209,6 +10233,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         traceProviderTiming("manual-prepare-start", { attemptId: clientJobId }, userId)
         if (stoppedGenerationKeys.has(controllerKey)) controller.abort("Stopped before preparation")
         try {
+        const toolSnapshot=await awaitGenerationTask(controller.signal,()=>readToolSettings(userId))
         if (!inpaint) await awaitGenerationTask(controller.signal, () => saveStudioGenerationProfile(
           Object.keys(asRecord(payload?.profileInput)).length ? payload.profileInput : input,
           payload?.recordHints,
@@ -10243,7 +10268,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
           const look = binding?.looks.find((item) => item.id === binding.activeLookId)
           let source = characterAnimaReference(binding, look)
           if(!inpaint&&payload.manualAnimaReference&&asString(input.studioSurface)==="main_studio"){
-            const manual=asRecord(payload.manualAnimaReference),family=await resolveEffectiveCompiler("auto",asString(input.model)||connection.model,connection,userId)
+            const manual=asRecord(payload.manualAnimaReference),family=await resolveEffectiveCompiler("auto",asString(asRecord(input.parameters).unet??asRecord(connection.default_parameters).unet).trim()||asString(input.model)||connection.model,connection,userId)
             const method=referenceAdapterMethod(asRecord(input.parameters).referenceAdapter)
             const expected=REFERENCE_ADAPTERS.find(adapter=>adapter.id===method)!.family
             if(!family.known||!(expected==="anima"?family.family.startsWith("anima"):family.family===expected))throw new Error(`Manual references require a recognized ${expected} checkpoint.`)
@@ -10254,6 +10279,10 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
             else if(Array.isArray(manual.ids)&&manual.ids.length===2&&embeddedVisualReference(asString(manual.url))){for(const id of manual.ids)if(!castKey(id)||!await spindle.images.get(id,{onlyOwned:true,specificity:"sm",userId}))throw new Error("A selected reference is unavailable.");source={id:"",url:asString(manual.url)}}
             else throw new Error("Choose valid saved reference images.")
           }
+          const initImages=asRecord(input.parameters).referenceImages
+          const toolScopeForJob:ToolScope=inpaint||(!source&&Array.isArray(initImages)&&initImages.length>0)?"edit":input.studioSurface==="quick_create"?"quick_create":input.studioSurface==="inline"?"inline":"generate"
+          const resolvedTools=await awaitGenerationTask(controller.signal,()=>resolveStudioToolInput(input,toolScopeForJob,userId,asRecord(input.parameters),!inpaint&&source?referenceAdapterMethod(asRecord(input.parameters).referenceAdapter):"",toolSnapshot))
+          input.parameters=resolvedTools.parameters
           const renderInput = inpaint
             ? await awaitGenerationTask(controller.signal, () => prepareInpaintInput(input, inpaint, userId))
             : source
@@ -10848,6 +10877,7 @@ if (typeof spindle.registerMacroInterceptor === "function") {
     }
     input.parameters = parameters
 
+    input.parameters=(await resolveStudioToolInput(input,"inline",ctx.userId,asRecord(profileInput.parameters),layer.animaReference?referenceAdapterMethod(parameters.referenceAdapter):"")).parameters
     const renderInput = layer.animaReference ? await withReferenceAdapter(input, layer.animaReference, ctx.userId) : input
     return encodeURIComponent(JSON.stringify({
       version: 1,

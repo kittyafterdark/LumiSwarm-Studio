@@ -1,6 +1,6 @@
 # Studio release announcements
 
-Studio 2.0.0 uses `src/updates/notice.ts` for curated announcements. The semantic `revision` controls first-entry display independently of package/spindle versions. Hotfixes leave the revision unchanged. For a new announcement, edit the content and bump the revision; rebuild both bundles. `enabled: false` disables automatic display while keeping manual release notes available, and is the quickest rollback for announcement display.
+Studio 2.1.0 uses `src/updates/notice.ts` for curated announcements. The semantic `revision` controls first-entry display independently of package/spindle versions. Hotfixes leave the revision unchanged. For a new announcement, edit the content and bump the revision; rebuild both bundles. `enabled: false` disables automatic display while keeping manual release notes available, and is the quickest rollback for announcement display.
 
 Acknowledgement uses Spindle account-scoped user storage in `studio-update-notice-v1.json`, under `lastSeenUpdateNotice`. Only the authenticated caller's account is read or written. Reads and writes are serialized per account; stale revisions are rejected. Workshop has independent announcements and is untouched.
 

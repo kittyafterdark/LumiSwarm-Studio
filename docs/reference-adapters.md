@@ -24,8 +24,8 @@ Anima text encoder. The existing standard loaders are used; `.gguf` checkpoints
 require `UnetLoaderGGUF` on the backend. Other loader variants are not guessed.
 
 Auto file selection only succeeds for one matching installed file. When more
-than one matches, enter the exact installed adapter/text-encoder filename;
-choose the VAE in the existing model controls. Installed schema defaults supply
+than one matches, open Tool settings > Reference from the gear beside Ref.
+Choose the exact installed filename for the affected component and scope. Installed schema defaults supply
 required adapter controls; missing ports, nodes or weights produce an explicit
 error before image generation. Download/install nodes and weights separately;
 this update does not bundle or install models.

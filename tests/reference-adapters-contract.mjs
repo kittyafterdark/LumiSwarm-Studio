@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {stripTypeScriptTypes} from 'node:module'
 const definitions=JSON.parse(await readFile('tests/fixtures/reference-node-schemas.json','utf8'))
-const shared=await readFile('src/state/reference-adapters.ts','utf8'),workflow=await readFile('src/workflows/reference-adapters.ts','utf8')
+const shared=await readFile('src/state/reference-adapters.ts','utf8'),workflow=await readFile('src/workflows/reference-adapters.ts','utf8'),tools=await readFile('src/workflows/tool-settings.ts','utf8')
 let schemas=structuredClone(definitions),reads=0
 const asRecord=v=>v&&typeof v==='object'&&!Array.isArray(v)?v:{}
 const fields=info=>({...info.input?.required,...info.input?.optional})
@@ -11,7 +11,7 @@ const env={asRecord,recipeRecord:asRecord,asString:v=>String(v??''),finalizeNumb
  resolveVisualReferenceImage:async(id)=>{reads++;if(id==='missing')return null;return{data:'QUJD',mimeType:'image/png'}},
  boundedStudioRead:f=>f(),postNode:async(_c,name)=>structuredClone(schemas[name]||{}),postFields:fields,postHas:(info,keys)=>keys.every(key=>Object.hasOwn(fields(info),key)),postChoices:(info,key)=>{const field=fields(info)[key];return Array.isArray(field?.[0])?field[0]:[]},
  withAnimaReference:async(input)=>({...input,legacy:true}),getMetadataToken:async()=>null,getSession:async()=> 'fixture',corsJson:async()=>({list:[{id:'useipadapter',values:['PLUS (high strength)']}]}),normalizeBaseUrl:()=>'',}
-const api=new Function(...Object.keys(env),stripTypeScriptTypes(shared+'\n'+workflow,{mode:'transform'})+';return {withReferenceAdapter,referenceAdapterOptions,cleanReferenceSettings};')(...Object.values(env))
+const api=new Function(...Object.keys(env),stripTypeScriptTypes(shared+'\n'+workflow+'\n'+tools,{mode:'transform'})+';return {withReferenceAdapter,referenceAdapterOptions,cleanReferenceSettings};')(...Object.values(env))
 const input=(method,extra={})=>({connection_id:'connection',model:method.startsWith('anima')?'anima.safetensors':'krea2_turbo.safetensors',prompt:'new scene',parameters:{width:768,height:1024,steps:20,cfgScale:4,referenceAdapter:method,...extra}})
 const graph=result=>JSON.parse(JSON.parse(result.parameters.rawRequestOverride).comfyworkflowraw)
 const named=(graph,type)=>Object.entries(graph).filter(([,n])=>n.class_type===type)

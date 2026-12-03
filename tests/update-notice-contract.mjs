@@ -18,6 +18,11 @@ function context(userId){const logout=new Set();return{host:{capabilities:{'fron
 const visible=()=>document.querySelector('.ss-update-notice-dialog')
 const acknowledge=()=>visible().querySelector('.ss-update-notice-ack').click()
 const revision=UPDATE_NOTICE.revision
+for(const path of ['package.json','spindle.json','package-lock.json'])assert.equal(JSON.parse(await readFile(path,'utf8')).version,UPDATE_NOTICE.version)
+assert.equal(JSON.parse(await readFile('package-lock.json','utf8')).packages[''].version,UPDATE_NOTICE.version)
+// Accounts that acknowledged 2.0 see the new curated announcement once.
+store.set('upgrading:studio-update-notice-v1.json',{lastSeenUpdateNotice:'studio-2.0-release-01'})
+const upgrading=context('upgrading');let upgrade=new Controller(upgrading);await upgrade.enter(root);assert.ok(visible());acknowledge();await flush();assert.equal(store.get('upgrading:studio-update-notice-v1.json').lastSeenUpdateNotice,revision);upgrade.destroy();upgrade=new Controller(upgrading);await upgrade.enter(root);assert.equal(visible(),null);upgrade.destroy()
 // Server-side scoping, idempotence, old revision rejection and malformed data.
 await assert.rejects(()=>backend('ack_studio_update_notice','r',{revision:'old'},'a'),/updated/)
 await assert.rejects(()=>backend('get_studio_update_notice','r',{},undefined),/authenticated/)
@@ -44,6 +49,6 @@ drop=true;const lateCtx=context('late');c=new Controller(lateCtx);const pending=
 // UUID host incompatibility is reported, never replaced with a local generator.
 const missing=context('missing');missing.host.capabilities={};c=new Controller(missing);await c.enter(root);assert.equal(visible(),null);c.open();acknowledge();await flush();c.open();assert.match(visible().textContent,/frontend-uuid-v1/);missing.logout();assert.equal(visible(),null);c.open();assert.equal(visible(),null);c.destroy()
 // Feature links use the real configured lesson IDs and do not acknowledge.
-let lesson='';c=new Controller(context('links'),id=>{lesson=id});await c.enter(root);visible().querySelector('.ss-update-notice-learn').click();assert.equal(lesson,'overview');assert.equal(visible(),null);c.destroy()
+let lesson='';c=new Controller(context('links'),id=>{lesson=id});await c.enter(root);visible().querySelector('.ss-update-notice-learn').click();assert.equal(lesson,'settings');assert.equal(visible(),null);c.destroy()
 assert.equal(timers.size,0);assert.ok([...listeners.values()].every(set=>set.size===0));dom.window.close()
 console.log('Update notice PASS: account isolation, revision guard/idempotence, entry-only display, Close/Escape, acknowledgement/retry, read race, disabled/manual, logout, timeout, host UUID and lesson links')

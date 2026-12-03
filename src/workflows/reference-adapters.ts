@@ -20,12 +20,13 @@ async function withIllustriousReference(input:JsonObject,source:{id:string;url:s
   return {...input,parameters:{...parameters,rawRequestOverride:JSON.stringify({...raw,promptimages:`data:${reference.mimeType};base64,${reference.data}`,useipadapter:adapter,ipadapterweight:finalizeNumber(parameters.referenceStrength,.65,0,2),ipadapterend:.8,ipadapterweighttype:"prompt is more important"})}}
 }
 async function withModernReference(input:JsonObject,source:{id:string;url:string},method:string,userId?:string):Promise<JsonObject>{
-  const parameters=asRecord(input.parameters),parsed=parameters.rawRequestOverride?asRecord(JSON.parse(asString(parameters.rawRequestOverride))):{}
+  const connection=await getConnection(asString(input.connection_id),userId)
+  const parameters=graphComponentParameters(input,connection),parsed=parameters.rawRequestOverride?asRecord(JSON.parse(asString(parameters.rawRequestOverride))):{}
   const override=parsed.param_map?asRecord(parsed.param_map):parsed
   if(parameters.workflow||Object.keys(override).some(key=>/^comfy(?:uicustomworkflow|workflowraw)$/i.test(key)&&override[key]))throw new Error("Clear the selected custom workflow before using reference conditioning.")
   if(parameters.animaRefRefine===true)throw new Error("This reference method is for text-to-image. Use the existing Anima Ref Adapter for reference-assisted refinement.")
-  const connection=await getConnection(asString(input.connection_id),userId)
-  const family=await resolveEffectiveCompiler("auto",asString(input.model)||connection.model,connection,userId)
+  const effectiveModel=asString(parameters.unet??asRecord(connection.default_parameters).unet).trim()||asString(input.model)||connection.model
+  const family=await resolveEffectiveCompiler("auto",effectiveModel,connection,userId)
   const expected=method==="anima-ipadapter"?"anima":"krea"
   if(!family.known||!(expected==="anima"?family.family.startsWith("anima"):family.family==="krea"))throw new Error(`Select a recognized ${expected==="anima"?"Anima":"Krea 2"} checkpoint for this reference method.`)
   const reference=await resolveVisualReferenceImage(source.id,source.url,userId)
@@ -55,21 +56,21 @@ async function withModernReference(input:JsonObject,source:{id:string;url:string
   }
   const file=async(name:string,key:string,requested:string,match:RegExp,strict=false)=>{
     const choices=postChoices(await info(name),key)
-    const explicit=requested.trim()
+    const explicit=choices.includes(requested)?requested:requested.trim()
     if(explicit&&explicit!=="Automatic"){if(choices.includes(explicit)){if(strict&&!match.test(explicit))throw new Error("The selected adapter weights do not match this reference method.");return explicit;}throw new Error(`The selected ${key} is not installed: ${explicit}.`)}
     const matches=choices.filter(name=>match.test(name))
     if(matches.length===1)return matches[0]
     if(!matches.length)throw new Error(`Install matching ${key} weights for ${method}.`)
-    throw new Error(`Multiple ${key} files match. Select the exact installed filename in reference settings.`)
+    throw new Error(`Multiple ${key} files match. Select the exact installed filename in Tool settings → Reference.`)
   }
   const tag=(name:string)=>`%%_COMFYFIXME_\${${name}}_ENDFIXME_%%`
   const image=node("SwarmLoadImageB64",{image_base64:"${init_image}"})
-  const vaeName=await file("VAELoader","vae_name",asString(override.vae||parameters.vae),/qwen.*vae/i)
+  const vaeName=await file("VAELoader","vae_name",asString(override.vae!==undefined?override.vae:parameters.referenceVae===null?"":parameters.referenceVae||parameters.vae),/qwen.*vae/i)
   const vae=await installed("VAELoader",{vae_name:vaeName},["vae_name"])
   const krea=expected==="krea"
-  const clipName=await file("CLIPLoader","clip_name",asString(parameters.referenceTextEncoder||override.qwenmodel||parameters.qwenModel),krea?/qwen3[-_]?vl/i:/qwen[_-]?3[_-]?0?6b/i)
+  const clipName=await file("CLIPLoader","clip_name",asString(override.qwenmodel!==undefined?override.qwenmodel:parameters.referenceTextEncoder===null?"":parameters.referenceTextEncoder||parameters.qwenModel),krea?/qwen3[-_]?vl/i:/qwen[_-]?3[_-]?0?6b/i)
   let clip=await installed("CLIPLoader",{clip_name:clipName,type:krea?"krea2":"stable_diffusion",device:"default"},["clip_name","type"])
-  const gguf=/\.gguf$/i.test(asString(input.model)),loader=gguf?"UnetLoaderGGUF":"UNETLoader"
+  const gguf=/\.gguf$/i.test(effectiveModel),loader=gguf?"UnetLoaderGGUF":"UNETLoader"
   let model=await installed(loader,{unet_name:"${model}",...(!gguf?{weight_dtype:"default"}:{})},["unet_name"])
   const list=(value:unknown)=>Array.isArray(value)?value.map(String):asString(value).split(",").filter(Boolean)
   const loras=list(override.loras??parameters.loras),weights=list(override.loraweights??parameters.loraWeights)

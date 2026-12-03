@@ -4213,6 +4213,24 @@ html[data-swarm-studio-inline-scale="50"] [data-spindle-tag-display][data-ss-pre
 .ss-cast-workspace .cast-optimize-member details{margin-top:7px;font-size:11px;color:var(--ss-muted);overflow-wrap:anywhere}
 .ss-cast-workspace .cast-optimize-member details p{margin:6px 0 0;padding-left:8px;border-left:1px solid var(--ss-border-subtle)}
 .ss-cast-workspace .dialog[data-cast-modal="optimize-cast"] [hidden]{display:none!important}
+.ss-tool-settings { position:fixed; inset:0; margin:auto; box-sizing:border-box; color:var(--ss-text,#eee); background:var(--ss-panel-bg,#202027); border:1px solid var(--ss-outline,#555); border-radius:var(--ss-panel-radius,14px); width:min(640px,calc(var(--app-scaled-viewport-width,100vw) - 24px)); height:min(800px,calc(var(--app-interactive-viewport-height,var(--app-scaled-viewport-height,100dvh)) - 24px)); max-width:none; max-height:none; padding:0; overflow:hidden; box-shadow:0 18px 70px #0009; }
+.ss-tool-settings[open] {display:flex;flex-direction:column;}
+.ss-tool-settings::backdrop {background:#0008;}
+.ss-tool-header,.ss-tool-footer {flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 16px;flex-wrap:wrap;}
+.ss-tool-header small{display:block;overflow-wrap:anywhere;opacity:.72;font-size:11px;}
+.ss-tool-header>div{min-width:0;flex:1;}
+.ss-tool-tabs{flex:none;display:flex;gap:5px;flex-wrap:wrap;padding:0 16px 12px;border-bottom:1px solid var(--ss-outline,#555);}
+.ss-tool-tabs [data-active=true]{border-color:var(--ss-accent,#b1a1f0);color:var(--ss-accent,#b1a1f0);}
+.ss-tool-body{flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;padding:14px 16px;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:10px;}
+.ss-tool-selectors{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;}
+.ss-tool-field{display:grid;gap:5px;margin:0 0 12px;min-width:0;}
+.ss-tool-field small,.ss-tool-job-note{font-size:11px;overflow-wrap:anywhere;opacity:.8;}
+.ss-tool-settings select{max-width:100%;min-width:0;}
+.ss-tool-footer{border-top:1px solid var(--ss-outline,#555);justify-content:flex-end;}
+.ss-tool-footer [data-tool-action=refresh]{margin-right:auto;}
+.ss-tool-settings [hidden]{display:none!important;}
+.ss-tool-job-note{margin-bottom:12px;}
+
 `
 
 const STUDIO_V3_STYLES = ""

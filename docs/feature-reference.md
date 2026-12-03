@@ -116,7 +116,7 @@ Studio settings contains independent inline-image controls:
 - **Strip LoRA stack from User-only composition** is off by default. When enabled, `character="none" persona="active"` removes LoRAs matching the active character binding; when disabled, the current Studio stack remains intact.
 - **Auto-print current character positive prompt** is off by default. When enabled, the active character visual identity is prepended automatically. When disabled, the protocol presents that visual block to the language model so it can select only the concrete subject tags needed for the request—especially useful when one card contains multiple NPC definitions.
 
-The complete protocol is editable in **Studio settings → Generation**. **Reset**
+The complete protocol is editable in **Studio settings → Inline Art**. **Reset**
 restores Studio's current default and **Save current** persists the editor.
 `{{swarm_dynamic_guidance}}` marks where Studio inserts the live image-count,
 identity, composition, checkpoint, LoRA, and preset guidance. Removing that
@@ -207,7 +207,7 @@ Profile macros resolve to raw values so authored HTML and display regexes remain
 - `{{swarm_checkpoint}}` / `{{swarm_aspect}}` — current profile details
 - `{{last_genned}}` — latest successful Studio output URL
 
-The macro reference is collapsed beneath the editable protocol in **Studio settings → Generation**. Character, persona, and lore visuals live on the drawer's unified **Visuals** page, with character output organization still backed by Output Library.
+The macro reference is collapsed beneath the editable protocol in **Studio settings → Inline Art**. Character, persona, and lore visuals live on the drawer's unified **Visuals** page, with character output organization still backed by Output Library.
 
 ### URL-only output for authored layouts
 

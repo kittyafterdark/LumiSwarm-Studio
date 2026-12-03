@@ -5,7 +5,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 import base64, re, os
 ROOT=Path(__file__).resolve().parents[1]
-JS=(ROOT/'dist/frontend.js').read_text('utf8').rsplit('export {',1)[0].replace('export function ', 'function ')+'''\nwindow.t={CAST_PRESENTATION_CSS,CAST_PRESENTATION_SIDE_CSS,castRenderIslands,cleanCastLibrary,StudioCastWorkspace,StudioCastNarrative,STYLES};'''
+JS=(ROOT/'dist/frontend.js').read_text('utf8').rsplit('export {',1)[0].replace('export function ', 'function ')+'''\nwindow.t={CAST_PRESENTATION_CSS,CAST_PRESENTATION_SIDE_CSS,castRenderIslands,cleanCastLibrary,StudioCastWorkspace,StudioCastNarrative,STYLES,StudioToolSettings,toolSettingsMarkup};'''
 ART=(ROOT/'tests/fixtures/cast-portrait.png').read_bytes()
 WORLD=base64.b64decode(re.search(r'--world:\s*url\("data:image/jpeg;base64,([^"\)]+)"\)',(ROOT/'docs/cast-layout-sources/curated-cards.html').read_text('utf8'))[1])
 OUT=Path(os.environ.get('BACKGROUND_SCREENSHOTS',str(ROOT/'test-results')));OUT.mkdir(parents=True,exist_ok=True)
@@ -24,7 +24,7 @@ with sync_playwright() as pw:
     const emit=p=>{for(const fn of [...mock.callbacks])fn(p)};mock.emit=emit;
     window.ctx={getActiveChat:()=>({chatId:'chat'}),dom:{listMessageElements:()=>[{messageId:'m1',element:document.querySelector('#message')}],getMessageId:()=> 'm1'},events:{on:()=>()=>{}},onBackendMessage(fn){mock.callbacks.add(fn);return()=>mock.callbacks.delete(fn)},sendToBackend(data){mock.sent.push(structuredClone(data));queueMicrotask(()=>{
       if(data.type==='load_cast_library')emit({type:'cast_result',requestId:data.requestId,data:{...mock.library,chatId:'chat',characterId:'',backgroundJobs:mock.jobs}});
-      else if(data.type==='load_cast_background_settings')emit({type:'cast_result',requestId:data.requestId,data:{model:'Anima',connectionName:'SwarmUI',recipe:{width:1344,height:768,steps:28,cfg:5,sampler:'euler',scheduler:'normal'}}});
+      else if(data.type==='load_cast_background_settings')emit({type:'cast_result',requestId:data.requestId,data:{model:'Anima',connectionId:'swarm',connectionName:'SwarmUI',recipe:{width:1344,height:768,steps:28,cfg:5,sampler:'euler',scheduler:'normal'}}});
       else if(data.type==='save_cast_library'){
         if(mock.failSave){mock.failSave=false;emit({type:'studio_error',requestId:data.requestId,error:'Save rejected'});return}
         if(data.baseSignature!==JSON.stringify(mock.library)){emit({type:'studio_error',requestId:data.requestId,error:'Stale Cast'});return}
@@ -44,7 +44,8 @@ with sync_playwright() as pw:
         const group=mock.library.groups.find(g=>g.id===data.groupId),scene=group.backgrounds.find(b=>b.key===data.key);if(JSON.stringify(scene)!==data.expected)throw new Error('Stale scene');if(data.condition){delete scene.variants[data.condition];if(!Object.keys(scene.variants).length)delete scene.variants}else{group.backgrounds=group.backgrounds.filter(b=>b.key!==data.key);if(group.defaultBackground===data.key)group.defaultBackground=''}mock.library=t.cleanCastLibrary(mock.library);emit({type:'cast_library_changed',requestId:data.requestId,library:mock.library,backgroundRemoved:true}) // event-only acknowledgement
       }
     })}};
-    window.workspace=new t.StudioCastWorkspace(ctx,document.querySelector('#cast'),()=>mock.folders,()=>{},(initial,choose,folderId)=>{mock.picked=folderId;mock.pickError='';const id=mock.nextImage||'background-1';mock.pickPromise=Promise.resolve().then(()=>choose({id,url:'/api/v1/images/'+id})).catch(error=>{mock.pickError=String(error.message||error)})},()=>({checkpoints:[{name:'Anima'},{name:'Other checkpoint'}],samplers:['euler','dpmpp'],schedulers:['normal'],stacks:[{id:'scenic',name:'Scenic details'}],connectionId:'swarm'}),(image,target)=>{mock.edited={image,target}});
+    document.body.insertAdjacentHTML('beforeend',t.toolSettingsMarkup('',''));window.tools=new t.StudioToolSettings(document.querySelector('.ss-tool-settings'),async(type,fields)=>({family:'anima',model:fields.model,values:{},shared:{},catalog:[{key:'vae',label:'VAE',choices:['native/vae']}],diagnostic:'Fixture'}));
+    window.workspace=new t.StudioCastWorkspace(ctx,document.querySelector('#cast'),()=>mock.folders,()=>{},(initial,choose,folderId)=>{mock.picked=folderId;mock.pickError='';const id=mock.nextImage||'background-1';mock.pickPromise=Promise.resolve().then(()=>choose({id,url:'/api/v1/images/'+id})).catch(error=>{mock.pickError=String(error.message||error)})},()=>({checkpoints:[{name:'Anima'},{name:'Other checkpoint'}],samplers:['euler','dpmpp'],schedulers:['normal'],stacks:[{id:'scenic',name:'Scenic details'}],connectionId:'swarm'}),(image,target)=>{mock.edited={image,target}},entry=>{mock.toolEntry=entry;tools.show(entry,{connectionId:entry.connectionId,connectionName:'SwarmUI',model:entry.model,method:'anima',currentJob:false})});
     document.querySelector('#message').innerHTML=t.castRenderIslands(mock.source);window.narrative=new t.StudioCastNarrative(ctx);
     mock.complete=()=>{const job={...mock.jobs[0],status:'review',imageId:'background-1'};mock.jobs=[job];emit({type:'cast_background_job',data:job})};
   }''')
@@ -60,6 +61,7 @@ with sync_playwright() as pw:
   page.locator('[name=name]').fill('Library at dusk');page.locator('[name=key]').fill('library');page.locator('[name=prompt]').fill('Empty library at dusk')
   page.wait_for_function("document.querySelector('[name=steps]').placeholder==='28'")
   page.locator('[name=steps]').fill('43');page.locator('[name=checkpoint]').fill('Other checkpoint');page.locator('[name=cfg]').fill('3.2');page.locator('[name=stackId]').select_option('scenic')
+  gear=modal.locator('[data-bg-tools]');gear.click();tools=page.locator('dialog.ss-tool-settings');tools.locator('[data-tool-key=vae]').wait_for();assert tools.locator('[data-tool-scope]').input_value()=='backgrounds';assert page.evaluate("mock.toolEntry.connectionId==='swarm' && mock.toolEntry.model==='Other checkpoint'");assert modal.evaluate('e=>e.open');tools.locator('[data-tool-action=close]').click();assert gear.evaluate('e=>document.activeElement===e');assert page.locator('[name=prompt]').input_value()=='Empty library at dusk';assert page.locator('[name=steps]').input_value()=='43'
   page.screenshot(path=str(OUT/f'workshop-{width}.png'))
   page.evaluate('mock.fail=true');page.locator('[form=ss-cast-background-generate]').click()
   modal.locator('[data-cast-error]').wait_for();assert page.locator('[name=prompt]').input_value()=='Empty library at dusk'
