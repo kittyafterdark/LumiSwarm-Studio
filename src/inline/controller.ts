@@ -84,19 +84,7 @@ interface InlineTagStream {
 // still responsible for legacy requests and display removal; parser packets
 // deliberately remain completion-only.
 function inlineStreamTags(source: string): Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> {
-  const tags: Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> = []
-  // Examples in fenced/inline code, HTML comments, and hidden reasoning are
-  // not authored image requests. Keep exact source offsets for attachment.
-  const protectedRanges = [...source.matchAll(/(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]{0,3}\1[ \t]*(?=\n|$)|$)|<!--(?:[\s\S]*?-->|[\s\S]*$)|<(think|thinking|reasoning|code|pre)\b[^>]*>[\s\S]*?(?:<\/\2\s*>|$)|(`+)[^\n]*?\3/gi)]
-    .map(match => [match.index!, match.index! + match[0].length])
-  for (const match of source.matchAll(/<swarm-image\b([^>]*)>((?:(?!<swarm-image\b)[\s\S])*?)<\/swarm-image\s*>/gi)) {
-    if (protectedRanges.some(([start, end]) => match.index! >= start && match.index! < end)) continue
-    const attrs: Record<string, string> = {}
-    for (const attr of match[1].matchAll(/([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g)) attrs[attr[1].toLowerCase()] = attr[2] ?? attr[3] ?? attr[4] ?? ""
-    if (attrs.request?.toLowerCase() === "generate" && match[2].trim() && match[0].length <= 24_000) tags.push({ fullMatch: match[0], attrs, content: match[2] })
-    if (tags.length >= 6) break
-  }
-  return tags
+  return swarmRequestPackets(source).filter(tag=>tag.attrs.request?.toLowerCase()==="generate"&&tag.content.trim()&&tag.fullMatch.length<=24_000).slice(0,6)
 }
 
 function inlinePacketIdentity(tag: { attrs: Record<string, string>; content: string }): string {
@@ -261,7 +249,7 @@ class TaggedImageController {
         // Ignore changes to Studio panels, Locket and unrelated application UI.
         const selector = this.previewSelector
         const containsSlot = (node: Node) => node instanceof Element && (node.matches(selector) || !!node.querySelector(selector))
-        if (records.some(record => containsSlot(record.target) || [...record.addedNodes, ...record.removedNodes].some(containsSlot))) {
+        if (records.some(record => (record.type === "attributes" && containsSlot(record.target)) || [...record.addedNodes, ...record.removedNodes].some(containsSlot))) {
           this.sourceSnapshot = null
           this.scheduleInlinePreviews()
         }
@@ -492,7 +480,7 @@ class TaggedImageController {
     return this.swipeIndex(selected?.swipe_id) === undefined || selected.swipe_id === swipe
   }
 
-  private previewJob(node: HTMLElement): TaggedImageJobView | undefined {
+  private previewJob(node: HTMLElement, pool: TaggedImageJobView[] = [...this.jobs.values()]): TaggedImageJobView | undefined {
     const chatId = node.dataset.spindleTagChat, messageId = node.dataset.spindleTagMessage
     const swipeText = node.dataset.spindleTagSwipe
     if (!chatId || !messageId || !this.previewNodeScope(node)) return
@@ -502,7 +490,7 @@ class TaggedImageController {
     const streaming = node.dataset.spindleTagStreaming === "true"
     const selected = this.selectedMessage(chatId, messageId)
     if (!streaming && selected?.content === null) return
-    const candidates = [...this.jobs.values()].filter(job => {
+    const candidates = pool.filter(job => {
       if (this.removedJobs.has(job.id) || job.chatId !== chatId || job.slot !== slot || job.output === "url"
           || (job.swipeId !== undefined && job.swipeId !== swipe)
           || (job.packetFingerprint !== fingerprint && job.authoredPacketFingerprint !== fingerprint)) return false
@@ -546,10 +534,10 @@ class TaggedImageController {
       try { this.ctx.sendToBackend({ type: "inline_preview_status", clientJobId: id, accepted, reason, previewCharacters: preview.length }) } catch { /* Diagnostics must not interrupt rendering. */ }
     }
     if (preview.length > INLINE_PREVIEW_CHARACTER_BUDGET) { report(false, "size"); return }
+    if (this.previewFrames.get(id) === preview) { report(true, "unchanged"); return }
     if (!/^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(preview)) { report(false, "format"); return }
     if (![...this.jobs.values()].some(job => job.clientJobId === id && job.output !== "url" && job.chatId === this.ctx.getActiveChat?.()?.chatId
           && (job.status === "queued" || job.status === "generating"))) { report(false, "scope"); return }
-    if (this.previewFrames.get(id) === preview) { report(true, "unchanged"); return }
     this.previewFrames.delete(id); this.previewFrames.set(id, preview)
     let chars = [...this.previewFrames.values()].reduce((sum, frame) => sum + frame.length, 0)
     while (this.previewFrames.size > 6 || chars > INLINE_PREVIEW_CHARACTER_BUDGET) {
@@ -576,8 +564,17 @@ class TaggedImageController {
   }
 
   private syncInlinePreviews(): void {
-    const nodes = this.previewAnchors()
-    const matched = new Map(nodes.map(node => [node, this.previewJob(node)] as const))
+    const roots = this.previewRoots()
+    const nodes = roots.flatMap(root => Array.from(root.querySelectorAll<HTMLElement>(this.previewSelector)))
+    const figures = new Set(roots.flatMap(root => Array.from(root.querySelectorAll<HTMLElement>('figure[data-swarm-studio-image="true"]')))
+      .map(figure => figure.dataset.swarmStudioJobId).filter(Boolean))
+    const groups = new Map<string, TaggedImageJobView[]>()
+    for (const job of this.jobs.values()) {
+      const key = JSON.stringify([job.chatId, job.slot])
+      const group = groups.get(key) || []; group.push(job); groups.set(key, group)
+    }
+    const pool = (node: HTMLElement) => groups.get(JSON.stringify([node.dataset.spindleTagChat, (node.dataset.spindleTagDisplayKey || "").split(":")[0]])) || []
+    const matched = new Map(nodes.map(node => [node, this.previewJob(node, pool(node))] as const))
     const counts = new Map<string, number>()
     for (const job of matched.values()) if (job) counts.set(job.id, (counts.get(job.id) || 0) + 1)
     const current = new Set(nodes)
@@ -592,12 +589,12 @@ class TaggedImageController {
       // A committed rewrite can arrive before ownership verification. Hold its
       // neutral footprint during the handoff, never pixels from unproved ownership.
       const [slot,,scope] = (node.dataset.spindleTagDisplayKey || "").split(":")
-      const pending = !job && !!scope && [...this.jobs.values()].some(candidate => candidate.slot === slot
+      const pending = !job && !!scope && pool(node).some(candidate => candidate.slot === slot
         && candidate.chatId === node.dataset.spindleTagChat && candidate.messageId === node.dataset.spindleTagMessage
         && candidate.swipeId === Number(node.dataset.spindleTagSwipe) && !!candidate.generationId
         && widgetKeyHash(candidate.generationId) === scope && !candidate.inserted
         && ["queued", "generating", "ready"].includes(candidate.status))
-      if ((job && (counts.get(job.id)! > 1 || this.shouldRenderPlaceholder(job) || this.inlineFigureForJob(job.id)))
+      if ((job && (counts.get(job.id)! > 1 || this.shouldRenderPlaceholder(job) || figures.has(job.id)))
           || (!job && !pending && node.dataset.spindleTagStreaming !== "true")) { this.hidePreviewNode(node); continue }
       if (node.dataset.ssPreviewHidden === "true") delete node.dataset.ssPreviewHidden
       if (node.style.display === "none") node.style.setProperty("display", "block")
@@ -641,6 +638,10 @@ class TaggedImageController {
     const selectedSwipe = this.swipeIndex(selected?.swipe_id)
     const incomingSwipe = explicitSwipe ?? (payload.isStreaming !== true ? selectedSwipe : undefined)
     const tag = inlineStreamTags(match)[0]
+    // Native callbacks contain only the packet. Recheck the full saved context
+    // when available, rather than turning a quoted example into a request.
+    if(tag&&typeof selected?.content==="string"&&selected.content.includes(match)
+      &&!inlineStreamTags(selected.content).some(candidate=>inlinePacketIdentity(candidate)===inlinePacketIdentity(tag)))return
     const explicitGeneration = String(payload.generationId || "")
     if (tag) {
       const slot = inlineRequestSlot(tag)
@@ -827,7 +828,7 @@ class TaggedImageController {
   onMessage(payload: any): void {
     if (this.destroyed) return
     if (payload?.type === "generation_progress") { this.cacheInlinePreview(payload); return }
-    this.sourceSnapshot = null
+    if (["tagged_message_reconciled", "tagged_image_removed"].includes(payload?.type)) this.sourceSnapshot = null
     if (["tagged_image_job", "tagged_image_jobs_result", "tagged_message_reconciled", "tagged_image_removed", "tagged_request_deferred", "studio_error"].includes(payload?.type)) this.scheduleInlinePreviews()
     if (payload?.type === "inline_variant_result" || payload?.type === "studio_error") {
       const requestId = String(payload.requestId)
@@ -1064,7 +1065,6 @@ class TaggedImageController {
     if (this.urlActionFrame || !this.urlActionJobs.size || !window.requestAnimationFrame) return
     this.urlActionFrame = window.requestAnimationFrame(() => {
       this.urlActionFrame = 0
-      this.sourceSnapshot = null
       for (const id of this.urlActionJobs) {
         const job = this.jobs.get(id)
         if (job && this.isSelected(job)) this.renderUrlImageActions(job)
@@ -1347,6 +1347,7 @@ class TaggedImageController {
     }
     const message = this.sourceSnapshot.find((item: any) => item.id === messageId && (!item.chat_id || item.chat_id === chatId))
     if (message) return message
+    if (cached) return cached
     if (typeof this.ctx.messages?.getContent === "function") return { content: this.ctx.messages.getContent(messageId) }
     return cached
   }
@@ -1359,6 +1360,11 @@ class TaggedImageController {
     if (!message) return true // Compatibility with hosts without public source reads.
     if (job.swipeId !== undefined && this.swipeIndex(message.swipe_id) !== undefined && job.swipeId !== message.swipe_id) return false
     const source = typeof message.content === "string" ? message.content : ""
+    // A content-only fallback cannot distinguish identical packets on swipes.
+    // Existing committed artwork has its own job marker; recovery controls need
+    // a selected-swipe receipt before they may commission work.
+    if(job.swipeId!==undefined&&this.swipeIndex(message.swipe_id)===undefined
+      &&!source.includes(`data-swarm-studio-job-id="${job.id}"`))return false
     if (source.includes(`data-swarm-studio-job-id="${job.id}"`)) return true
     if (job.output === "url" && job.inserted && job.imageUrl && source.includes(job.imageUrl)) return true
     for (const match of source.matchAll(/<swarm-image\b[^>]*>((?:(?!<swarm-image\b)[\s\S])*?)<\/swarm-image\s*>/gi)) {
@@ -1392,7 +1398,9 @@ class TaggedImageController {
       else if (message && typeof message.content === "string") this.selectedMessages.set(`${chatId}:${messageId}`, message)
       else this.selectedMessages.delete(`${chatId}:${messageId}`)
     }
-    for (const job of this.jobs.values()) this.refreshJobWidget(job)
+    for (const job of this.jobs.values()) {
+      if(name==="CHAT_SWITCHED"||(!messageId&&job.chatId===chatId)||(messageId&&job.chatId===chatId&&job.messageId===messageId))this.refreshJobWidget(job)
+    }
   }
 
   private refreshJobWidget(job: TaggedImageJobView): void {

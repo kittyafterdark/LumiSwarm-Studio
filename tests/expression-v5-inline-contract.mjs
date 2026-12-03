@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm'
 const code = readFileSync(new URL('../src/studio/expressions.ts', import.meta.url), 'utf8')
 const cssSource = readFileSync(new URL('../src/studio/styles.ts', import.meta.url), 'utf8')
 const css = runInNewContext(cssSource + '; STYLES')
-const state = readFileSync(new URL('../src/state/expression-set.ts', import.meta.url), 'utf8')
+const state = readFileSync(new URL('../src/state/reference-adapters.ts', import.meta.url), 'utf8')+'\n'+readFileSync(new URL('../src/state/expression-set.ts', import.meta.url), 'utf8')
 const recipes = readFileSync(new URL('../src/state/recipes.ts', import.meta.url), 'utf8')
 const registry = runInNewContext(stripTypeScriptTypes(recipes + '\n' + state, { mode: 'transform' }) +
   '; ({ cleanStudioExpressionBank, cleanStudioExpressionSet })', {})

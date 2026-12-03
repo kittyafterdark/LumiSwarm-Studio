@@ -1,0 +1,622 @@
+{
+  "AnimaIPAdapterApply": {
+    "input": {
+      "required": {
+        "model": [
+          "MODEL"
+        ],
+        "ip_adapter": [
+          "ANIMA_IP_ADAPTER"
+        ],
+        "ref_image": [
+          "IMAGE"
+        ],
+        "strength": [
+          "FLOAT",
+          {
+            "default": 1.0,
+            "min": 0.0,
+            "max": 2.0,
+            "step": 0.05
+          }
+        ],
+        "ref_image_size": [
+          "INT",
+          {
+            "default": 512,
+            "min": 224,
+            "max": 2048,
+            "step": 16
+          }
+        ],
+        "siglip_layer": [
+          "INT",
+          {
+            "default": -1,
+            "min": -1,
+            "max": 24
+          }
+        ],
+        "ip_cfg_scale": [
+          "FLOAT",
+          {
+            "default": 4.0,
+            "min": 1.0,
+            "max": 10.0,
+            "step": 0.05
+          }
+        ],
+        "ip_cfg_separate": [
+          "BOOLEAN",
+          {
+            "default": false
+          }
+        ],
+        "gray_null": [
+          "BOOLEAN",
+          {
+            "default": false
+          }
+        ],
+        "use_lora": [
+          "BOOLEAN",
+          {
+            "default": true
+          }
+        ]
+      }
+    },
+    "output": [
+      "MODEL"
+    ]
+  },
+  "TextEncodeKrea2OstrisEdit": {
+    "input": {
+      "required": {
+        "clip": [
+          "CLIP"
+        ],
+        "prompt": [
+          "STRING",
+          {
+            "multiline": true,
+            "dynamicPrompts": true
+          }
+        ]
+      },
+      "optional": {
+        "vae": [
+          "VAE"
+        ],
+        "image1": [
+          "IMAGE"
+        ],
+        "image2": [
+          "IMAGE"
+        ],
+        "image3": [
+          "IMAGE"
+        ]
+      }
+    },
+    "output": [
+      "CONDITIONING"
+    ]
+  },
+  "Krea2OstrisEditModelPatch": {
+    "input": {
+      "required": {
+        "model": [
+          "MODEL"
+        ],
+        "kv_cache": [
+          "BOOLEAN",
+          {
+            "default": false,
+            "tooltip": "Cache the reference tokens' attention K/V: they are precomputed in one t=0 pass and reused every denoising step, so the refs never ride along in the per-step sequence. The LoRA must be trained with ai-toolkit's kv_cache model kwarg for this to work properly. Leave off for normal edit LoRAs."
+          }
+        ]
+      }
+    },
+    "output": [
+      "MODEL"
+    ]
+  },
+  "AnimaIPAdapterLoader": {
+    "input": {
+      "required": {
+        "ip_adapter_name": [
+          [
+            "anima_ip_adapter.safetensors"
+          ]
+        ],
+        "auto_download": [
+          "BOOLEAN",
+          {
+            "default": false
+          }
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "ANIMA_IP_ADAPTER"
+    ]
+  },
+  "CLIPLoader": {
+    "input": {
+      "required": {
+        "clip_name": [
+          [
+            "qwen_3_06b_base.safetensors",
+            "qwen3vl_4b_bf16.safetensors"
+          ]
+        ],
+        "type": [
+          [
+            "stable_diffusion",
+            "krea2"
+          ]
+        ],
+        "device": [
+          [
+            "default",
+            "cpu"
+          ]
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "CLIP"
+    ]
+  },
+  "VAELoader": {
+    "input": {
+      "required": {
+        "vae_name": [
+          [
+            "qwen_image_vae.safetensors"
+          ]
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "VAE"
+    ]
+  },
+  "UNETLoader": {
+    "input": {
+      "required": {
+        "unet_name": [
+          [
+            "anima.safetensors",
+            "krea2_turbo.safetensors"
+          ]
+        ],
+        "weight_dtype": [
+          [
+            "default"
+          ]
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "MODEL"
+    ]
+  },
+  "UnetLoaderGGUF": {
+    "input": {
+      "required": {
+        "unet_name": [
+          [
+            "anima.gguf"
+          ]
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "MODEL"
+    ]
+  },
+  "LoraLoader": {
+    "input": {
+      "required": {
+        "model": [
+          "MODEL"
+        ],
+        "clip": [
+          "CLIP"
+        ],
+        "lora_name": [
+          [
+            "style.safetensors"
+          ]
+        ],
+        "strength_model": [
+          "FLOAT",
+          {
+            "default": 1
+          }
+        ],
+        "strength_clip": [
+          "FLOAT",
+          {
+            "default": 1
+          }
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "MODEL",
+      "CLIP"
+    ]
+  },
+  "LoraLoaderModelOnly": {
+    "input": {
+      "required": {
+        "model": [
+          "MODEL"
+        ],
+        "lora_name": [
+          [
+            "krea2_identity_edit_v2.safetensors",
+            "krea2_reid_rank32.safetensors"
+          ]
+        ],
+        "strength_model": [
+          "FLOAT",
+          {
+            "default": 1
+          }
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "MODEL"
+    ]
+  },
+  "Krea2EditModelPatch": {
+    "input": {
+      "required": {
+        "model": [
+          "MODEL"
+        ],
+        "source_latent": [
+          "LATENT"
+        ]
+      },
+      "optional": {
+        "vae": [
+          "VAE"
+        ],
+        "source_image": [
+          "IMAGE"
+        ],
+        "target_latent": [
+          "LATENT"
+        ],
+        "ref_boost": [
+          "FLOAT",
+          {
+            "default": 1
+          }
+        ],
+        "fit_mode": [
+          [
+            "fit",
+            "crop (legacy)"
+          ]
+        ],
+        "ref_position": [
+          [
+            "aligned (trained)",
+            "beside (right of target)",
+            "bag of features"
+          ]
+        ]
+      }
+    },
+    "output": [
+      "MODEL"
+    ]
+  },
+  "Krea2EditGroundedEncode": {
+    "input": {
+      "required": {
+        "clip": [
+          "CLIP"
+        ],
+        "prompt": [
+          "STRING",
+          {
+            "default": ""
+          }
+        ]
+      },
+      "optional": {
+        "image": [
+          "IMAGE"
+        ],
+        "grounding_px": [
+          "INT",
+          {
+            "default": 768
+          }
+        ]
+      }
+    },
+    "output": [
+      "CONDITIONING"
+    ]
+  },
+  "ImageScaleToTotalPixels": {
+    "input": {
+      "required": {
+        "image": [
+          "IMAGE"
+        ],
+        "upscale_method": [
+          [
+            "area",
+            "lanczos"
+          ]
+        ],
+        "megapixels": [
+          "FLOAT",
+          {
+            "default": 1
+          }
+        ],
+        "resolution_steps": [
+          "INT",
+          {
+            "default": 16
+          }
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "IMAGE"
+    ]
+  },
+  "FluxKontextMultiReferenceLatentMethod": {
+    "input": {
+      "required": {
+        "conditioning": [
+          "CONDITIONING"
+        ],
+        "reference_latents_method": [
+          [
+            "offset",
+            "index_timestep_zero"
+          ]
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "CONDITIONING"
+    ]
+  },
+  "ModelSamplingAuraFlow": {
+    "input": {
+      "required": {
+        "model": [
+          "MODEL"
+        ],
+        "shift": [
+          "FLOAT",
+          {
+            "default": 3.14
+          }
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "MODEL"
+    ]
+  },
+  "KGKrea2ImageGuideCardV11": {
+    "input": {
+      "required": {
+        "Reference image": [
+          "IMAGE"
+        ],
+        "How strongly this image guides": [
+          "FLOAT",
+          {
+            "default": 0.14
+          }
+        ],
+        "Use image for": [
+          [
+            "keep the same subject",
+            "balanced",
+            "copy pose and layout",
+            "suggest the visual style"
+          ]
+        ],
+        "Manual mode borrows": [
+          [
+            "overall image"
+          ]
+        ],
+        "Prepare image by": [
+          [
+            "use image as-is"
+          ]
+        ],
+        "Color kept": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "Small details kept": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "Study this image at": [
+          [
+            "use stack setting"
+          ]
+        ],
+        "Frame this reference by": [
+          [
+            "use stack setting"
+          ]
+        ],
+        "Subject copying": [
+          [
+            "recipe decides"
+          ]
+        ],
+        "Early layout guidance": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "Final detail copying": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "Maximum image pull": [
+          "FLOAT",
+          {
+            "default": 3.0
+          }
+        ],
+        "Shape copied": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "Overall style reach": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "Guide direction": [
+          [
+            "toward this image"
+          ]
+        ],
+        "When this card guides": [
+          [
+            "recipe decides"
+          ]
+        ],
+        "Structure layers pull": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ],
+        "Finish layers pull": [
+          "FLOAT",
+          {
+            "default": 1.0
+          }
+        ]
+      },
+      "optional": {}
+    },
+    "output": [
+      "KG_KREA_REFERENCE"
+    ]
+  },
+  "KGTextEncodeKreaImageReferencesV11": {
+    "input": {
+      "required": {
+        "Krea CLIP": [
+          "CLIP"
+        ],
+        "Final image prompt": [
+          "STRING",
+          {
+            "default": ""
+          }
+        ],
+        "Written prompt strength": [
+          "FLOAT",
+          {
+            "default": 1.15
+          }
+        ],
+        "Image slider feel": [
+          [
+            "artist friendly - soft at low values"
+          ]
+        ],
+        "Image detail level": [
+          [
+            "medium - balanced default (384)"
+          ]
+        ],
+        "Image framing": [
+          [
+            "keep full image shape"
+          ]
+        ],
+        "When images guide": [
+          [
+            "smart per-card timing"
+          ]
+        ],
+        "Early-to-final handoff": [
+          "FLOAT",
+          {
+            "default": 0.4
+          }
+        ],
+        "Text/logo guard prompt handling": [
+          [
+            "full guard - rewrite my prompt"
+          ]
+        ],
+        "Balance strong cards": [
+          [
+            "off - use my values"
+          ]
+        ],
+        "Reuse image studies": [
+          [
+            "reuse between runs - faster tuning"
+          ]
+        ]
+      },
+      "optional": {
+        "Reference 1 guide card": [
+          "KG_KREA_REFERENCE"
+        ],
+        "Reference 2 guide card": [
+          "KG_KREA_REFERENCE"
+        ],
+        "Reference 3 guide card": [
+          "KG_KREA_REFERENCE"
+        ],
+        "Reference 4 guide card": [
+          "KG_KREA_REFERENCE"
+        ]
+      }
+    },
+    "output": [
+      "CONDITIONING"
+    ]
+  }
+}

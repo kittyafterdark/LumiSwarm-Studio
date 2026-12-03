@@ -1,0 +1,44 @@
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { gzipSync } from 'node:zlib'
+
+// Build isolated practice documents from the current production UI. Only the
+// worker contains the compressed payload; the launcher never fetches it eagerly.
+export async function buildAcademyPayload(root, bundle) {
+  const read = path => readFile(resolve(root,path),'utf8')
+  const dir='docs/academy/'
+  const art={}
+  for(const file of await readdir(resolve(root,dir+'assets'))) if(file.endsWith('.webp')) art[file.slice(0,-5)]='data:image/webp;base64,'+(await readFile(resolve(root,dir+'assets/'+file))).toString('base64')
+  const theaterArt={...art}
+  for(const name of ['inline-midnight-ramen','inline-lockers','inline-sofa'])art[name]='data:image/webp;base64,'+(await readFile(resolve(root,'docs/readme/gallery/'+name+'.webp'))).toString('base64')
+  const inline=s=>s.replace(/<\/script/gi,'<\\/script')
+  const module=s=>'<script type="module">'+inline(s)+'</script>'
+  const replace=(s,from,to)=>{if(s.split(from).length!==2)throw new Error('Academy fixture anchor missing or ambiguous: '+from.slice(0,100));return s.replace(from,()=>to)}
+  const code=replace(bundle.slice(0,bundle.lastIndexOf('export {')), 'miniplayer.setAppearance(appearance);', 'miniplayer.setAppearance(appearance); window.academyPracticePlayer=miniplayer;')
+  let theater=await read(dir+'index.html')
+  theater=replace(theater,"script-src 'self';","script-src 'unsafe-inline';")
+  theater=replace(theater,'<link rel="stylesheet" href="academy.css">','<style>'+await read(dir+'academy.css')+'</style>')
+  for(const [key,value] of Object.entries(theaterArt))theater=theater.replaceAll('assets/'+key+'.webp',value)
+  const scene=(await read(dir+'scene.mjs')).replaceAll('export ','').replace('new URL(`assets/${name}.webp`, import.meta.url).href','ACADEMY_ART[name]')
+  let tour=(await read(dir+'tour.mjs')).split(/\r?\n/).filter(l=>!l.startsWith('import ')).join('\n')
+  tour=replace(tour,"const link=document.createElement('link');link.rel='stylesheet';link.href=new URL('tour.css',import.meta.url).href;root.append(link);","const link=document.createElement('style');link.textContent="+JSON.stringify(await read(dir+'tour.css'))+";root.append(link);")
+  tour=replace(tour,'function finish(done){clearGuide();','function finish(done){window.spindleSandbox?.postMessage(done?{type:"academy-completed",lesson:lessonId}:{type:"academy-exit"});clearGuide();')
+  tour=replace(tour,"index===steps.length-1?'Explore':'Next'","index===steps.length-1?'Finish':'Next'")
+  tour+='\nwindow.spindleSandbox?.onMessage(m=>{if(m?.type==="academy-start"&&(m.lesson==="theater"||m.lesson==="theater-controls"))void start(m.lesson)});window.spindleSandbox?.postMessage({type:"academy-ready"});'
+  theater=replace(theater,'<script type="module" src="tour.mjs"></script>',module(code+'\nconst ACADEMY_ART='+JSON.stringify(theaterArt)+';\n'+scene+'\n'+tour))
+  let studio=(await read('tests/ui-harness.html')).replaceAll('\r\n','\n')
+  studio=replace(studio,'<head>','<head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'"><style>'+await read(dir+'tour.css')+'\n'+await read(dir+'studio-tour.css')+'</style>')
+  studio=replace(studio,'import { setup } from "../dist/frontend.js"',inline(code+'\nconst ACADEMY_ART='+JSON.stringify(art)+';\n'+await read(dir+'practice-isolation.mjs')))
+  studio=replace(studio,'sendToBackend(message) {','sendToBackend(message) {\n'+await read(dir+'studio-host-fixture.mjs'))
+  studio=replace(studio,'    setup(ctx)\n    drawerRoot.querySelector("button").click()',inline('const ACADEMY_GUIDE_CSS='+JSON.stringify(':host{font:13px/1.45 system-ui,sans-serif}*,*::before,*::after{box-sizing:border-box}'+await read(dir+'tour.css'))+';\n'+await read(dir+'studio-tour.mjs')+'\n'+await read(dir+'studio-data-fixture.mjs')))
+  studio=studio.replaceAll('Local SwarmUI','Demo renderer · SwarmUI').replaceAll('images: true, chats: true','images: true, chats: true, chatMutation: true').replaceAll('width: 768, height: 1152','width: 1536, height: 864')
+  // Keep the Academy's visual identity independent of the generic UI test harness.
+  studio=replace(studio,'characterBasePrompt: "1girl, long white hair, magenta eyes"','characterBasePrompt: "1boy, extremely long black hair, red eyes"')
+  const packed={}
+  for(const [name,html] of Object.entries({studio,theater})){
+    packed[name]=gzipSync(html,{level:9}).toString('base64')
+    if(packed[name].length>8_000_000||Buffer.byteLength(html)>12_000_000)throw new Error('Academy document too large: '+name)
+    console.log(`Academy ${name}: ${Buffer.byteLength(html)} bytes, ${packed[name].length} packed characters`)
+  }
+  await writeFile(resolve(root,'src/academy/payload.generated.ts'),'// Generated by scripts/build-academy.mjs. Do not edit.\nconst ACADEMY_PACKED_DOCUMENTS:Record<"studio"|"theater",string>='+JSON.stringify(packed)+';\n')
+}

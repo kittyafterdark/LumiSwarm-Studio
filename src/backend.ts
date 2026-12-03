@@ -800,6 +800,42 @@ const taggedTerminalSources = new Map<string, TaggedTerminalSource>()
 // An unverified terminal packet is a candidate, not an ownership receipt.
 // Keep alternative snapshots until a canonical read proves one owner.
 const taggedTerminalCandidates = new Map<string, TaggedTerminalSource[]>()
+const taggedTerminalReads = new Map<string,Promise<void>>()
+function taggedTerminalReceiptPath(chatId:string,generationId:string):string {
+  return `tagged-terminal-receipts/${stableTextHash(JSON.stringify([chatId,generationId]))}.json`
+}
+async function persistTaggedTerminalReceipt(userId:string|undefined,chatId:string,generationId:string,candidate:TaggedTerminalSource):Promise<void>{
+  const key=taggedTerminalKey(userId,chatId,generationId),path=taggedTerminalReceiptPath(chatId,generationId)
+  await withTaggedMessageFinalizeLock(`terminal-receipt:${key}`,async()=>{
+    const stored=await spindle.userStorage.getJson(path,{fallback:null,userId})
+    if(stored&&(stored.chatId!==chatId||stored.generationId!==generationId))throw new Error("Inline terminal receipt identity collision; refusing to overwrite evidence.")
+    const candidates:Array<TaggedTerminalSource>=Array.isArray(stored?.candidates)?stored.candidates:[]
+    const duplicate=candidates.find(item=>item.messageId===candidate.messageId&&item.swipeId===candidate.swipeId&&item.authoritative===candidate.authoritative&&item.content===candidate.content)
+    if(!duplicate)await spindle.userStorage.setJson(path,{chatId,generationId,candidates:[...candidates.slice(-7),candidate]},{userId})
+  })
+  taggedTerminalReads.delete(key)
+}
+async function restoreTaggedTerminalReceipt(job:TaggedImageJob,userId?:string):Promise<void>{
+  if(!job.generationId)return
+  const key=taggedTerminalKey(userId,job.chatId,job.generationId)
+  if(taggedTerminalSources.has(key))return
+  let read=taggedTerminalReads.get(key)
+  if(!read){read=(async()=>{
+    const stored=await spindle.userStorage.getJson(taggedTerminalReceiptPath(job.chatId,job.generationId!),{fallback:null,userId})
+    if(!stored)return
+    if(stored.chatId!==job.chatId||stored.generationId!==job.generationId)throw new Error("Inline terminal receipt identity does not match this generation.")
+    for(const item of Array.isArray(stored.candidates)?stored.candidates:[]){
+      if(typeof item?.messageId!=="string"||typeof item?.content!=="string"||item.content.length>1_000_000)continue
+      // Disk evidence must still pass a fresh canonical source check.
+      rememberTaggedTerminal(key,{messageId:item.messageId,content:item.content,swipeId:cleanTaggedSwipeId(item.swipeId),authoritative:item.authoritative===true})
+    }
+  })();taggedTerminalReads.set(key,read);if(taggedTerminalReads.size>160)taggedTerminalReads.delete(taggedTerminalReads.keys().next().value!)}
+  try{await read}catch(error){taggedTerminalReads.delete(key);throw error}
+}
+function taggedMutationCapability(name: string): boolean {
+  return (spindle.host?.capabilities?.[name] ?? 0) >= 1
+}
+
 function rememberTaggedTerminal(key: string, candidate: TaggedTerminalSource): boolean {
   const known = taggedTerminalSources.get(key)
   if (known?.verified) return false
@@ -3080,32 +3116,8 @@ function sanitizeRawOverrideForRecord(value: unknown): string {
   }
 }
 
-async function saveGenerationRecord(
-  result: any,
-  input: JsonObject,
-  hints: JsonObject,
-  timing: {
-    totalMs: number
-    prep: string
-    generation: string
-    source: "swarm" | "measured"
-    resolvedPrompt: string
-    resolvedNegativePrompt: string
-    presets: string[]
-    swarmPath: string
-    swarmPathVerified: boolean
-    resolvedSeed: number | null
-  },
-  userId?: string,
-): Promise<GenerationRecord> {
-  if (result?.studioMetadata && result.studioMetadata.studio_storage !== "lumi_only" && !timing.swarmPathVerified && spindle.permissions.has("cors_proxy")) {
-    try {
-      const connection = await boundedStudioRead(() => getConnection(asString(input.connection_id), userId))
-      const verified = await loadLatestSwarmGenerationMetadata(connection, await boundedStudioRead(() => getMetadataToken(connection.id, userId)),
-        { ...input, studioMetadata: result.studioMetadata }, timing.totalMs, userId)
-      if (verified.swarmPathVerified) Object.assign(timing, verified)
-    } catch (error) { spindle.log.warn(`Asset path verification unavailable: ${String(error)}`) }
-  }
+function generationRecordSnapshot(result: any, input: JsonObject, hints: JsonObject,
+  timing: Parameters<typeof saveGenerationRecord>[3]): GenerationRecord {
   const rawParameters = asRecord(input.parameters)
   const {
     referenceImages: _referenceImages,
@@ -3158,6 +3170,36 @@ async function saveGenerationRecord(
     createdAt: Date.now(),
   }
   if (result?.studioMetadata?.studio_storage === "lumi_only") { record.swarmPath = ""; record.swarmPathVerified = false }
+  return record
+}
+
+async function saveGenerationRecord(
+  result: any,
+  input: JsonObject,
+  hints: JsonObject,
+  timing: {
+    totalMs: number
+    prep: string
+    generation: string
+    source: "swarm" | "measured"
+    resolvedPrompt: string
+    resolvedNegativePrompt: string
+    presets: string[]
+    swarmPath: string
+    swarmPathVerified: boolean
+    resolvedSeed: number | null
+  },
+  userId?: string,
+): Promise<GenerationRecord> {
+  if (result?.studioMetadata && result.studioMetadata.studio_storage !== "lumi_only" && !timing.swarmPathVerified && spindle.permissions.has("cors_proxy")) {
+    try {
+      const connection = await boundedStudioRead(() => getConnection(asString(input.connection_id), userId))
+      const verified = await loadLatestSwarmGenerationMetadata(connection, await boundedStudioRead(() => getMetadataToken(connection.id, userId)),
+        { ...input, studioMetadata: result.studioMetadata }, timing.totalMs, userId)
+      if (verified.swarmPathVerified) Object.assign(timing, verified)
+    } catch (error) { spindle.log.warn(`Asset path verification unavailable: ${String(error)}`) }
+  }
+  const record = generationRecordSnapshot(result, input, hints, timing)
   await rememberStudioAsset(result, record, input, userId)
   await withTaggedMessageFinalizeLock(`generation-record-store:${userId || "default"}`, async () => {
     const records = await loadGenerationRecords(userId)
@@ -3554,7 +3596,7 @@ async function executeGenerationWithProgress(
   input.prompt = normalizePromptSpaces(input.prompt)
   input.negativePrompt = normalizePromptSpaces(input.negativePrompt)
   const providerInput={...input,parameters:{...asRecord(input.parameters)}}
-  for(const key of ["animaRefGuidance","animaRefEnd","animaRefRefine"])delete providerInput.parameters[key]
+  for(const key of ["animaRefGuidance","animaRefEnd","animaRefRefine","referenceAdapter","referenceAdapterModel","referenceStrength","referencePurpose","referenceTextEncoder"])delete providerInput.parameters[key]
   const streamFactory = spindle.imageGen?.generateStream
   if (typeof streamFactory !== "function") {
     if (!legacyGenerationFallbackLogged) {
@@ -3585,11 +3627,36 @@ async function executeGenerationWithProgress(
   let lastTotalSteps = 0
   let streamedResult: JsonObject | null = null
   let imageAvailable = false
+  let eventsInSlice = 0, sliceStarted = providerClock()
+  let lastForwarded: ImageGenerationProgress | undefined
+  let lastPreview = "", lastPreviewAt = -Infinity
+  const publishProgress = (data: ImageGenerationProgress): void => {
+    const now = providerClock()
+    // Numeric progress stays current; repeated/rapid large previews must not
+    // congest the same worker/frontend channels used by expression display.
+    const preview = data.preview && data.preview !== lastPreview && now - lastPreviewAt >= 80 ? data.preview : ""
+    if (!preview && lastForwarded && data.step === lastForwarded.step && data.totalSteps === lastForwarded.totalSteps
+      && data.nodeId === lastForwarded.nodeId && data.phase === lastForwarded.phase) return
+    const forwarded = { ...data, preview }
+    if (preview) { lastPreview = preview; lastPreviewAt = now }
+    lastForwarded = forwarded
+    const forwardStarted = providerClock()
+    if (onProgress) onProgress(forwarded)
+    else spindle.sendToFrontend({ type: "generation_progress", clientJobId, data: forwarded }, userId)
+    timing.forward(forwardStarted)
+  }
   while (true) {
+    // Awaiting buffered events only yields to microtasks. Yield before the next
+    // read, so an already received terminal bitmap is never delayed or dropped.
+    if (eventsInSlice >= 16 || providerClock() - sliceStarted >= 8) {
+      await awaitGenerationTask(controller.signal, () => new Promise<void>(resolve => setTimeout(resolve, 0)))
+      eventsInSlice = 0; sliceStarted = providerClock()
+    }
     const readStarted = providerClock()
     const next = await awaitGenerationTask<any>(controller.signal, () => iterator.next())
     timing.read(readStarted)
     timing.event()
+    eventsInSlice++
     if (next.done) {
       const returned = asRecord(next.value)
       if (Object.keys(returned).length) return returned
@@ -3618,8 +3685,7 @@ async function executeGenerationWithProgress(
       const phase = phases[trace.action]
       if (phase) {
         const data: ImageGenerationProgress = { step: lastStep, totalSteps: lastTotalSteps, preview: "", nodeId: "", phase }
-        if (onProgress) onProgress(data)
-        else spindle.sendToFrontend({ type: "generation_progress", clientJobId, data }, userId)
+        publishProgress(data)
       }
       continue
     }
@@ -3662,10 +3728,7 @@ async function executeGenerationWithProgress(
     }
     if (imageAvailable && data.preview) timing.emit("provider-image-preview-dispatch", { previewCharacters: data.preview.length })
     timing.progress(data, metadataNumber(chunk, "step") !== null || metadataNumber(chunkData, "step") !== null)
-    const forwardStarted = providerClock()
-    if (onProgress) onProgress(data)
-    else spindle.sendToFrontend({ type: "generation_progress", clientJobId, data }, userId)
-    timing.forward(forwardStarted)
+    publishProgress(data)
   }
 }
 
@@ -4126,7 +4189,6 @@ async function upsertTaggedImageJob(job: TaggedImageJob, userId?: string): Promi
     const settled = settledTaggedSources.get(job.id)
     if (settled) applyTaggedSourceSettlement(job, settled)
     if (removedTaggedJobs.has(job.id)) return job
-    job.updatedAt = Date.now()
     const rows = await loadTaggedImageJobs(userId)
     const current = rows.find(candidate => candidate.id === job.id)
     // A running legacy worker can hold an older object while a later scoped
@@ -4134,6 +4196,10 @@ async function upsertTaggedImageJob(job: TaggedImageJob, userId?: string): Promi
     if (current?.generationId) job.generationId = current.generationId
     if (current && !current.awaitingSource && job.awaitingSource) applyTaggedSourceSettlement(job, current)
     if (current?.attachmentFullMatch) job.attachmentFullMatch = current.attachmentFullMatch
+    // Replayed callbacks must not rewrite the complete durable admission ledger.
+    const state = (value: TaggedImageJob) => JSON.stringify({ ...value, updatedAt: 0 })
+    if (current && state(current) === state(job)) { job.updatedAt = current.updatedAt; return job }
+    job.updatedAt = Date.now()
     const jobs = rows.filter(candidate => candidate.id !== job.id)
     jobs.unshift(job)
     await persistTaggedImageJobs(jobs, userId)
@@ -4516,39 +4582,14 @@ function parseTagAttributes(raw: string): Record<string, string> {
 }
 
 function parseSwarmImageTags(content: string, limit = 6): Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> {
-  const tags: Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> = []
-  // Match innermost complete requests. A model occasionally mentions a bare
-  // <swarm-image> token before emitting the real request; a naive lazy regex
-  // then swallows the whole explanation through the real closing tag.
-  const pattern = /<swarm-image\b([^>]*)>((?:(?!<swarm-image\b)[\s\S])*?)<\/swarm-image\s*>/gi
-  let match: RegExpExecArray | null
-  while ((match = pattern.exec(content)) && tags.length < limit) {
-    const attrs = parseTagAttributes(match[1])
-    const strict = attrs.request?.toLowerCase() === "generate"
-    const legacy = !attrs.request && Boolean(attrs.slot && (attrs.aspect || attrs.alt))
-    if (strict || legacy) tags.push({ fullMatch: match[0], attrs, content: match[2] })
-  }
-  return tags
+  return swarmRequestPackets(content).filter(tag=>tag.attrs.request?.toLowerCase()==="generate"
+    ||(!tag.attrs.request&&Boolean(tag.attrs.slot&&(tag.attrs.aspect||tag.attrs.alt)))).slice(0,limit)
 }
-
 function parseSwarmParserRequests(content: string): Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> {
-  return parseSwarmImageTagsByRequest(content, "parse")
+  return parseSwarmImageTagsByRequest(content,"parse")
 }
-
-function parseSwarmImageTagsByRequest(
-  content: string,
-  request: string,
-): Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> {
-  const tags: Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> = []
-  const pattern = /<swarm-image\b([^>]*)>((?:(?!<swarm-image\b)[\s\S])*?)<\/swarm-image\s*>/gi
-  let match: RegExpExecArray | null
-  while ((match = pattern.exec(content)) && tags.length < 6) {
-    const attrs = parseTagAttributes(match[1])
-    if (attrs.request?.toLowerCase() === request) {
-      tags.push({ fullMatch: match[0], attrs, content: match[2] })
-    }
-  }
-  return tags
+function parseSwarmImageTagsByRequest(content: string, request: string): Array<{ fullMatch: string; attrs: Record<string, string>; content: string }> {
+  return swarmRequestPackets(content).filter(tag=>tag.attrs.request?.toLowerCase()===request).slice(0,6)
 }
 
 function parserCompletionInstruction(
@@ -4655,7 +4696,7 @@ ${completed.content.trim()}</swarm-image>`
       const matches = taggedMessageSources(current, cleanTaggedSwipeId(payload?.swipeId))
         .filter((message: any) => asString(message?.content) === content)
       if (matches.length !== 1) return null
-      await spindle.chat.updateMessage(chatId, messageId, taggedMessagePatch(matches[0], completedContent), userId)
+      await updateTaggedMessage(chatId, messageId, matches[0], completedContent, undefined, userId)
       return { swipeId: cleanTaggedSwipeId(matches[0].studioSwipeId) }
     })
     if (!sourceSwipeId) return
@@ -5881,7 +5922,7 @@ function sendTaggedJobState(job: TaggedImageJob, userId?: string): void {
   spindle.sendToFrontend({ type: "tagged_image_job", data: taggedJobPublic(job) }, userId)
 }
 
-function sendTaggedMessageReconciliation(job: TaggedImageJob, content: string, previousContent: string, userId?: string): void {
+function sendTaggedMessageReconciliation(job: TaggedImageJob, userId?: string): void {
   spindle.sendToFrontend({
     type: "tagged_message_reconciled",
     data: {
@@ -5890,8 +5931,6 @@ function sendTaggedMessageReconciliation(job: TaggedImageJob, content: string, p
       swipeId: job.swipeId,
       chatId: job.chatId,
       messageId: job.messageId,
-      content,
-      previousContent,
       imageUrl: job.imageUrl,
       output: job.output,
     },
@@ -5980,13 +6019,38 @@ function taggedMessageSources(message: any, swipeId?: number): any[] {
 }
 
 function taggedMessagePatch(target: any, content: string): JsonObject {
+  const conditional = taggedMutationCapability("chat-conditional-message-v1")
   const index = cleanTaggedSwipeId(target?.studioSwipeId)
-  if (index === undefined || !Array.isArray(target?.swipes) || !target.swipes.length) return { content }
+  if (index === undefined || !Array.isArray(target?.swipes) || !target.swipes.length) {
+    return { content, ...(conditional ? { expectedSource: { content: asString(target.content) } } : {}) }
+  }
   const swipes = [...target.swipes]
   swipes[index] = content
-  // The host projects content from its current selection. Do not write content
-  // or swipe_id here: the user may have navigated since our read.
-  return { swipes }
+  // Preserve the host's current selected swipe, including background writes.
+  return { swipes, ...(conditional ? { expectedSource: { swipes: [...target.swipes] } } : {}) }
+}
+
+async function updateTaggedMessage(chatId: string, messageId: string, target: any, content: string,
+  metadataPatch?: JsonObject, userId?: string): Promise<void> {
+  const conditional = taggedMutationCapability("chat-conditional-message-v1")
+  const mergeMetadata = taggedMutationCapability("chat-metadata-patch-v1")
+  let current = target
+  if (!conditional || (metadataPatch && !mergeMetadata)) {
+    // Base hosts keep the established mutation API. Re-read immediately before
+    // writing, reject a stale snapshot and merge metadata from this fresh row.
+    // This is best effort; only the optional host guard can close the IPC race.
+    current = (await spindle.chat.getMessages(chatId)).find((row: any) => asString(row.id) === messageId)
+    const unchanged = current && (Array.isArray(target?.swipes) && target.swipes.length
+      ? JSON.stringify(current.swipes) === JSON.stringify(target.swipes)
+      : asString(current.content) === asString(target.content))
+    if (!unchanged) throw new Error("MESSAGE_SOURCE_CHANGED: re-read the message before retrying")
+  }
+  const patch = taggedMessagePatch(target, content)
+  if (metadataPatch) {
+    if (mergeMetadata) patch.metadata_patch = metadataPatch
+    else patch.metadata = { ...asRecord(current.metadata), ...metadataPatch }
+  }
+  await spindle.chat.updateMessage(chatId, messageId, patch, userId)
 }
 
 function taggedMessageMatchScore(message: any, job: TaggedImageJob): number {
@@ -6093,13 +6157,9 @@ async function removeTaggedImageFromChat(
     const taggedImages = Array.isArray(metadata.swarm_studio_tagged_images)
       ? metadata.swarm_studio_tagged_images.filter((item: any) => asString(item?.jobId) !== job.id)
       : []
-    await spindle.chat.updateMessage(job.chatId, messageId, {
-      ...taggedMessagePatch(target, nextContent),
-      metadata: {
-        ...metadata,
-        swarm_studio_tagged_images: taggedImages,
-      },
-    })
+    await updateTaggedMessage(job.chatId, messageId, target, nextContent, {
+      swarm_studio_tagged_images: taggedImages,
+    }, userId)
     await rememberTaggedRemoval(job, userId)
     removedTaggedJobs.add(job.id)
     settledTaggedSources.delete(job.id)
@@ -6210,28 +6270,24 @@ async function finalizeTaggedImageJob(job: TaggedImageJob, userId?: string, expe
       ? metadata.swarm_studio_tagged_images.filter((item: any) => asString(item?.jobId) !== job.id)
       : []
     traceTaggedLifecycle("attachment-write-start", job, undefined, userId)
-    await spindle.chat.updateMessage(job.chatId, job.messageId, {
-      ...taggedMessagePatch(target, replacement.content),
-      metadata: {
-        ...metadata,
-        swarm_studio_tagged_images: [...previous, {
-          jobId: job.id,
-          swipeId: job.swipeId,
-          output: job.output,
-          slot: job.slot,
-          prompt: job.prompt,
-          negativePrompt: job.negativePrompt,
-          imageId: job.imageId,
-          imageUrl: job.imageUrl,
-          createdAt: job.updatedAt,
-        }],
-      },
-    })
+    await updateTaggedMessage(job.chatId, job.messageId, target, replacement.content, {
+      swarm_studio_tagged_images: [...previous, {
+        jobId: job.id,
+        swipeId: job.swipeId,
+        output: job.output,
+        slot: job.slot,
+        prompt: job.prompt,
+        negativePrompt: job.negativePrompt,
+        imageId: job.imageId,
+        imageUrl: job.imageUrl,
+        createdAt: job.updatedAt,
+      }],
+    }, userId)
     job.inserted = true
     job.error = ""
     await upsertTaggedImageJob(job, userId)
     sendTaggedJobState(job, userId)
-    sendTaggedMessageReconciliation(job, replacement.content, content, userId)
+    sendTaggedMessageReconciliation(job, userId)
     traceTaggedLifecycle("attached", job, undefined, userId)
     return true
   })
@@ -6244,6 +6300,7 @@ interface TaggedSavedSourceEvidence { messageId: string; swipeId?: number; fullM
 const taggedSavedSourceCandidates = new Map<string, TaggedSavedSourceEvidence>()
 async function resolveTaggedTerminalSource(job: TaggedImageJob, userId?: string, sourceMessages?: any[], savedSource?: TaggedSavedSourceEvidence): Promise<void> {
   if (!job.awaitingSource || !job.generationId) return
+  await restoreTaggedTerminalReceipt(job,userId)
   if (savedSource && savedSource.messageId === (job.sourceMessageId || job.messageId)) {
     taggedSavedSourceCandidates.delete(job.id)
     taggedSavedSourceCandidates.set(job.id, savedSource)
@@ -6258,7 +6315,7 @@ async function resolveTaggedTerminalSource(job: TaggedImageJob, userId?: string,
   }
   const key = taggedTerminalKey(userId, job.chatId, job.generationId)
   const current = taggedTerminalSources.get(key)
-  const messages = sourceMessages ?? await spindle.chat.getMessages(job.chatId)
+  let messages = sourceMessages
   if (!current?.verified) {
     // A sibling slot may have already proved the generation before a backend
     // restart. The persisted owner is authoritative, not the cache lifetime.
@@ -6267,6 +6324,7 @@ async function resolveTaggedTerminalSource(job: TaggedImageJob, userId?: string,
     if (owners.size > 1) return
     if (owners.size === 1) {
       const owner = owners.values().next().value!
+      messages=(messages??await spindle.chat.getMessages(job.chatId)) as any[]
       const target = messages.find((item: any) => asString(item.id) === owner.messageId)
       const matches = taggedMessageSources(target, owner.swipeId).filter(item => (!item.role || item.role === "assistant") && item.is_user !== true && taggedSourcePacket(asString(item.content), job))
       if (matches.length === 1) {
@@ -6285,6 +6343,7 @@ async function resolveTaggedTerminalSource(job: TaggedImageJob, userId?: string,
   // may have proved ownership while the read was in flight.
   const latest = taggedTerminalSources.get(key)
   if (!latest) return
+  messages=(messages??await spindle.chat.getMessages(job.chatId)) as any[]
   const candidates = latest.verified ? [latest] : taggedTerminalCandidates.get(key) || [latest]
   const proofs = new Map<string, { terminal: TaggedTerminalSource; swipeId?: number; attachmentFullMatch: string; savedContent: string }>()
   for (const terminal of candidates) {
@@ -6347,12 +6406,14 @@ async function finalizeTaggedImageJobWithRetry(job: TaggedImageJob, userId?: str
   const task = (async () => {
     let lastError = ""
     job.error = ""
+    await resolveTaggedTerminalSource(job,userId)
     for (const delayMs of TAGGED_FINALIZE_RETRY_DELAYS_MS) {
       if (delayMs > 0) {
         await waitTaggedAttachment(job.id, delayMs)
       }
       if (removedTaggedJobs.has(job.id) || job.status !== "ready" || !job.imageUrl) return false
       try {
+        if(job.awaitingSource&&job.generationId&&!taggedTerminalSources.has(taggedTerminalKey(userId,job.chatId,job.generationId)))continue
         const latest = (await loadTaggedImageJobs(userId)).find(item => item.id === job.id)
         if (!latest || latest.clientJobId !== job.clientJobId || latest.imageId !== job.imageId || latest.status !== "ready") return false
         if (latest.inserted) { Object.assign(job, latest); return true }
@@ -6529,7 +6590,7 @@ async function runTaggedImageJob(
     sendTaggedJobState(job, userId)
     const source = characterLayer.animaReference
     const renderInput = source
-      ? await awaitGenerationTask(signal, () => withAnimaReference(input, source, userId))
+      ? await awaitGenerationTask(signal, () => withReferenceAdapter(input, source, userId))
       : input
     traceTaggedLifecycle("prepare-complete", job, undefined, userId)
     const result = await generateWithProgress({
@@ -6566,7 +6627,10 @@ async function runTaggedImageJob(
     const draftResult = { ...result, imageId: job.imageId, imageUrl: job.imageUrl }
     const draftJob = taggedJobPublic(job)
     let filingFinished = false
-    let record: GenerationRecord | null = null
+    let record: GenerationRecord = generationRecordSnapshot(draftResult, input,
+      { ...asRecord(profile?.recordHints), renderStyle: characterLayer.renderStyle, source: "message-tag" },
+      { totalMs, prep: "", generation: "", source: "measured", resolvedPrompt: "", resolvedNegativePrompt: "",
+        presets: [], swarmPath: "", swarmPathVerified: false, resolvedSeed: null })
     // Run history and filing independently from the chat write. Bound the
     // entire optional history chain, not merely Swarm's ListImages request.
     // The underlying write may eventually finish; never re-render for it.
@@ -6593,6 +6657,7 @@ async function runTaggedImageJob(
         return null
       } finally { if (timer !== undefined) clearTimeout(timer) }
     })()
+    void history.then(saved => { if (saved) record = saved })
     const publication = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined
       let library: JsonObject = {}
@@ -6611,7 +6676,6 @@ async function runTaggedImageJob(
         ])
       } catch (error) { spindle.log.warn(`Could not refresh illustration library ${job.id}: ${String(error)}`) }
       finally { if (timer !== undefined) clearTimeout(timer) }
-      record = await history
       spindle.sendToFrontend({ type: "tagged_generation_result", clientJobId: job.clientJobId,
         data: { result: draftResult, record, taggedJob: draftJob, ...library } }, userId)
     })().catch(error => spindle.log.warn(`Could not publish illustration ${job.id}: ${String(error)}`))
@@ -6620,7 +6684,7 @@ async function runTaggedImageJob(
     // refresh took its entire bounded budget. Chat already has the draft.
     await publication
     let autoFinalized = false, attemptedFinalize=false
-    if (inserted && job.output === "inline" && automation.autoFinalizeInline && record !== null && !removedTaggedJobs.has(job.id)) {
+    if (inserted && job.output === "inline" && automation.autoFinalizeInline && !removedTaggedJobs.has(job.id)) {
       try {
         const connection = await connectionForTaggedProfile(
           job.generationInput ? { input: job.generationInput, recordHints: {}, updatedAt: job.updatedAt } : profile,
@@ -6670,7 +6734,7 @@ async function runTaggedImageJob(
     }
     // When no refinement chain completed, the attached base is the terminal
     // delivery image. Optimize only after publication and compare-and-swap.
-    if(inserted&&!autoFinalized&&!attemptedFinalize&&record!==null&&!removedTaggedJobs.has(job.id)){
+    if(inserted&&!autoFinalized&&!attemptedFinalize&&!removedTaggedJobs.has(job.id)){
       const currentId=job.imageId,delivery=await optimizeDeliveryImage(currentId,userId)
       if(delivery.optimized&&delivery.id!==currentId&&!removedTaggedJobs.has(job.id)){
         // Delivery encoding is not AI finalization. Keep the Finalize action available.
@@ -7194,23 +7258,10 @@ async function generateFolderExpression(payload: JsonObject, controller: AbortCo
       loras: enabled.map(item => item.name), loraWeights: enabled.map(item => item.weight) },
   }
   let renderInput = input
-  if (family === "anima" && (visualSource.id || visualSource.url)) {
-    renderInput = await awaitGenerationTask(signal, () => withAnimaReference(input, visualSource, userId))
-  } else if (family === "illustrious" && (visualSource.id || visualSource.url)) {
-    const reference = await awaitGenerationTask(signal, () => resolveVisualReferenceImage(visualSource.id, visualSource.url, userId))
-    if (!reference) throw new Error("Could not read the expression reference.")
-    const token = await awaitGenerationTask(signal, () => getMetadataToken(connection.id, userId))
-    const sessionId = await awaitGenerationTask(signal, () => getSession(connection, token, userId))
-    const metadata = await awaitGenerationTask(signal, () => corsJson(`${normalizeBaseUrl(connection.api_url)}/API/ListT2IParams`,
-      { session_id: sessionId }, token, "IPAdapter discovery"))
-    const parameter = (Array.isArray(metadata.list) ? metadata.list : []).map(asRecord).find(item => item.id === "useipadapter")
-    const advertised = Array.isArray(parameter?.values) ? parameter.values : []
-    const adapter = advertised.map(value => typeof value === "string" ? value : asString(asRecord(value).value || asRecord(value).name))
-      .find(value => /^PLUS \(/i.test(value))
-    if (!adapter) throw new Error("Install SDXL IPAdapter PLUS and its matching CLIP Vision weights in SwarmUI, or select Prompt only.")
-    renderInput = { ...input, parameters: { ...asRecord(input.parameters),
-      rawRequestOverride: JSON.stringify({ promptimages: `data:${reference.mimeType};base64,${reference.data}`,
-        useipadapter: adapter, ipadapterweight: .65, ipadapterend: .8, ipadapterweighttype: "prompt is more important" }) } }
+  if (["anima-ipadapter","krea-identity","krea-reid","krea-reference"].includes(family) && !visualSource.id && !visualSource.url) throw new Error("Choose a reference image or select Prompt only.")
+  if (REFERENCE_ADAPTERS.some(adapter=>adapter.id===family) && (visualSource.id || visualSource.url)) {
+    input.parameters={...asRecord(input.parameters),referenceAdapter:family,...cleanReferenceSettings(payload.referenceSettings)}
+    renderInput = await awaitGenerationTask(signal, () => withReferenceAdapter(input, visualSource, userId))
   }
   if(genesis?.retention==="final"){
     const params=asRecord(renderInput.parameters),raw=asRecord(params.rawRequestOverride?JSON.parse(asString(params.rawRequestOverride)):null)
@@ -7816,8 +7867,9 @@ const CAST_BACKGROUND_RECEIPTS = "cast-background-receipts.json"
 interface ManualBackgroundSettings { checkpoint?:string; recipe:GenerationRecipe; aspect:string; seed:number; negative:string; stackId:string }
 interface CastBackgroundVariantTarget {sceneKey:string;condition:CastLocationVariant;baseId:string;expectedId:string;creativity:number}
 interface CastBackgroundRequest {variant?:CastBackgroundVariantTarget;groupId:string;key:string;name:string;prompt:string;chatId?:string;source?:string;stage?:boolean;manual?:ManualBackgroundSettings}
-interface CastBackgroundJob {variant?:CastBackgroundVariantTarget;groupId:string;key:string;status:string;error?:string;step?:number;totalSteps?:number;imageId?:string;name?:string;candidateId?:string;runId:string;retryable?:boolean}
+interface CastBackgroundJob {variant?:CastBackgroundVariantTarget;groupId:string;key:string;status:string;error?:string;step?:number;totalSteps?:number;imageId?:string;name?:string;candidateId?:string;runId:string;retryable?:boolean;stoppable?:boolean}
 const castBackgroundRequestsByJob = new WeakMap<CastBackgroundJob,CastBackgroundRequest>()
+const castBackgroundControllers = new WeakMap<CastBackgroundJob,AbortController>()
 let castBackgroundAttempt = 0
 const castBackgroundJobs = new Map<string, CastBackgroundJob>()
 function cleanManualBackgroundSettings(raw:unknown):ManualBackgroundSettings {
@@ -7893,9 +7945,9 @@ async function attachBackgroundVariant(groupId:string,target:CastBackgroundVaria
   spindle.sendToFrontend({type:"cast_library_changed",library:await readCastLibrary(userId),backgroundGenerated:true},userId)
  })
 }
-async function reviewCastBackground(groupId:string,key:string,candidateId:string,approve:boolean,userId?:string):Promise<void>{
+async function reviewCastBackground(groupId:string,key:string,candidateId:string,approve:boolean,userId?:string,requestId?:string):Promise<CastBackgroundJob>{
   const lock=castBackgroundJobKey(userId,groupId,key)
-  await withTaggedMessageFinalizeLock(`cast-background-review:${lock}`,async()=>{
+  return withTaggedMessageFinalizeLock(`cast-background-review:${lock}`,async()=>{
     const job=castBackgroundJobs.get(lock)
     if(!job||job.status!=="review"||!candidateId||job.candidateId!==candidateId||!job.imageId)throw new Error("That candidate is no longer awaiting review. Refresh Backgrounds.")
     if(approve){
@@ -7910,8 +7962,19 @@ async function reviewCastBackground(groupId:string,key:string,candidateId:string
     }
     job.status=approve?"ready":"discarded"
     castBackgroundJobs.delete(lock)
-    spindle.sendToFrontend({type:"cast_background_job",data:{...job}},userId)
+    spindle.sendToFrontend({type:"cast_background_job",data:{...job},...(!approve&&requestId?{requestId}: {})},userId)
+    return job
   })
+}
+function stopCastBackground(groupId:string,key:string,runId:string,userId?:string,requestId?:string):CastBackgroundJob {
+  const lock=castBackgroundJobKey(userId,groupId,key),job=castBackgroundJobs.get(lock)
+  const controller=job&&castBackgroundControllers.get(job)
+  if(!job||!runId||job.runId!==runId||!controller||!castBackgroundRequestsByJob.get(job)?.manual||!["queued","generating"].includes(job.status))throw new Error("That background render is no longer stoppable. Refresh Backgrounds.")
+  controller.abort()
+  job.status="discarded";job.retryable=false
+  castBackgroundJobs.delete(lock)
+  spindle.sendToFrontend({type:"cast_background_job",data:{...job},requestId},userId)
+  return job
 }
 async function queueCastBackground(request:CastBackgroundRequest,userId?:string,retryOf?:CastBackgroundJob):Promise<string> {
   const {groupId,key,name,prompt,chatId,source,stage=false,manual,variant}=request
@@ -7926,11 +7989,13 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
   if(existing && ["queued","generating","review"].includes(existing.status))return existing.status==="review"?"review":"pending"
   if(source && existing?.status==="error" && !retryOf)return "already-requested"
   if(publicCastBackgroundJobs(userId).filter(job=>["queued","generating","review"].includes(job.status)).length>=12)throw new Error("Background queue is full. Let existing scene jobs finish first.")
-  const job:CastBackgroundJob={groupId,key,status:"queued",error:"",step:0,totalSteps:0,imageId:"",runId:`${Date.now()}-${++castBackgroundAttempt}`,...(manual?{name}: {}),...(variant?{variant}: {})}
+  const job:CastBackgroundJob={groupId,key,status:"queued",error:"",step:0,totalSteps:0,imageId:"",runId:`${Date.now()}-${++castBackgroundAttempt}`,...(manual?{name,stoppable:true}: {}),...(variant?{variant}: {})}
+  const controller=new AbortController()
+  castBackgroundControllers.set(job,controller)
   castBackgroundRequestsByJob.set(job,structuredClone(request))
   castBackgroundJobs.set(lock,job)
-  const restoreFailed=()=>{if(existing?.status==="error")castBackgroundJobs.set(lock,existing);else castBackgroundJobs.delete(lock)}
-  const notify=(preview="")=>spindle.sendToFrontend({type:"cast_background_job",data:{...job,...(preview?{preview}:{})}},userId)
+  const restoreFailed=()=>{if(castBackgroundJobs.get(lock)!==job)return;if(existing?.status==="error")castBackgroundJobs.set(lock,existing);else castBackgroundJobs.delete(lock)}
+  const notify=(preview="")=>{if(castBackgroundJobs.get(lock)===job&&!controller.signal.aborted)spindle.sendToFrontend({type:"cast_background_job",data:{...job,...(preview?{preview}:{})}},userId)}
   let manualInherited:Awaited<ReturnType<typeof inheritedCastBackgroundSettings>>|undefined,manualStack:StackPresetItem[]|undefined
   try {
     const library=await readCastLibrary(userId),group=library.groups.find(item=>item.id===groupId)
@@ -7949,11 +8014,13 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
     }
     // Source events can replay after reload. Never spend twice on the same inline request.
     if(source&&!retryOf&&!await reserveCastBackgroundReceipt(source,userId)){restoreFailed();return "already-requested"}
-  }catch(error){restoreFailed();throw error}
+  }catch(error){restoreFailed();if(controller.signal.aborted)return "stopped";throw error}
+  if(controller.signal.aborted)return "stopped"
   notify()
   let providerCompleted=false
   void withTaggedMessageFinalizeLock(`cast-background-render:${userId||"default"}`,async()=>{
     try{
+      controller.signal.throwIfAborted()
       const latest=await readCastLibrary(userId),group=latest.groups.find(item=>item.id===groupId)
       if(!group)throw new Error("Cast removed before generation began.")
       if(variant)requireBackgroundVariant(group,variant)
@@ -7961,6 +8028,7 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
       if(source&&!await stageBackgroundAllowed(latest,group,chatId||"",stage,userId))throw new Error("Inline background generation was disabled or the Cast changed before rendering.")
       if(!variant&&group.backgrounds.length>=100)throw new Error("This Cast has reached its background limit.")
       await checkBackgroundCapacity(userId)
+      controller.signal.throwIfAborted()
       job.status="generating";notify()
       const inherited=manualInherited||await inheritedCastBackgroundSettings(userId),connection=inherited.connection
       const parameters:JsonObject=recipeParameters(inherited.recipe)
@@ -8003,7 +8071,8 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
       }
       const input:JsonObject={connection_id:connection.id,model,parameters,prompt:normalizePromptSpaces(positive),negativePrompt:normalizePromptSpaces(negativePrompt),clientJobId:await backendUuid(),studioStage:"cast_background",studioSurface:"cast_background",studioCastGroup:groupId,studioBackgroundKey:variant?.sceneKey||key,...(variant?{studioParentImageId:variant.baseId,studioBackgroundVariant:variant.condition}:{}),userId}
       if(manual)job.candidateId=asString(input.clientJobId)
-      const started=Date.now(),controller=new AbortController()
+      controller.signal.throwIfAborted()
+      const started=Date.now()
       const result=await generateWithProgress(input,controller,asString(input.clientJobId),userId,progress=>{job.step=progress.step;job.totalSteps=progress.totalSteps;notify(progress.preview)})
       providerCompleted=true
       const timing=await loadLatestSwarmGenerationMetadata(connection,spindle.permissions.has("cors_proxy")?await getMetadataToken(connection.id,userId):null,{...input,studioMetadata:result.studioMetadata},Date.now()-started,userId)
@@ -8017,12 +8086,13 @@ async function queueCastBackground(request:CastBackgroundRequest,userId?:string,
       }
       if(!imageId||!owned||variant?.baseId===imageId||variant?.expectedId===imageId)throw new Error("Swarm completed without a new available owned background image. Check the Output Library before retrying.")
       job.imageId=imageId
+      controller.signal.throwIfAborted()
       if(manual){job.status="review";return}
       const delivery=await optimizeDeliveryImage(imageId,userId)
       await attachCastBackground(groupId,key,name,delivery.id,userId)
       job.imageId=delivery.id;job.status="ready"
-    }catch(error){job.status="error";job.retryable=!providerCompleted;job.error=error instanceof Error?error.message:String(error);spindle.log.warn(`Cast background: ${job.error}`)}
-    finally{notify();if(job.status==="ready")castBackgroundJobs.delete(lock);else {const failures=[...castBackgroundJobs.entries()].filter(([,item])=>item.status==="error");for(const [id] of failures.slice(0,Math.max(0,failures.length-100)))castBackgroundJobs.delete(id)}}
+    }catch(error){if(!controller.signal.aborted){job.status="error";job.retryable=!providerCompleted;job.error=error instanceof Error?error.message:String(error);spindle.log.warn(`Cast background: ${job.error}`)}}
+    finally{if(castBackgroundJobs.get(lock)===job){notify();if(job.status==="ready"||controller.signal.aborted)castBackgroundJobs.delete(lock);else {const failures=[...castBackgroundJobs.entries()].filter(([,item])=>item.status==="error");for(const [id] of failures.slice(0,Math.max(0,failures.length-100)))castBackgroundJobs.delete(id)}}}
   })
   return "queued"
 }
@@ -8731,6 +8801,13 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
   const requestId = asString(payload?.requestId)
   try {
     switch (type) {
+      case "get_studio_update_notice":
+      case "ack_studio_update_notice":
+        await handleStudioUpdateNotice(type,requestId,payload,userId);return
+      case "get_academy_preferences":
+      case "set_academy_preferences":
+      case "academy_document_chunk":
+        await handleAcademyMessage(type,requestId,payload,userId);return
       case "optimize_delivery_image": {
         const id=castKey(payload.imageId);if(!id)throw new Error("Choose a saved image.")
         const data=await optimizeDeliveryImage(id,userId,payload.force===true,undefined,payload.force!==true)
@@ -9122,6 +9199,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         return
       }
       case "list_tagged_jobs": {
+        taggedTerminalReads.clear()
         const snapshotAt = Date.now()
         const jobs = await loadTaggedImageJobs(userId)
         for (const job of jobs) {
@@ -9521,8 +9599,44 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
       }
       case "review_cast_background": {
         if(!["accept","veto"].includes(payload.action))throw new Error("Choose Accept or Veto.")
-        await reviewCastBackground(castKey(payload.groupId),castKey(payload.key),asString(payload.candidateId),payload.action==="accept",userId)
-        spindle.sendToFrontend({type:"cast_result",requestId,data:{backgroundJobs:publicCastBackgroundJobs(userId),library:await readCastLibrary(userId)}},userId)
+        const accept=payload.action==="accept",compact=!accept&&payload.compactResult===true
+        const job=await reviewCastBackground(castKey(payload.groupId),castKey(payload.key),asString(payload.candidateId),accept,userId,compact?requestId:undefined)
+        // Preserve the previous response for an older frontend still mounted during an update.
+        const data=compact?{job}:{backgroundJobs:publicCastBackgroundJobs(userId),library:await readCastLibrary(userId)}
+        spindle.sendToFrontend({type:"cast_result",requestId,data},userId)
+        return
+      }
+      case "stop_cast_background": {
+        const job=stopCastBackground(castKey(payload.groupId),castKey(payload.key),asString(payload.runId),userId,requestId)
+        spindle.sendToFrontend({type:"cast_result",requestId,data:{job}},userId)
+        return
+      }
+      case "remove_cast_background": {
+        const groupId=castKey(payload.groupId),key=castKey(payload.key),condition=castLocationVariant(payload.condition)
+        if(!groupId||!key||typeof payload.expected!=="string"||(payload.condition!==undefined&&!condition))throw new Error("Choose a saved scene to remove.")
+        await withTaggedMessageFinalizeLock(castLibraryLock(userId),async()=>{
+          let library=await readCastLibrary(userId)
+          const group=library.groups.find(item=>item.id===groupId)
+          if(!group)throw new Error("That Cast is no longer available.")
+          const scene=group.backgrounds.find(bg=>bg.key===key)
+          const present=scene&&(!condition||scene.variants?.[condition])
+          if(present){
+            if(JSON.stringify(scene)!==payload.expected)throw new Error("The scene changed. Reopen Backgrounds before removing it.")
+            if(condition){const variants={...scene.variants};delete variants[condition];if(Object.keys(variants).length)scene.variants=variants;else delete scene.variants}
+            else {group.backgrounds=group.backgrounds.filter(bg=>bg.key!==key);if(group.defaultBackground===key)group.defaultBackground=""}
+            try{await spindle.userStorage.setJson("cast-library.json",library,{userId})}
+            catch(error){
+              // A storage acknowledgement can be lost after the write commits.
+              const confirmed=await readCastLibrary(userId),savedGroup=confirmed.groups.find(g=>g.id===groupId),savedScene=savedGroup?.backgrounds.find(bg=>bg.key===key)
+              if(!savedGroup||(savedScene&&(!condition||savedScene.variants?.[condition])))throw error
+              library=confirmed
+            }
+          }
+          // Either the direct acknowledgement or the committed-library event
+          // can confirm this exact request. No generation/folder cleanup is involved.
+          spindle.sendToFrontend({type:"cast_result",requestId,data:{library}},userId)
+          if(present)spindle.sendToFrontend({type:"cast_library_changed",requestId,library,backgroundRemoved:true},userId)
+        })
         return
       }
       case "generate_cast_background": {
@@ -9827,9 +9941,9 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         if (job.status !== "ready" || !job.imageUrl) {
           throw new Error("The image must finish generating before it can be attached.")
         }
-        const finalMessageId = asString(payload?.messageId).trim() || job.messageId
         const requestedSwipe = cleanTaggedSwipeId(payload?.swipeId)
         if (job.generationId) await resolveTaggedTerminalSource(job, userId)
+        const finalMessageId = asString(payload?.messageId).trim() || job.messageId
         if (job.awaitingSource && !job.generationId) {
           const messages = await spindle.chat.getMessages(job.chatId)
           const target = messages.find((message: any) => asString(message.id) === finalMessageId)
@@ -10130,8 +10244,11 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
           let source = characterAnimaReference(binding, look)
           if(!inpaint&&payload.manualAnimaReference&&asString(input.studioSurface)==="main_studio"){
             const manual=asRecord(payload.manualAnimaReference),family=await resolveEffectiveCompiler("auto",asString(input.model)||connection.model,connection,userId)
-            if(!family.known||!family.family.startsWith("anima"))throw new Error("Manual Anima references require a recognized Anima checkpoint.")
-            if(!postHas(await postNode(connection,"AnimaRefAdapter",userId),["model","vae","image","ref_guidance"]))throw new Error("Compatible Anima Ref Adapter not found.")
+            const method=referenceAdapterMethod(asRecord(input.parameters).referenceAdapter)
+            const expected=REFERENCE_ADAPTERS.find(adapter=>adapter.id===method)!.family
+            if(!family.known||!(expected==="anima"?family.family.startsWith("anima"):family.family===expected))throw new Error(`Manual references require a recognized ${expected} checkpoint.`)
+            if(method==="anima"&&!postHas(await postNode(connection,"AnimaRefAdapter",userId),["model","vae","image","ref_guidance"]))throw new Error("Compatible Anima Ref Adapter not found.")
+            if(method!=="anima"&&Array.isArray(manual.ids))throw new Error("Choose one reference image for this method. Two-image stitching is available for Anima Ref Adapter.")
             const initRefs=asRecord(input.parameters).referenceImages;if(Array.isArray(initRefs)&&initRefs.length)throw new Error("Use Finalize for reference-assisted img2img.")
             if(manual.id&&castKey(manual.id)&&await spindle.images.get(manual.id,{onlyOwned:true,specificity:"sm",userId}))source={id:asString(manual.id),url:""}
             else if(Array.isArray(manual.ids)&&manual.ids.length===2&&embeddedVisualReference(asString(manual.url))){for(const id of manual.ids)if(!castKey(id)||!await spindle.images.get(id,{onlyOwned:true,specificity:"sm",userId}))throw new Error("A selected reference is unavailable.");source={id:"",url:asString(manual.url)}}
@@ -10140,7 +10257,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
           const renderInput = inpaint
             ? await awaitGenerationTask(controller.signal, () => prepareInpaintInput(input, inpaint, userId))
             : source
-            ? await awaitGenerationTask(controller.signal, () => withAnimaReference(input, source, userId))
+            ? await awaitGenerationTask(controller.signal, () => withReferenceAdapter(input, source, userId))
             : input
           traceProviderTiming("manual-prepare-complete", { attemptId: clientJobId, preparationMs: providerElapsed(manualPreparationStarted) }, userId)
           result = await generateWithProgress({
@@ -10731,7 +10848,7 @@ if (typeof spindle.registerMacroInterceptor === "function") {
     }
     input.parameters = parameters
 
-    const renderInput = layer.animaReference ? await withAnimaReference(input, layer.animaReference, ctx.userId) : input
+    const renderInput = layer.animaReference ? await withReferenceAdapter(input, layer.animaReference, ctx.userId) : input
     return encodeURIComponent(JSON.stringify({
       version: 1,
       chatId,
@@ -10816,6 +10933,16 @@ async function settleTaggedImageSources(payload: any, userId?: string, authorita
   // renderer's final callback must include the canonical source text.
   if (!chatId || !messageId || content.length > 1_000_000 || (!content && !(authoritativeEnd && generationId))) return
   const key = taggedTerminalKey(userId, chatId, generationId)
+  if (generationId && (!content || parseSwarmImageTags(content).length)) {
+    try {
+      await persistTaggedTerminalReceipt(userId, chatId, generationId, {
+        messageId, content, swipeId: cleanTaggedSwipeId(payload?.swipeId ?? payload?.targetSwipeId), authoritative: authoritativeEnd,
+      })
+    } catch (error) {
+      // A receipt failure limits restart recovery, not current canonical proof.
+      reportBackendError("Persisting inline terminal receipt", error, { chatId, generationId })
+    }
+  }
   const changed = !!generationId && (!content || !!parseSwarmImageTags(content).length) && rememberTaggedTerminal(key, {
     messageId, content, swipeId: cleanTaggedSwipeId(payload?.swipeId ?? payload?.targetSwipeId), authoritative: authoritativeEnd,
   })
@@ -10880,7 +11007,7 @@ if (spindle.permissions.has("generation")) {
   // reply. Never commission a new render from this event.
   spindle.on("GENERATION_STOPPED", (payload: any, userId?: string) => {
     // ID-less stops are logged, but cannot establish ownership by themselves.
-    if (typeof payload?.content === "string" && payload.content) {
+    if ((typeof payload?.content === "string" && payload.content)||(payload?.generationId&&payload?.messageId)) {
       void settleTaggedImageSources(payload, userId, true).catch(error => reportBackendError("Resolving stopped image source", error))
     }
   })

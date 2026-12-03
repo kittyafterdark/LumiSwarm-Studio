@@ -1,7 +1,10 @@
 // These files intentionally share one top-level scope and are concatenated in order.
 // Keep feature implementation out of src/frontend.ts; it is only the public export surface.
 export const frontendSources = [
+  "src/academy/catalog.ts",
+  "src/updates/notice.ts",
   "src/state/prompt-families.ts", "src/state/recipes.ts", "src/state/finalize.ts",
+  "src/state/reference-adapters.ts",
   "src/state/expression-set.ts",
   "src/state/cast-presentations.ts",
   "src/state/cast.ts",
@@ -10,6 +13,7 @@ export const frontendSources = [
   "src/state/runtime.ts",
   "src/visuals/icons.ts",
   "src/inline/protocol.ts",
+  "src/inline/packets.ts",
   "src/settings/constants.ts",
   "src/workflows/constants.ts",
   "src/settings/options.ts",
@@ -47,6 +51,11 @@ export const frontendSources = [
   "src/theater/styles.ts",
   "src/theater/live.ts",
   "src/theater/controller.ts",
+  "src/academy/mascot.generated.ts",
+  "src/academy/styles.ts",
+  "src/academy/controller.ts",
+  "src/updates/styles.ts",
+  "src/updates/controller.ts",
   "src/host/setup.ts",
   "src/frontend.ts",
 ]

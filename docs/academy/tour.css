@@ -1,0 +1,15 @@
+/* The guide is a sibling of the real Theater shell in its open shadow root. */
+.academy-tour{position:fixed;inset:0;z-index:2147483640;pointer-events:none;font:13px/1.45 system-ui,sans-serif;color:#f5effc;box-sizing:border-box}
+.academy-tour *, .academy-tour *:before,.academy-tour *:after{box-sizing:border-box}
+.academy-spotlight{position:absolute;border:1px solid #d3c0ff;border-radius:9px;box-shadow:0 0 0 200vmax rgba(10,7,17,.44),0 0 15px #c5acfc66;pointer-events:none}
+.academy-guide{max-height:calc(100dvh - 16px);overflow:auto;scrollbar-width:thin;transition:opacity .15s ease;animation:academy-arrive .24s ease both;position:absolute;display:flex;flex-direction:column;align-items:flex-start;width:min(290px,calc(100vw - 20px));pointer-events:auto;filter:drop-shadow(0 7px 15px #08061155)}
+.academy-guide img{width:80px;height:80px;object-fit:contain;align-self:flex-start;margin-left:12px;margin-bottom:-8px;z-index:1;pointer-events:none}
+.academy-bubble{width:100%;background:#201a2a;border:1px solid #70628e;border-radius:12px;padding:12px;pointer-events:auto;position:relative;box-shadow:0 4px 14px #0005}
+.academy-bubble:before{content:'';position:absolute;width:10px;height:10px;left:39px;top:-6px;background:#201a2a;border-top:1px solid #70628e;border-left:1px solid #70628e;transform:rotate(45deg)}
+.academy-meta{display:flex;justify-content:space-between;color:#c9b5f2;letter-spacing:.09em;font:650 9px/1.4 system-ui,sans-serif;text-transform:uppercase;margin-bottom:7px}
+.academy-bubble h2{font:650 15px/1.25 system-ui,sans-serif;color:#fff;margin:0 0 6px}.academy-bubble p{font:13px/1.45 system-ui,sans-serif;color:#e0d8eb;margin:0 0 11px}.academy-controls{display:flex;align-items:center;gap:6px}.academy-controls button{font:600 11px/1.2 system-ui,sans-serif;border:1px solid #66577e;border-radius:6px;background:#2b2338;color:#e9ddfa;padding:7px 9px;cursor:pointer;min-height:30px}.academy-controls button[data-tour-action=next]{background:#c3aff0;color:#1b1526;border-color:#c3aff0}.academy-controls button[data-tour-action=skip]{background:transparent;border-color:transparent;margin-right:auto;color:#c5b7d4}.academy-controls button:disabled{opacity:.4;cursor:default}.academy-controls button:focus-visible{outline:2px solid white;outline-offset:2px}
+@media(max-width:600px){.academy-guide{width:min(246px,calc(100vw - 24px))}.academy-guide img{width:72px;height:72px}.academy-bubble{padding:10px}.academy-bubble p{font-size:12px}.academy-controls button{min-height:34px}}
+
+@keyframes academy-arrive{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.academy-tour[data-leaving=true] .academy-guide,:host([data-leaving=true]) .academy-guide{opacity:0}
+@media(prefers-reduced-motion:reduce){.academy-guide{animation:none;transition:none}.academy-spotlight{transition:none}}

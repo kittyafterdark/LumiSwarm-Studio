@@ -28,9 +28,7 @@ class ChatVisualsController {
     this.page.innerHTML = `
       <div class="ss-chat-visuals-head">
         <div class="ss-chat-visuals-head-copy">
-          <span class="ss-eyebrow">CHAT ART DIRECTION</span>
-          <h1>Visuals</h1>
-          <p>Manage the active character’s visual identity, looks and persona profiles.</p>
+          ${academyWorkspaceHeading("visuals","Visuals","Character identities, looks and persona profiles",CHAT_VISUALS_ICON)}
         </div>
         <nav class="ss-chat-visuals-tabs" role="tablist" aria-label="Visual identity sections">
           <button class="ss-chat-visuals-tab" data-action="visuals-tab" data-visual-tab="character" role="tab">Character</button>
@@ -118,10 +116,10 @@ class ChatVisualsController {
             <select id="ss-chat-character-checkpoint" class="ss-select" data-role="character-checkpoint"><option value="">Use current Studio checkpoint</option></select>
           </div>
           <div class="ss-anima-settings">
-            <label class="ss-toggle-line ss-anima-toggle"><input type="checkbox" data-role="character-anima-reference"><span>Use Anima Reference Adapter</span></label>
+            <label class="ss-toggle-line ss-anima-toggle"><input type="checkbox" data-role="character-anima-reference"><span>Use reference conditioning</span></label>
             <label class="ss-chat-visuals-field"><span>Character reference image URL</span><input class="ss-input" data-role="character-anima-url" placeholder="Lumiverse image URL"></label>
             <div class="ss-anima-actions">
-              <a class="ss-anima-setup" href="https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter#quick-start" target="_blank" rel="noopener noreferrer">ComfyUI node setup</a>
+              <a class="ss-anima-setup" href="https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter#quick-start" target="_blank" rel="noopener noreferrer">Anima Ref node setup</a>
             </div>
           </div></details>
           <details class="ss-visual-disclosure"><summary>Character LoRA stack <span data-role="visual-stack-summary"></span></summary>
@@ -168,7 +166,7 @@ class ChatVisualsController {
           </details>
           <details class="ss-visual-disclosure"><summary>Reference images</summary>
           <div class="ss-chat-visuals-grid">
-            <label class="ss-chat-visuals-field"><span>Anima Reference Adapter</span><select class="ss-select" data-role="look-anima-reference"><option value="inherit">Inherit character setting</option><option value="on">Use Anima Reference Adapter</option><option value="off">Turn off for this look</option></select></label>
+            <label class="ss-chat-visuals-field"><span>Reference conditioning</span><select class="ss-select" data-role="look-anima-reference"><option value="inherit">Inherit character setting</option><option value="on">Use reference conditioning</option><option value="off">Turn off for this look</option></select></label>
             <label class="ss-chat-visuals-field"><span>Reference / init image URL</span><input class="ss-input" data-role="look-reference-url" placeholder="Lumiverse image URL" /></label>
             <label class="ss-chat-visuals-field"><span>Thumbnail URL</span><input class="ss-input" data-role="look-thumbnail-url" placeholder="Defaults to reference" /></label>
           </div>

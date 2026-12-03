@@ -1,3 +1,4 @@
+import { tagHostCapabilities, assertTagPatchSupported } from './fixtures/tag-host-compatibility.mjs'
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 
@@ -125,6 +126,7 @@ class MockSwarmDownloadSocket extends EventTarget {
 globalThis.WebSocket = MockSwarmDownloadSocket
 
 globalThis.spindle = {
+  host: { capabilities: { ...tagHostCapabilities } },
   uuid: { v4: async () => crypto.randomUUID() },
   registerMacroInterceptor(handler) { visualMacroHandler = handler },
   registerMacro(definition) {
@@ -379,8 +381,12 @@ train⠀platform,⠀waving, <preset:composition></swarm-image>`,
       const target = taggedMessages.find((message) => message.id === messageId)
       assert.ok(target)
       await new Promise((resolve) => setTimeout(resolve, 1))
+      assertTagPatchSupported(spindle.host, patch)
+      if(patch.expectedSource?.swipes&&JSON.stringify(patch.expectedSource.swipes)!==JSON.stringify(target.swipes||[]))throw Error("MESSAGE_SOURCE_CHANGED")
+      if(patch.expectedSource?.content!==undefined&&patch.expectedSource.content!==target.content)throw Error("MESSAGE_SOURCE_CHANGED")
       if (patch.content !== undefined) target.content = patch.content
       if (patch.swipes !== undefined) { target.swipes = [...patch.swipes]; target.content = target.swipes[target.swipe_id] }
+      if(patch.metadata_patch)target.metadata={...target.metadata,...patch.metadata_patch}
       if (patch.metadata !== undefined) target.metadata = patch.metadata
     },
   },
@@ -1020,5 +1026,69 @@ for(const kind of ['duplicate','output-mode']){
  eventHandlers.get('GENERATION_ENDED')({chatId:'chat-1',messageId:m.id,generationId:g,content:raw},'user-1');
  await waitFor(()=>summary(slot)[0]?.inserted,'Saved callback candidate reconciles when native terminal arrives');assert.equal(onlyDraft(slot,before),first);
  log('saved-source before native end and unscoped changed streaming replay',slot,before);
+}
+// Persist a native terminal before the source is saved, restart, then recover
+// without replaying any terminal event. The saved source must still verify it.
+{
+ const slot='durable-terminal',raw=tag(slot),g='durable-g',before=renders;
+ await submit('inline-stream:'+g,raw,{generationId:g,isStreaming:true});
+ const job=rows().find(j=>j.slot===slot), image=job.imageId;
+ eventHandlers.get('GENERATION_ENDED')({chatId:'chat-1',generationId:g,messageId:'durable-final',content:raw,swipeId:0},'user-1');
+ await waitFor(()=>[...userFiles.values()].some(v=>v?.generationId===g),'durable terminal receipt');
+ await new Promise(r=>realTimer(r,60));
+ const m=add('durable-final',raw,[raw]);
+ await import('../dist/backend.js?durable-terminal-restart');
+ await frontendHandler({type:'retry_tagged_attachment',requestId:'durable-retry',jobId:job.id},'user-1');
+ await waitFor(()=>rows().find(j=>j.id===job.id)?.inserted,'restore durable proof without terminal replay');
+ assert.equal(renders-before,1);assert.equal(rows().find(j=>j.id===job.id).imageId,image);
+ assert.match(m.content,/data-swarm-studio-job-id/);
+ log('durable terminal across restart without event replay',slot,before);
+}
+// Buffered progress must give the worker's IPC/timers time to run display work.
+{
+ const originalStream=spindle.imageGen.generateStream;
+ let reads=0,displayAt=-1;const total=256;
+ const slot='display-fairness',raw=tag(slot),m=add('display-fairness-final',raw,[raw]);
+ spindle.imageGen.generateStream=async function*(){
+  realTimer(()=>{
+   const projected=castRenderProcessor({origin:'render',isUser:false,content:'<swarm-cast=Mina-joy>Still speaking.</swarm-cast>'});
+   assert.match(projected.content,/data-ss-cast-slot="1"/);displayAt=reads;
+  },0);
+  for(let n=0;n<total;n++){reads++;yield {type:'progress',step:Math.floor(n/2)+1,totalSteps:total/2,preview:'data:image/png;base64,QUJD'}}
+  await new Promise(r=>realTimer(r,85));
+  yield {type:'progress',step:total/2,totalSteps:total/2,preview:'data:image/png;base64,REVG'};
+  const imageId=`audit-render-${++renders}`;return {imageId,imageUrl:`/api/v1/images/${imageId}`};
+ };
+ try {
+  await submit(m.id,raw,{isStreaming:false,swipeId:0});
+  await new Promise(r=>realTimer(r,5));
+  assert.ok(displayAt>=0&&displayAt<total,`Display request must run during progress burst, not after all ${total} chunks (observed ${displayAt})`);
+  const job=rows().find(j=>j.slot===slot),progress=sent.filter(e=>e.payload.type==='generation_progress'&&e.payload.clientJobId===job.clientJobId);
+  assert.equal(progress.length,total/2+1,'Distinct steps and a later changed preview are delivered');
+  assert.deepEqual(progress.filter(e=>e.payload.data.preview).map(e=>e.payload.data.preview),['data:image/png;base64,QUJD','data:image/png;base64,REVG'],'Repeated bitmap transfers once; later changed preview still arrives');
+  console.log('DISPLAY fairness: expression projection answered at progress chunk',displayAt,'of',total);
+ } finally {spindle.imageGen.generateStream=originalStream}
+}
+// Cancellation also gets an event-loop turn before a buffered stream drains.
+{
+ const originalStream=spindle.imageGen.generateStream;
+ const slot='cancel-fairness',raw=tag(slot),m=add('cancel-fairness-final',raw,[raw]);
+ let reads=0,cancelledAt=-1;
+ spindle.imageGen.generateStream=async function*(input){
+  input.signal.addEventListener('abort',()=>{cancelledAt=reads},{once:true});
+  realTimer(()=>{
+   const job=rows().find(j=>j.slot===slot);
+   void frontendHandler({type:'interrupt_generation',requestId:'cancel-fairness',clientJobId:job.clientJobId},'user-1');
+  },0);
+  for(let n=0;n<256;n++){reads++;yield {type:'progress',step:n,totalSteps:256}}
+  return {imageId:'must-not-complete',imageUrl:'/must-not-complete.png'};
+ };
+ try {
+  await submit(m.id,raw,{isStreaming:false,swipeId:0});
+  assert.ok(cancelledAt>=0&&cancelledAt<256,'Cancellation must be processed during the burst');
+  assert.equal(rows().find(j=>j.slot===slot).status,'cancelled');
+  assert.equal(m.content,raw,'Cancelled unsaved result must not replace the source');
+  console.log('DISPLAY fairness: cancellation processed at progress chunk',cancelledAt,'of 256');
+ }finally{spindle.imageGen.generateStream=originalStream}
 }
 console.log('OWNERSHIP regressions completed');

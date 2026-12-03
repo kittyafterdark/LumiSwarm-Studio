@@ -627,12 +627,12 @@ function castPacketAtmosphere(attrs:string):CastAtmosphereKey|"" {
 function castPacketWardrobe(attrs:string):string {
   return castBackgroundKey(attrs.match(/(?:^|\s)wardrobe=("[\p{L}\p{N}_-]+"|'[\p{L}\p{N}_-]+'|[\p{L}\p{N}_-]+)/iu)?.[1])
 }
-function castResolveWardrobe(library:StudioCastLibrary,key:string,wardrobeKey:string):{member:StudioCastMember;image:{id:string;url:string};label:string;assetKey:string}|undefined {
-  const matches=castMembers(library).filter(member=>key===member.prefix.toLowerCase()||key.startsWith(member.prefix.toLowerCase()+"-"))
+function castResolveWardrobe(library:StudioCastLibrary,key:string,wardrobeKey:string,index?:CastRenderIndex):{member:StudioCastMember;image:{id:string;url:string};label:string;assetKey:string}|undefined {
+  const matches=index?index.prefixMembers.filter(member=>key===member.prefix.toLowerCase()||key.startsWith(member.prefix.toLowerCase()+"-")):castMembers(library).filter(member=>key===member.prefix.toLowerCase()||key.startsWith(member.prefix.toLowerCase()+"-"))
   // A shorter prefix must never steal a longer member's explicit packet.
-  matches.sort((a,b)=>b.prefix.length-a.prefix.length)
+  if(!index)matches.sort((a,b)=>b.prefix.length-a.prefix.length)
   const member=matches[0];if(!member||!wardrobeKey)return undefined
-  const wardrobe=castWardrobes(member).find(item=>item.key===wardrobeKey)
+  const wardrobe=(index?.wardrobes.get(member.id)||castWardrobes(member)).find(item=>item.key===wardrobeKey)
   if(!wardrobe)return undefined
   const requested=key===member.prefix.toLowerCase()?wardrobe.defaultExpression:key.slice(member.prefix.length+1)
   const assetKey=wardrobe.slots[requested]||wardrobe.aliases[requested]||wardrobe.slots.neutral
@@ -699,37 +699,69 @@ function stripCastBackgroundRequests(content:string, hideIncomplete=false):strin
     return result+(unfinished?tail.slice(0,unfinished.index):tail)
   }).join("")
 }
+// Display-only recovery: pair wrappers before projecting leaf packets. A malformed
+// outer wrapper must never leak beside a valid nested card. This does not change
+// the stricter generation/admission grammar or claim adjacent narrative as dialogue.
 function castRenderIslands(content: string): string {
   content = stripCastBackgroundRequests(content,true)
   if (!content || !/(?:<|&lt;)(?:swarm-cast|\/swarm-cast)/i.test(content)) return content
   const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!))
   let count = 0
-  return content.split(/(```[\s\S]*?```|`[^`\n]*`|<!--[\s\S]*?-->|<payload>[\s\S]*?<\/payload>)/g).map((part, index) => {
+  return content.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|<!--[\s\S]*?(?:-->|$)|<payload>[\s\S]*?(?:<\/payload>|$))/gi).map((part, index) => {
     if (index % 2) return part
-    // Braille blanks are normalized only in this equal-length matching view.
-    // Native prose is reconstructed from the ORIGINAL source offsets.
     const normalized = castPacketInput(part)
-    let cursor = 0, result = ""
-    for (const match of normalized.matchAll(castEnvelopePattern())) {
-      if (count >= 96) break
-      const at = match.index ?? 0, end = at + match[0].length
-      if (at < cursor || match[3].length > 16000) continue
-      const key = match[1]
-      const body = match[3], background=castPacketBackground(match[2]), wardrobe=castPacketWardrobe(match[2]), atmosphere=castPacketAtmosphere(match[2]), genesis=castGenesisPacket(match)
-      const readable = castPreviewQuote(body).dialogue.replace(/<[^>]*>/g, "")
-      const encoded = btoa(Array.from(new TextEncoder().encode(body), byte => String.fromCharCode(byte)).join(""))
-        .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")
-      result += part.slice(cursor, at)
-      result += `<span data-ss-cast-slot="1" data-ss-cast-key="${escape(key)}" ${genesis?.expression ? `data-ss-cast-requested-expression="${escape(genesis.expression)}" ` : ""}${background ? `data-ss-cast-background="${escape(background)}" ` : ""}${wardrobe ? `data-ss-cast-wardrobe="${escape(wardrobe)}" ` : ""}${atmosphere ? `data-ss-cast-atmosphere="${escape(atmosphere)}" ` : ""}data-ss-cast-packet="${encoded}" data-ss-cast-index="${count++}">${escape(readable)}</span>`
-      cursor = end
+    const tokens = /(?:<|&lt;)(?:swarm-cast(?==)[^<>]*?|\/swarm-cast\s*)(?:>|&gt;)/giu
+    type Wrapper = {start:number;end:number;nested:boolean}
+    const stack:Wrapper[]=[]
+    const changes:{start:number;end:number;value:string}[]=[]
+    // Keep source offsets and all bytes outside the exact wrappers. Only the
+    // normalized matching view is used for packet attributes and quoted text.
+    for (const token of normalized.matchAll(tokens)) {
+      const start=token.index!,end=start+token[0].length
+      if(part[start-1]==="\\")continue
+      if(!/^(?:<|&lt;)\//i.test(token[0])){
+        if(stack.length)stack[stack.length-1].nested=true
+        stack.push({start,end,nested:false});continue
+      }
+      const opening=stack.pop()
+      if(!opening){changes.push({start,end,value:""});continue}
+      const raw=normalized.slice(opening.start,end)
+      const match=opening.nested?null:[...raw.matchAll(castEnvelopePattern())].find(m=>m.index===0&&m[0].length===raw.length)
+      if(!match||match[3].length>16000||count>=96){
+        // Invalid/oversized envelopes retain their body as native prose. For
+        // nested packets only remove the enclosing control wrappers.
+        changes.push({start:opening.start,end:opening.end,value:""},{start,end,value:""});continue
+      }
+      const key=match[1],body=match[3],background=castPacketBackground(match[2]),wardrobe=castPacketWardrobe(match[2]),atmosphere=castPacketAtmosphere(match[2]),genesis=castGenesisPacket(match)
+      const readable=castPreviewQuote(body).dialogue.replace(/<[^>]*>/g, "")
+      if(!castDialogue(readable)){
+        // No owned spoken content: don't present an empty expression card or
+        // steal the following line to manufacture a quotation.
+        changes.push({start:opening.start,end,value:""});continue
+      }
+      const bytes=new TextEncoder().encode(body)
+      let binary="";for(const byte of bytes)binary+=String.fromCharCode(byte)
+      const encoded=btoa(binary).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"")
+      const value=`<span data-ss-cast-slot="1" data-ss-cast-key="${escape(key)}" ${genesis?.expression ? `data-ss-cast-requested-expression="${escape(genesis.expression)}" ` : ""}${background ? `data-ss-cast-background="${escape(background)}" ` : ""}${wardrobe ? `data-ss-cast-wardrobe="${escape(wardrobe)}" ` : ""}${atmosphere ? `data-ss-cast-atmosphere="${escape(atmosphere)}" ` : ""}data-ss-cast-packet="${encoded}" data-ss-cast-index="${count++}">${escape(readable)}</span>`
+      changes.push({start:opening.start,end,value})
     }
-    // Hide only a trailing incomplete packet while streaming. It may be
-    // continued on a future render, but isn't valid HTML in its current form.
-    const tail = normalized.slice(cursor)
-    const pending = tail.toLowerCase().lastIndexOf("<swarm-cast")
-    const closed = tail.toLowerCase().lastIndexOf("</swarm-cast>")
-    if (pending >= 0 && pending > closed) return result + part.slice(cursor, cursor + pending)
-    return result + part.slice(cursor)
+    // A missing closing wrapper is pending only if no complete nested packet
+    // followed it. In the latter case discard the orphan opening marker alone,
+    // keeping the existing prose and bounded inner packet readable.
+    let cutoff=part.length
+    for(const opening of stack){
+      if(opening.nested)changes.push({start:opening.start,end:opening.end,value:""})
+      else cutoff=Math.min(cutoff,opening.start)
+    }
+    // An incomplete opening delimiter has not yet been recognized as a token.
+    const partial=normalized.match(/(?:<|&lt;)swarm-cast(?:=[^<>]*)?$/iu)
+    if(partial&&part[partial.index!-1]!=="\\"&&!changes.some(c=>c.start<=partial.index!&&c.end>partial.index!))cutoff=Math.min(cutoff,partial.index!)
+    let cursor=0,result=""
+    for(const change of changes.sort((a,b)=>a.start-b.start)){
+      if(change.start<cursor||change.end>cutoff)continue
+      result+=part.slice(cursor,change.start)+change.value;cursor=change.end
+    }
+    return result+part.slice(cursor,cutoff)
   }).join("")
 }
 
@@ -761,27 +793,54 @@ function castLiteralPart(content: string): string {
   return result + content.slice(cursor)
 }
 
-function renderCastTags(content: string, library: StudioCastLibrary, escape: (value: string) => string, weather=""): string {
-  const assets = new Map<string, { member: StudioCastMember; image: { id: string }; label: string }>()
-  const ambiguous = new Set<string>()
-  for (const member of castMembers(library)) for (const [label, image] of Object.entries(member.images)) {
-    const key = `${member.prefix}-${label}`.toLowerCase()
-    if (assets.has(key) || ambiguous.has(key)) { assets.delete(key); ambiguous.add(key) } else assets.set(key, { member, image, label })
+type CastRenderAssets = Map<string, { member: StudioCastMember; image: { id: string }; label: string }>
+interface CastRenderIndex {
+  assets:CastRenderAssets
+  membersByKey:Map<string,StudioCastMember|null>
+  prefixMembers:StudioCastMember[]
+  wardrobes:Map<string,StudioCastWardrobe[]>
+  wardrobeAssets:Map<string,Map<string,{wardrobe:StudioCastWardrobe;label:string}>>
+}
+// The caller may reuse this index for a cleaned, immutable library snapshot.
+// Presentation-only overrides do not alter physical asset or wardrobe identity.
+function castRenderAssetIndex(library: StudioCastLibrary): CastRenderIndex {
+  const assets:CastRenderAssets=new Map(),ambiguous=new Set<string>()
+  const members=castMembers(library),membersByKey=new Map<string,StudioCastMember|null>()
+  const wardrobes=new Map<string,StudioCastWardrobe[]>(),wardrobeAssets=new Map<string,Map<string,{wardrobe:StudioCastWardrobe;label:string}>>()
+  const addMember=(key:string,member:StudioCastMember)=>{
+    if(!membersByKey.has(key))membersByKey.set(key,member)
+    else if(membersByKey.get(key)!==member)membersByKey.set(key,null)
   }
-  for (const member of castMembers(library)) {
-    const base=member.wardrobes?castWardrobes(member)[0]:undefined
+  const addAsset=(key:string,member:StudioCastMember,image:{id:string},label:string)=>{
+    if(assets.has(key)||ambiguous.has(key)){assets.delete(key);ambiguous.add(key)}else assets.set(key,{member,image,label})
+  }
+  for(const member of members){
+    addMember(member.prefix.toLowerCase(),member)
+    for(const [label,image] of Object.entries(member.images)){
+      const key=`${member.prefix}-${label}`.toLowerCase();addMember(key,member);addAsset(key,member,image,label)
+    }
+    const rows=castWardrobes(member);wardrobes.set(member.id,rows)
+    const byAsset=new Map<string,{wardrobe:StudioCastWardrobe;label:string}>()
+    for(const wardrobe of rows)for(const [label,key] of Object.entries(wardrobe.slots))if(!byAsset.has(key))byAsset.set(key,{wardrobe,label})
+    wardrobeAssets.set(member.id,byAsset)
+  }
+  for(const member of members){
+    const base=member.wardrobes?wardrobes.get(member.id)?.[0]:undefined
     const defaultKey=base?base.slots[base.defaultExpression]:member.defaultExpression
-    const image = base?member.images[defaultKey]:member.images[defaultKey] || member.images.neutral || Object.values(member.images)[0]
-    const key = member.prefix.toLowerCase()
-    if (!image) continue
-    if (assets.has(key) || ambiguous.has(key)) { assets.delete(key); ambiguous.add(key) }
-    else assets.set(key, { member, image, label: defaultKey })
+    const image=base?member.images[defaultKey]:member.images[defaultKey]||member.images.neutral||Object.values(member.images)[0]
+    if(image)addAsset(member.prefix.toLowerCase(),member,image,defaultKey)
   }
+  return {assets,membersByKey,prefixMembers:[...members].sort((a,b)=>b.prefix.length-a.prefix.length),wardrobes,wardrobeAssets}
+}
+function renderCastTags(content: string, library: StudioCastLibrary, escape: (value: string) => string, weather="", sharedIndex?:CastRenderIndex): string {
+  const index=sharedIndex||castRenderAssetIndex(library)
   const renderOne = (key: string, sourceQuote: string, backgroundKey = "", prefix = "", wardrobeKey = "", atmosphereKey = ""): string | null => {
-    const asset = wardrobeKey?castResolveWardrobe(library,key.toLowerCase(),wardrobeKey):assets.get(key.toLowerCase())
-    if (!asset) return null
-    const { member, image } = asset
-    const label = wardrobeKey||!member.wardrobes?asset.label:castWardrobeForAsset(member,asset.label)?.label||asset.label
+    const asset=wardrobeKey?castResolveWardrobe(library,key.toLowerCase(),wardrobeKey,index):index.assets.get(key.toLowerCase())
+    if(!asset)return null
+    const {image}=asset
+    const member=sharedIndex?library.members.find(m=>m.id===asset.member.id)||asset.member:asset.member
+    const outfitAsset=index.wardrobeAssets.get(member.id)?.get(asset.label)
+    const label=wardrobeKey||!member.wardrobes?asset.label:outfitAsset?.label||asset.label
     const captured = castPreviewQuote(sourceQuote)
     const authoredColor = captured.color || "var(--lumiverse-prose-dialogue,inherit)"
     const style = member.presentation === "inherit" ? library.groups.find(item => item.id === member.groupId)?.defaultPresentation || "story" : member.presentation
@@ -790,7 +849,7 @@ function renderCastTags(content: string, library: StudioCastLibrary, escape: (va
     const group=library.groups.find(item=>item.id===member.groupId)
     const location=backgroundKey==="none" ? undefined : group?.backgrounds.find(bg=>bg.key===backgroundKey||bg.aliases.includes(backgroundKey)) || group?.backgrounds.find(bg=>bg.key===group.defaultBackground)
     const visual=castAtmosphereVisual(atmosphereKey,group?.atmosphere),resolved=castLocationImage(location,visual?.key,weather),background=location&&resolved?{...location,id:resolved.id}:location
-    const outfit=member.wardrobes?(wardrobeKey?castWardrobes(member).find(row=>row.key===wardrobeKey):castWardrobeForAsset(member,asset.label)?.wardrobe||castWardrobes(member)[0]):undefined
+    const outfit=member.wardrobes?(wardrobeKey?index.wardrobes.get(member.id)?.find(row=>row.key===wardrobeKey):outfitAsset?.wardrobe||index.wardrobes.get(member.id)?.[0]):undefined
     const defaultImage=outfit?member.images[outfit.slots[outfit.defaultExpression]]:member.images[member.defaultExpression]||member.images.neutral
     const defaultSrc=defaultImage?`/api/v1/images/${encodeURIComponent(defaultImage.id)}`:src
     const named = castPresentationTemplate(style, {key, src, defaultSrc, background, name:member.name, label, side, atmosphere:castAtmosphereVisual(atmosphereKey,group?.atmosphere,resolved?.nativeLighting), dialogue:captured.dialogue?escape(castDialogue(captured.dialogue)):"", color:captured.color, crop:member.crop},escape)

@@ -17,7 +17,10 @@ function setup(ctx: FrontendContext): () => void {
 
 function setupStudio(ctx: FrontendContext): () => void {
   const backgroundActivity=new CastBackgroundActivityTracker()
-  const removeStyle = ctx.dom.addStyle(STYLES + "\n" + CAST_PRESENTATION_CSS)
+  const academy=typeof ctx.dom?.createSandboxFrame==="function"?new StudioAcademyController(ctx):null
+  activeAcademy=academy
+  const updateNotice=new StudioUpdateNoticeController(ctx,academy?lesson=>academy.open(lesson):undefined)
+  const removeStyle = ctx.dom.addStyle(STYLES + "\n" + CAST_PRESENTATION_CSS + "\n" + ACADEMY_STYLE + "\n" + UPDATE_NOTICE_STYLE)
   let currentTheme = storedStudioTheme()
   let appearance = storedStudioAppearance()
   // Account-owned optimization must not inherit another account's cached browser value.
@@ -29,6 +32,7 @@ function setupStudio(ctx: FrontendContext): () => void {
   const optimizationPending=new Map<string,number>()
   let confirmedOptimization = {autoOptimize:behavior.autoOptimize,webpQuality:behavior.webpQuality}
   appearance.customCss = sanitizeCustomCss(appearance.customCss)
+  academy?.setAppearance(appearance)
   if (studioAppearanceIsCustom(appearance)) currentTheme = "custom"
   let drawerCards: HTMLElement | null = null
   let launcher: HTMLElement | null = null
@@ -56,6 +60,8 @@ function setupStudio(ctx: FrontendContext): () => void {
     if (drawerCards) applyAppearanceVariables(drawerCards, appearance)
     if (launcher) applyAppearanceVariables(launcher, appearance)
     miniplayer?.setAppearance(appearance)
+    academy?.setAppearance(appearance)
+    updateNotice.setAppearance(appearance)
     activeStudio?.setAppearance(appearance)
     removeCustomStyle?.()
     removeCustomStyle = appearance.customCss ? ctx.dom.addStyle(appearance.customCss) : null
@@ -184,6 +190,9 @@ function setupStudio(ctx: FrontendContext): () => void {
     activeStudio.setAppearance(appearance)
     activeStudio.setTheme(currentTheme)
     activeStudio.setBehavior(behavior)
+    activeStudio.onOpenUpdateNotice=()=>updateNotice.open()
+    updateNotice.setAppearance(appearance)
+    void updateNotice.enter(modal.root)
     if (initialView === "library") activeStudio.openLibrary()
     if (initialView === "cast") activeStudio.openCastMember("")
     if (initialView === "current-cast") activeStudio.openCurrentCast()
@@ -191,6 +200,7 @@ function setupStudio(ctx: FrontendContext): () => void {
     if (initialView === "visuals") activeStudio.openVisuals()
     if (initialView === "styles") activeStudio.openStyles()
     modal.onDismiss(() => {
+      updateNotice.leave()
       miniplayer?.captureDraft(activeStudio?.exportDraft() || null)
       activeStudio?.dispose()
       activeStudio = null
@@ -345,6 +355,7 @@ function setupStudio(ctx: FrontendContext): () => void {
   theaterButton.innerHTML = `<span class="ss-launcher-action-content">${THEATER_ICON}<span>Story Theater</span></span>`
   theaterButton.addEventListener("click", () => theater.open())
   launcherActions.append(launchButton, libraryButton, visualsButton, theaterButton)
+  if(academy){const button=element("button","ss-button ss-launcher-academy");button.type="button";button.innerHTML=`${ACADEMY_ICON}<span>Studio Academy</span>`;button.dataset.academyOpen="all";launcherActions.append(button)}
   launcherCenter.append(emblem, wordmark, launcherActions)
   launcher.appendChild(launcherCenter)
   drawerCards.appendChild(launcher)
@@ -463,6 +474,9 @@ function setupStudio(ctx: FrontendContext): () => void {
 
   return () => {
     recovery.destroy()
+    updateNotice.destroy()
+    academy?.destroy()
+    if(activeAcademy===academy)activeAcademy=null
     activeStudio?.dispose()
     activeModal?.dismiss()
     activeStudio = null

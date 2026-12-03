@@ -3,7 +3,7 @@ const STYLES = `
 /* Swarm Studio | authored surface v6.
    Replaces the original Studio cascade. One definition per component; no appended override stratum.
    Auxiliary launcher, inline-image and mini-player components are isolated below. */
-:is(.ss-shell,.ss-host-visual-canon,.ss-visual-lorebook-host) {
+:is(.ss-shell,.ss-host-visual-canon,.ss-visual-lorebook-host,.ss-academy-dialog,.ss-update-notice-dialog) {
   --ss-canvas-bg: var(--lumiverse-bg, #111218);
   --ss-surface-base: var(--lumiverse-surface, var(--lumiverse-fill, #1c1d26));
   --ss-panel-bg: var(--ss-surface-base);
@@ -54,7 +54,7 @@ const STYLES = `
   letter-spacing: normal;
   -webkit-font-smoothing: antialiased;
 }
-.ss-shell[data-surface-mode='neutral'] {
+:is(.ss-shell,.ss-academy-dialog)[data-surface-mode='neutral'] {
   --ss-panel-bg: oklch(from var(--lumiverse-surface, var(--lumiverse-fill, #1c1d26)) l 0 h);
   --ss-header-bg: oklch(from var(--lumiverse-surface-raised, var(--lumiverse-fill-subtle, #1a1b24)) l 0 h);
   --ss-panel-hi: oklch(from color-mix(in srgb, var(--ss-panel-bg) 94%, var(--ss-text)) l 0 h);
@@ -62,7 +62,7 @@ const STYLES = `
   --ss-field-bg: oklch(from color-mix(in srgb, var(--ss-canvas-bg) 94%, var(--ss-text)) l 0 h);
 }
 /* Ink mode deliberately flattens the internal fills; outlines and active accents remain visible. */
-.ss-shell[data-surface-mode='flat'] {
+:is(.ss-shell,.ss-academy-dialog)[data-surface-mode='flat'] {
   --ss-panel-bg: var(--ss-canvas-bg);
   --ss-header-bg: var(--ss-canvas-bg);
   --ss-panel-hi: var(--ss-canvas-bg);

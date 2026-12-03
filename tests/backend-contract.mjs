@@ -1,7 +1,8 @@
+import { tagHostCapabilities, assertTagPatchSupported } from './fixtures/tag-host-compatibility.mjs'
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 
-const source = await readFile(new URL("../src/backend.ts", import.meta.url), "utf8")
+const source = await readFile(new URL("../src/backend.ts", import.meta.url), "utf8") + await readFile(new URL("../src/inline/packets.ts", import.meta.url), "utf8")
 const manifest = JSON.parse(await readFile(new URL("../spindle.json", import.meta.url), "utf8"))
 assert.ok(manifest.permissions.includes("world_books"), "Lore requires the declared world_books permission")
 assert.match(source, /case "start_lora_download"/)
@@ -125,6 +126,7 @@ class MockSwarmDownloadSocket extends EventTarget {
 globalThis.WebSocket = MockSwarmDownloadSocket
 
 globalThis.spindle = {
+  host: { capabilities: { ...tagHostCapabilities } },
   uuid: { v4: async () => crypto.randomUUID() },
   registerMacroInterceptor(handler) { visualMacroHandler = handler },
   registerMacro(definition) {
@@ -379,8 +381,12 @@ train⠀platform,⠀waving, <preset:composition></swarm-image>`,
       const target = taggedMessages.find((message) => message.id === messageId)
       assert.ok(target)
       await new Promise((resolve) => setTimeout(resolve, 1))
+      assertTagPatchSupported(spindle.host, patch)
+      if(patch.expectedSource?.swipes&&JSON.stringify(patch.expectedSource.swipes)!==JSON.stringify(target.swipes||[]))throw Error("MESSAGE_SOURCE_CHANGED")
+      if(patch.expectedSource?.content!==undefined&&patch.expectedSource.content!==target.content)throw Error("MESSAGE_SOURCE_CHANGED")
       if (patch.content !== undefined) target.content = patch.content
       if (patch.swipes !== undefined) { target.swipes = [...patch.swipes]; target.content = target.swipes[target.swipe_id] }
+      if(patch.metadata_patch)target.metadata={...target.metadata,...patch.metadata_patch}
       if (patch.metadata !== undefined) target.metadata = patch.metadata
     },
   },
@@ -862,10 +868,43 @@ async function request(type, extra = {}) {
   return response.payload
 }
 
+// Verify the notice RPC is registered in the compiled worker and is idempotent.
+{
+  const first=await request('get_studio_update_notice');
+  assert.equal(first.data.lastSeenUpdateNotice,'');
+  const ack=await request('ack_studio_update_notice',{revision:first.data.revision});
+  assert.equal(ack.data.lastSeenUpdateNotice,first.data.revision);
+  assert.deepEqual((await request('ack_studio_update_notice',{revision:first.data.revision})).data,ack.data);
+}
+
 async function readTimingCapture() {
   const snapshot = (await request("read_studio_diagnostics")).data
   const prefix = "[Swarm Studio timing] "
   return snapshot.lines.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)))
+}
+
+// Exercise the compiled Academy RPC through the actual worker handler. The
+// shared historical mock defaults to one account; give this contract explicit
+// user-scoped storage and verify that payload userId cannot spoof the caller.
+{
+  const storage=spindle.userStorage, prefs=new Map(), previousGet=storage.getJson, previousSet=storage.setJson;let writes=0;
+  storage.getJson=async(path,options={})=>{assert.ok(options.userId);return structuredClone(prefs.get(options.userId+':'+path)??options.fallback)};
+  storage.setJson=async(path,value,options={})=>{writes++;assert.ok(options.userId);if(options.userId==='academy-reject')throw new Error('fixture preference write rejected');await new Promise(r=>setTimeout(r,2));prefs.set(options.userId+':'+path,structuredClone(value))};
+  let n=0;const rpc=async(type,extra={},userId='academy-a')=>{const requestId=`academy-contract-${++n}`;await frontendHandler({type,requestId,...extra},userId===null?undefined:userId);return sent.findLast(e=>e.payload.requestId===requestId)};
+  try{
+    assert.deepEqual((await rpc('get_academy_preferences')).payload.data,{dismissed:false,completed:[]});
+    await Promise.all([rpc('set_academy_preferences',{completedLesson:'edit'}),rpc('set_academy_preferences',{dismissed:true}),rpc('set_academy_preferences',{completedLesson:'theater'})]);
+    const a=await rpc('get_academy_preferences');assert.deepEqual(a.payload.data,{dismissed:true,completed:['edit','theater']});assert.equal(a.userId,'academy-a');const count=writes;await rpc('set_academy_preferences',{completedLesson:'edit'});assert.equal(writes,count,'replaying completion must not write storage again');await rpc('set_academy_preferences',{completedLesson:'theater-controls'});assert.equal(writes,count+1);assert.ok((await rpc('get_academy_preferences')).payload.data.completed.includes('theater-controls'));
+    const other=await rpc('get_academy_preferences',{userId:'academy-a'},'academy-b');assert.deepEqual(other.payload.data,{dismissed:false,completed:[]});assert.equal(other.userId,'academy-b');
+    assert.equal((await rpc('set_academy_preferences',{completedLesson:'not-a-lesson'})).payload.type,'studio_error');
+    assert.equal((await rpc('set_academy_preferences',{dismissed:true},'academy-reject')).payload.type,'studio_error');
+    assert.deepEqual((await rpc('get_academy_preferences',{},'academy-reject')).payload.data,{dismissed:false,completed:[]});
+    const first=await rpc('academy_document_chunk',{document:'studio',offset:0});assert.equal(first.userId,'academy-a');assert.equal(first.payload.data.chunk.length,96*1024);assert.ok(first.payload.data.total>first.payload.data.chunk.length);
+    for(const offset of [-1,1,1.5,Infinity,first.payload.data.total])assert.equal((await rpc('academy_document_chunk',{document:'studio',offset})).payload.type,'studio_error');
+    assert.equal((await rpc('academy_document_chunk',{document:'unknown',offset:0})).payload.type,'studio_error');
+    assert.notEqual((await rpc('academy_document_chunk',{document:'studio',offset:0},null))?.payload.type,'academy_result');
+    console.log('Academy RPC: account isolation, concurrent preference writes, rejected writes and chunk bounds passed');
+  }finally{storage.getJson=previousGet;storage.setJson=previousSet;}
 }
 
 const bootstrap = await request("bootstrap")
@@ -1428,7 +1467,7 @@ const taggedReconciliation = sent.find((entry) =>
 )
 assert.equal(taggedReconciliation.payload.data.chatId, "chat-1")
 assert.equal(taggedReconciliation.payload.data.messageId, taggedMessage.id)
-assert.match(taggedReconciliation.payload.data.content, /data-swarm-studio-job-id=/)
+assert.equal(taggedReconciliation.payload.data.content, undefined, "Native MESSAGE_EDITED is the content authority")
 assert.match(taggedMessage.content, /<img src="\/api\/v1\/image-gen\/results\/image-tag-1"/)
 assert.match(taggedMessage.content, /data-swarm-studio-slot="post"/)
 assert.match(taggedMessage.content, /data-swarm-studio-fit="cover"/)
@@ -2042,7 +2081,7 @@ assert.match(source, /spindle\.connections\.list\(userId\)/)
 assert.match(source, /spindle\.generate\.quiet\(/)
 assert.match(source, /config\.parserModel \? \{ model: config\.parserModel \}/)
 assert.match(source, /spindle\.on\("GENERATION_ENDED"/)
-assert.match(source, /const legacy = !attrs\.request/)
+assert.match(source, /!tag\.attrs\.request/)
 
 const parserModels = await request("list_parser_models", { connectionId: "text-1" })
 assert.equal(parserModels.data.connectionId, "text-1")
@@ -2692,7 +2731,7 @@ assert.ok(raceMessage.swipes[1].includes(raceB.imageUrl)&&raceMessage.swipes[1].
 assert.equal(raceMessage.metadata.swarm_studio_tagged_images.length,2)
 assert.equal(raceMessage.metadata.keep,'yes')
 assert.ok(raceJobs().every(j=>j.messageId===raceMessage.id&&j.swipeId===1))
-assert.ok(sent.some(e=>e.payload.type==='tagged_message_reconciled'&&e.payload.data.messageId===raceMessage.id&&e.payload.data.previousContent===raceContent))
+assert.ok(sent.some(e=>e.payload.type==='tagged_message_reconciled'&&e.payload.data.messageId===raceMessage.id&&e.payload.data.previousContent===undefined))
 await submitUrl(raceMessage,raceTagA,{force:false,generationId:gRace,swipeId:1})
 assert.equal(swipeSequence,raceStart+2,'Native interceptor replay cannot launch a third image')
 // Terminal proof can arrive before the queued job is persisted at all.
@@ -2839,7 +2878,7 @@ assert.equal(userFiles.get('tagged-image-jobs.json').filter(j=>j.generationId===
   assert.equal(job.status,'ready');assert.equal(job.inserted,true);assert.equal(job.error,'');assert.equal(swipeSequence,before+2)
   assert.match(msg2.content,/data-swarm-studio-image="true"/)
   const publication=sent.filter(e=>e.payload.type==='tagged_generation_result'&&e.payload.clientJobId===job.clientJobId).at(-1).payload.data
-  assert.equal(publication.result.imageId,job.imageId);assert.equal(publication.record,null);assert.equal(publication.outputs,undefined)
+  assert.equal(publication.result.imageId,job.imageId);assert.equal(publication.record.imageId,job.imageId,"Measured snapshot survives failed optional history");assert.equal(publication.outputs,undefined)
  } finally {spindle.images.list=savedList;spindle.userStorage.setJson=savedSet}
 }
 // The full persisted reply can differ by harmless transport formatting only.
@@ -3040,10 +3079,28 @@ console.log("upscale graph, draft/final round trip and swipe-safe completion: ok
     if(input.parameters.referenceImages?.length){entered.resolve();await release.promise;if(failure)throw Error('Fixture upscale failed');return {imageId:finalId,imageUrl:'/api/v1/image-gen/results/'+finalId}}
     return {imageId:draftId,imageUrl:'/api/v1/image-gen/results/'+draftId}
    }
+   const originalHistorySet=spindle.userStorage.setJson
+   if (!failure) spindle.userStorage.setJson=async function(path,...args) {
+    if(path==='generation-records.json') throw Error('Fixture optional draft history unavailable')
+    return originalHistorySet.call(this,path,...args)
+   }
    const running=submitUrl(msg,raw,{force:false})
    try {
     await bounded(entered.promise)
+    spindle.userStorage.setJson=originalHistorySet
+    if (!failure) console.log('Auto-finalize starts despite failed optional draft history: PASS')
     assert.ok(msg.content.includes(draftId),'The draft is mounted before upscale finishes')
+    // A still-running image operation must never gate existing/new expressions.
+    const expressionSource='Before <swarm-cast=Mina-joy>Existing expression.</swarm-cast> '+
+      '<swarm-cast=Mina-neutral>New expression.</swarm-cast> after.'
+    for (let pass=0;pass<3;pass++) {
+      const transformed=castRenderProcessor({origin:'render',content:expressionSource,isUser:false,extra:{role:'assistant'}})
+      assert.equal(typeof transformed?.then,'undefined','Expression projection stays synchronous during image work')
+      assert.equal((transformed.content.match(/data-ss-cast-slot="1"/g)||[]).length,2)
+      assert.doesNotMatch(transformed.content,/<swarm-cast=/)
+      assert.match(transformed.content,/Existing expression/);assert.match(transformed.content,/New expression/)
+    }
+
     const attached=userFiles.get('tagged-image-jobs.json').find(j=>j.messageId===msg.id&&j.inserted&&j.imageId===draftId)
     assert.ok(attached)
     // Local Edit can load an owned committed draft while its automatic derivative
@@ -3058,7 +3115,7 @@ console.log("upscale graph, draft/final round trip and swipe-safe completion: ok
     await assert.rejects(()=>request('select_inline_variant',{jobId:attached.id,imageId:draftId,action:'replace',replacementId:'other'}),/render in progress/)
     assert.equal(calls,failure?4:2)
     console.log('Inline Edit source during auto-finalize: owned draft reads only, mutation remains blocked')
-   } finally {release.resolve()}
+   } finally {spindle.userStorage.setJson=originalHistorySet;release.resolve()}
    const job=await bounded(running)
    assert.equal(job.status,'ready');assert.equal(job.inserted,true);assert.equal(job.imageId,failure?draftId:finalId)
    assert.ok(msg.content.includes(failure?draftId:finalId));assert.deepEqual(deletes,failure?[]:[draftId]);assert.equal(job.draftImage,undefined)
@@ -3592,6 +3649,13 @@ console.log('Cast wardrobes: scoped render and reference dispatch, managed folde
   const escapedResult=await castRenderProcessor({origin:'render',content:escapedPacket,isUser:false,extra:{role:'assistant'}})
   assert.match(escapedResult.content,/data-ss-cast-slot="1"/)
   assert.equal(await castRenderProcessor({origin:'render',content:escapedResult.content,isUser:false,extra:{role:'assistant'}}),undefined)
+  const nestedRaw='Before <swarm-cast=Mina-joy>Outer <swarm-cast=Mina-joy>"Owned."</swarm-cast> prose.</swarm-cast> after.'
+  const nestedResult=await castRenderProcessor({origin:'render',content:nestedRaw,isUser:false,extra:{role:'assistant'}})
+  assert.equal((nestedResult.content.match(/data-ss-cast-slot="1"/g)||[]).length,1)
+  assert.doesNotMatch(nestedResult.content,/<\/?swarm-cast[=>]/i)
+  assert.ok(nestedResult.content.startsWith('Before Outer ')&&nestedResult.content.endsWith(' prose. after.'))
+  const emptyResult=await castRenderProcessor({origin:'render',content:'<swarm-cast=Mina-joy>" "</swarm-cast>"Unowned."',isUser:false})
+  assert.equal(emptyResult.content,'"Unowned."','Do not manufacture a card or claim adjacent dialogue')
   const stageRaw='<font⠀color="#599ce3">"Earlier dialogue."</font>\n\n⠀[[scene:⠀izakaya-booth]]\n[[lighting: golden-hour]]\n\n'+packet
   const stageRender=await castRenderProcessor({origin:'render',content:stageRaw,isUser:false,extra:{role:'assistant'}})
   assert.equal((stageRender.content.match(/data-ss-stage-cue=/g)||[]).length,2,'Real backend render hook must consume braille-spaced consecutive directions')
@@ -4127,14 +4191,18 @@ console.log('Quick access PASS: targeted binding, saved/current stack, persona, 
     assert.ok(inherited.recipe.width>inherited.recipe.height)
     const draft=(settings={})=>request('generate_cast_background',{groupId:other,key:'manual-review',name:'Review me',prompt:'Empty restaurant',review:true,settings})
     const review=async()=>{await wait(()=>sent.some(x=>x.payload.type==='cast_background_job'&&x.payload.data.key==='manual-review'&&x.payload.data.status==='review'),'No manual review');return (await request('list_cast_background_jobs')).data.find(x=>x.groupId===other&&x.key==='manual-review')}
-    const approve=(candidateId,action)=>request('review_cast_background',{groupId:other,key:'manual-review',candidateId,action})
+    const approve=(candidateId,action)=>request('review_cast_background',{groupId:other,key:'manual-review',candidateId,action,compactResult:action==='veto'})
     const backgrounds=()=>read().groups.find(g=>g.id===other).backgrounds
     await draft({recipe:{width:768,height:512,steps:43,cfg:3.2,sampler:'euler',scheduler:'normal'},checkpoint:'manual-anima.safetensors',seed:123,negative:'no clutter',aspect:'16:9'})
     let candidate=await review();assert.equal(candidate.status,'review');assert.ok(candidate.candidateId)
     assert.equal(inputs.at(-1).model,'manual-anima.safetensors');assert.equal(inputs.at(-1).parameters.width,768);assert.equal(inputs.at(-1).parameters.height,512);assert.equal(inputs.at(-1).parameters.steps,43);assert.equal(inputs.at(-1).parameters.cfgScale,3.2);assert.equal(inputs.at(-1).parameters.seed,123);assert.match(inputs.at(-1).negativePrompt,/no clutter/);assert.equal(inputs.at(-1).parameters.loras,undefined)
     assert.ok(!backgrounds().some(bg=>bg.key==='manual-review'));assert.ok(!assets().imageIds.includes(candidate.imageId));assert.equal((await draft()).data.status,'review')
     const oldCandidate=candidate.candidateId,rejectedImage=candidate.imageId
-    await approve(oldCandidate,'veto');assert.ok(!assets().imageIds.includes(rejectedImage));assert.ok(owned.has(rejectedImage));assert.ok(!backgrounds().some(bg=>bg.key==='manual-review'))
+    const savedGet=spindle.userStorage.getJson,savedSet=spindle.userStorage.setJson
+    let vetoResult
+    try{spindle.userStorage.getJson=async()=>{throw new Error('Veto must not read storage')};spindle.userStorage.setJson=async()=>{throw new Error('Veto must not write storage')};vetoResult=await approve(oldCandidate,'veto')}
+    finally{spindle.userStorage.getJson=savedGet;spindle.userStorage.setJson=savedSet}
+    assert.equal(vetoResult.data.library,undefined);assert.equal(vetoResult.data.job.candidateId,oldCandidate);assert.equal(vetoResult.data.job.status,'discarded');assert.equal(sent.findLast(x=>x.payload.type==='cast_background_job'&&x.payload.data.candidateId===oldCandidate).payload.requestId,vetoResult.requestId);assert.ok(!assets().imageIds.includes(rejectedImage));assert.ok(owned.has(rejectedImage));assert.ok(!backgrounds().some(bg=>bg.key==='manual-review'))
     await draft();await wait(()=>sent.filter(x=>x.payload.type==='cast_background_job'&&x.payload.data.key==='manual-review'&&x.payload.data.status==='review').length===2,'Retry did not finish');candidate=await review();assert.notEqual(candidate.candidateId,oldCandidate)
     assert.equal(inputs.at(-1).parameters.steps,28);assert.equal(inputs.at(-1).parameters.seed,-1)
     await assert.rejects(()=>approve(oldCandidate,'accept'),/no longer awaiting review/)
@@ -4150,6 +4218,31 @@ console.log('Quick access PASS: targeted binding, saved/current stack, persona, 
     assert.equal(inputs.at(-1).parameters.steps,28);assert.deepEqual(inputs.at(-1).parameters.loras,['environment.safetensors']);assert.deepEqual(inputs.at(-1).parameters.loraWeights,[.7])
     const held=(await request('list_cast_background_jobs')).data.filter(x=>['manual-hold','manual-snapshot'].includes(x.key));assert.equal(held.length,2)
     for(const job of held)await request('review_cast_background',{groupId:other,key:job.key,candidateId:job.candidateId,action:'veto'})
+
+    // Stop the queued and running manual attempts through the actual RPC.
+    const listJobs=async()=>(await request('list_cast_background_jobs')).data
+    hold=new Promise(resolve=>{release=resolve});const stopStart=inputs.length
+    const newManual=key=>request('generate_cast_background',{groupId:other,key,name:key,prompt:'Empty room',review:true,settings:{}})
+    await newManual('stop-running');await wait(()=>inputs.length===stopStart+1,'Stop test did not start')
+    await request('generate_cast_background',{groupId:other,key:'stop-queued',name:'Stop queued',prompt:'Empty room',review:true,settings:{}})
+    const activeStop=(await listJobs()).find(j=>j.key==='stop-running'),queuedStop=(await listJobs()).find(j=>j.key==='stop-queued')
+    const stopArgs=j=>({groupId:other,key:j.key,runId:j.runId})
+    await frontendHandler({type:'stop_cast_background',requestId:'foreign-stop',...stopArgs(activeStop)},'user-2');assert.equal(sent.findLast(x=>x.payload.requestId==='foreign-stop').payload.type,'studio_error')
+    await assert.rejects(()=>request('stop_cast_background',{...stopArgs(activeStop),runId:'stale'}),/no longer stoppable/)
+    assert.equal(queuedStop.stoppable,true);const queuedReply=await request('stop_cast_background',stopArgs(queuedStop));assert.equal(queuedReply.data.job.runId,queuedStop.runId);assert.equal(queuedReply.data.job.status,'discarded');assert.ok(!(await listJobs()).some(j=>j.key==='stop-queued'))
+    await request('stop_cast_background',stopArgs(activeStop));assert.ok(!(await listJobs()).some(j=>j.key==='stop-running'));assert.ok(inputs.at(-1).signal.aborted)
+    release();hold=null;await delay(50);assert.equal(inputs.length,stopStart+1);assert.ok(!job('stop-running','review'));assert.ok(!job('stop-queued','generating'))
+    await newManual('stop-running');await wait(()=>job('stop-running','review'),'Stopped key did not restart');const restarted=(await listJobs()).find(j=>j.key==='stop-running');assert.notEqual(restarted.runId,activeStop.runId)
+    await request('review_cast_background',{groupId:other,key:restarted.key,candidateId:restarted.candidateId,action:'veto'})
+
+    // Remove only the exact selected reference, not artwork, folders or other scenes.
+    const disposable={key:'remove-me',name:'Remove me',id:backgrounds()[0].id,aliases:[]}
+    await request('save_cast_library',{library:{...read(),groups:read().groups.map(g=>g.id===other?{...g,backgrounds:[...g.backgrounds,disposable],defaultBackground:disposable.key}:g)}})
+    const stored=backgrounds().find(b=>b.key===disposable.key),args={groupId:other,key:stored.key,expected:JSON.stringify(stored)}
+    await assert.rejects(()=>request('remove_cast_background',{...args,expected:'{}'}),/scene changed/)
+    try{spindle.userStorage.setJson=async function(path,value,options){await savedSet.call(this,path,value,options);if(path==='cast-library.json')throw new Error('Storage acknowledgement lost after commit')};await request('remove_cast_background',args)}finally{spindle.userStorage.setJson=savedSet}
+    assert.ok(!backgrounds().some(b=>b.key===stored.key));assert.equal(read().groups.find(g=>g.id===other).defaultBackground,'');assert.ok(owned.has(stored.id));assert.ok(assets().imageIds.includes(stored.id))
+    await request('remove_cast_background',args);assert.ok(backgrounds().some(b=>b.key==='manual-review'));console.log('Background controls PASS: compact veto without storage, correlated terminal event, queued/running stop, stale/account isolation, late provider suppression, restart, scoped reference removal and lost storage acknowledgement')
 
     // Variant generation uses the original owned source, never the previous derivative.
     const base=backgrounds().find(b=>b.key==='manual-review'),png=new Uint8Array(await readFile(new URL('./fixtures/cast-portrait.png',import.meta.url))),reads=[]
@@ -4170,6 +4263,8 @@ console.log('Quick access PASS: targeted binding, saved/current stack, persona, 
     await variantDraft('night-accepted');await wait(()=>job('night-accepted','review'),'No new variant candidate');night=await getCandidate('night-accepted');await vote(night,'accept')
     assert.equal(backgrounds().find(b=>b.key===base.key).variants.moonlight,night.imageId);assert.ok(assets().imageIds.includes(night.imageId));assert.ok(!backgrounds().some(b=>b.key==='night-accepted'))
     const record=userFiles.get('studio-assets-v1.json').find(a=>a.imageId===night.imageId);assert.equal(record.metadata.studio_background_variant,'moonlight');assert.equal(record.metadata.studio_background_key,base.key)
+    const sceneWithNight=structuredClone(backgrounds().find(b=>b.key===base.key));await request('remove_cast_background',{groupId:other,key:base.key,expected:JSON.stringify(sceneWithNight),condition:'moonlight'});assert.equal(backgrounds().find(b=>b.key===base.key).id,base.id);assert.equal(backgrounds().find(b=>b.key===base.key).variants,undefined);assert.ok(assets().imageIds.includes(night.imageId));assert.ok(owned.has(night.imageId))
+    await request('save_cast_library',{library:{...read(),groups:read().groups.map(g=>g.id===other?{...g,backgrounds:g.backgrounds.map(b=>b.key===base.key?sceneWithNight:b)}:g)}})
     await variantDraft('night-stale',{...variant,expectedId:night.imageId});await wait(()=>job('night-stale','review'),'No replacement candidate');const staleVariant=await getCandidate('night-stale')
     const current=(await request('load_cast_library')).data;const {chatId,characterId,backgroundJobs,...rawLibrary}=current;const target=rawLibrary.groups.find(g=>g.id===other).backgrounds.find(b=>b.key===base.key);target.variants={moonlight:base.id};await request('save_cast_library',{library:rawLibrary});
     await assert.rejects(()=>vote(staleVariant,'accept'),/source location or variant changed/);await vote(staleVariant,'veto');assert.ok(!assets().imageIds.includes(staleVariant.imageId))
@@ -4827,10 +4922,10 @@ console.log('Stage Direction backend PASS: independent narration backgrounds, sc
     const sequence=forAttempt(id).map(e=>e.action)
     for(const action of ['manual-prepare-start','manual-prepare-complete','metadata-start','metadata-ready','provider-dispatch','provider-stream-open','provider-first-event','provider-first-progress','provider-first-preview','provider-summary','swarm-reported-timing','manual-result-published'])assert.ok(sequence.includes(action),action)
     assert.ok(sequence.indexOf('provider-summary')<sequence.indexOf('manual-result-published'))
-    assert.equal(sent.filter(e=>e.payload.clientJobId===id&&e.payload.type==='generation_progress').length,4,'Diagnostics must not suppress or add progress messages')
+    assert.equal(sent.filter(e=>e.payload.clientJobId===id&&e.payload.type==='generation_progress').length,3,'Raw timing retains every event; duplicate preview transport is coalesced')
     const originalHost=spindle.host
     try {
-      spindle.host={capabilities:{'image-gen-stream-trace-v1':1}}
+      spindle.host={capabilities:{...tagHostCapabilities,'image-gen-stream-trace-v1':1}}
       spindle.imageGen.generateStream=async function*(input){
         assert.equal(input.includeTrace,true)
         yield {type:'status',step:23,totalSteps:25}
@@ -5090,4 +5185,36 @@ console.log('WebP delivery PASS: account preference, owned native reads, real en
   userFiles.delete('cast-library.json');assert.equal((await inventory())['usage-current'],'unchecked');assert.deepEqual(deletions,['usage-old','usage-middle']);
   console.log('Expression asset usage PASS: permanent lineage, native source, hidden/archived/stashed use, stale scope, explicit original removal, favorites, other bindings, unowned/missing provenance');
  }finally{userFiles.clear();for(const [k,v] of saved)userFiles.set(k,v);spindle.images.list=oldList;spindle.images.get=oldGet;spindle.images.delete=oldDelete;spindle.userStorage.getJson=oldStorageGet}
+}
+// Real compiled frontend-message entry points with controlled installed-node schemas.
+{
+ const schemas=JSON.parse(await readFile(new URL('./fixtures/reference-node-schemas.json',import.meta.url),'utf8'))
+ const saved={cors:spindle.cors,get:spindle.images.get,read:spindle.images.readBinary,stream:spindle.imageGen.generateStream,folders:structuredClone(userFiles.get('output-folders.json'))}
+ const captured=[]
+ userFiles.set('output-folders.json',[{...customCharacterVisuals.data.characterFolder,id:'adapter-fixture-folder',binding:{...customCharacterVisuals.data.characterFolder.binding,characterId:'adapter-character'}},...(saved.folders||[])])
+ spindle.cors=async function(url,options={}){
+  if(url.includes('/ComfyBackendDirect/object_info/')){const name=decodeURIComponent(url.split('/').pop());return {status:200,body:JSON.stringify({[name]:schemas[name]||{}})}}
+  if(url.endsWith('/API/DescribeModel')){const name=JSON.parse(options.body).modelName;return {status:200,body:JSON.stringify({model:{name,architecture:name.includes('anima')?'anima-v1/base':'krea2'}})}}
+  return saved.cors.call(this,url,options)
+ }
+ spindle.images.get=async(id,opts)=>id==='adapter-ref'?{id,mime_type:'image/png',url:'/api/v1/images/'+id}:saved.get(id,opts)
+ spindle.images.readBinary=async(id,...args)=>id==='adapter-ref'?new Uint8Array([1,2,3]):saved.read(id,...args)
+ spindle.imageGen.generateStream=async function*(input){
+  assert.equal(input.userId,'user-1');assert.ok(input.parameters.referenceImages[0].data)
+  assert.equal(input.parameters.referenceAdapter,undefined,'Extension-only fields do not leak into host provider parameters')
+  const nodes=JSON.parse(JSON.parse(input.parameters.rawRequestOverride).comfyworkflowraw);captured.push(nodes)
+  const id='adapter-output-'+captured.length;return {imageId:id,imageUrl:'/api/v1/images/'+id}
+ }
+ try {
+  for(const method of ['anima-ipadapter','krea-identity','krea-reid','krea-reference']){
+   const model=method.startsWith('anima')?'anima.safetensors':'krea2_turbo.safetensors'
+   await request('generate',{manualAnimaReference:{id:'adapter-ref'},input:{connection_id:'swarm-1',model,prompt:'Portrait in a new scene',studioSurface:'main_studio',clientJobId:'manual-'+method,parameters:{width:768,height:1024,steps:20,cfgScale:4,referenceAdapter:method}}})
+   await request('render_folder_expression',{folderId:'character:adapter-character',connectionId:'swarm-1',model,renderOverrides:{checkpoint:model,stack:[]},direction:'A delighted smile',family:method,referenceId:'adapter-ref'})
+  }
+  assert.equal(captured.length,8,'All four methods dispatch through main Generate and Expression Studio')
+  delete schemas.AnimaIPAdapterApply
+  await assert.rejects(()=>request('generate',{manualAnimaReference:{id:'adapter-ref'},input:{connection_id:'swarm-1',model:'anima.safetensors',prompt:'missing node',studioSurface:'main_studio',clientJobId:'missing-adapter',parameters:{referenceAdapter:'anima-ipadapter'}}}),/Install.*AnimaIPAdapterApply/)
+  assert.equal(captured.length,8,'Missing nodes fail before provider dispatch')
+ }finally{spindle.cors=saved.cors;spindle.images.get=saved.get;spindle.images.readBinary=saved.read;spindle.imageGen.generateStream=saved.stream;userFiles.set('output-folders.json',saved.folders)}
+ console.log('Reference adapters PASS: compiled Generate + expressions for Anima IP, Krea Identity V2, ReID and V11; missing nodes never dispatch')
 }

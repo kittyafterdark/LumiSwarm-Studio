@@ -59,7 +59,7 @@ const styleSource = await readFile(new URL('../src/studio/styles.ts',import.meta
 const setup = await readFile(new URL('../src/host/setup.ts',import.meta.url),'utf8')
 assert.match(styleSource,/const STYLES = `/)
 assert.match(styleSource,/const STUDIO_V3_STYLES = ""/)
-assert.match(setup,/ctx\.dom\.addStyle\(STYLES\s*\+\s*"\\n"\s*\+\s*CAST_PRESENTATION_CSS\)/)
+assert.match(setup,/ctx\.dom\.addStyle\(STYLES\s*\+\s*"\\n"\s*\+\s*CAST_PRESENTATION_CSS\s*\+\s*"\\n"\s*\+\s*ACADEMY_STYLE\s*\+\s*"\\n"\s*\+\s*UPDATE_NOTICE_STYLE\)/)
 assert.doesNotMatch(setup,/STYLES\s*\+\s*STUDIO_V3_STYLES/)
 assert.doesNotMatch(styleSource,/\.ss-tune-orientation-display span \{/)
 // Restoring the library's missing folder/selection/visual components adds real

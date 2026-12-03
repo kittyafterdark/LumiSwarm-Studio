@@ -177,7 +177,8 @@ function openCharacterExpressions(
   const close = action("Close", () => void closeDialog())
   const header = element("header", "ss-expression-header")
   const headerCopy = element("div", "ss-expression-header-copy")
-  headerCopy.append(element("small", "", (options.cast ? "Cast  /  " : "Output library  /  ") + options.folder.name), heading)
+  const headingRow=element("div","ss-academy-title-row");headingRow.append(heading);headingRow.insertAdjacentHTML("beforeend",academyGuideMarkup("expressions"))
+  headerCopy.append(element("small", "", (options.cast ? "Cast  /  " : "Output library  /  ") + options.folder.name), headingRow)
   heading.textContent = "Expression Studio"
   const headerIdentity = element("div", "ss-expression-identity")
   const mark = element("span", "ss-expression-mark", "✦")
@@ -250,13 +251,15 @@ function openCharacterExpressions(
   referenceField.append(element("span", "", "Reference output"), chooseReference, clearReference)
   setReference(reference)
   const method = select([])
+  method.setAttribute("aria-label","Reference method")
   const syncMethods = (initial = false) => {
     const family = effectiveFamily(), previous=method.value
-    const adapter = family === "anima" ? "Anima Ref Adapter" : family === "illustrious" ? "IPAdapter PLUS" : ""
-    method.replaceChildren(...(adapter ? [new Option(adapter,family)] : []),new Option("Prompt only",""))
-    method.value = initial && !options.cast?.recipe && adapter ? family : previous===family&&adapter ? previous : ""
+    const adapters=referenceAdapterOptions(family)
+    method.replaceChildren(...adapters.map(adapter=>new Option(adapter.label,adapter.id)),new Option("Prompt only",""))
+    method.value=initial&&!options.cast?.recipe&&adapters.length?adapters[0].id:adapters.some(adapter=>adapter.id===previous)?previous:""
   }
   syncMethods(true)
+  let referenceSettings=cleanReferenceSettings(options.cast?.member.settings?.workshop?.reference)
   const storedMethod=options.cast?.member.settings?.workshop?.method
   if(storedMethod!==undefined&&[...method.options].some(option=>option.value===storedMethod))method.value=storedMethod
   const enhanceFactor = select([["2", "2×"], ["1", "1× · Same size"], ["3", "3×"], ["4", "4×"]])
@@ -460,7 +463,7 @@ function openCharacterExpressions(
   footerCopy.append(saveStatus)
 
   const getSettings = ():StudioExpressionSet => ({
-    ...(options.cast?{workshop:cleanExpressionWorkshop({overrides:renderOverrides,method:method.value})}:{}),
+    ...(options.cast||method.value.includes("-")?{workshop:cleanExpressionWorkshop({overrides:renderOverrides,method:method.value,reference:referenceSettings})}:{}),
     generation: { ...generation, recipe: { ...generation.recipe } },
     selected: rows.filter(row => row.selected).map(row => row.label.toLowerCase()),
     slots: rows.map(({ label, direction, bankId }) => ({ label, direction, ...(bankId ? { bankId } : {}) })),
@@ -971,7 +974,7 @@ function openCharacterExpressions(
     identity.append(action("Restore inherited appearance",()=>{delete renderOverrides.identity;delete renderOverrides.outfit;delete renderOverrides.identityNegative;[inheritedIdentity,inheritedOutfit,inheritedNegative].forEach((value,index)=>identityInputs[index].value=value)}))
     const modelSection=section("02 / Rendering","Checkpoint & canvas","Choose the checkpoint for this workshop. Reference adapters follow the selected model family.")
     const checkpoint=select([["",options.model?`Inherit · ${options.model}`:"Inherit checkpoint"],...[...new Set([...(renderOverrides.checkpoint?[renderOverrides.checkpoint]:[]),...(options.checkpoints||[]).map(item=>item.name)])].map(name=>[name,options.checkpoints?.find(item=>item.name===name)?.title||name] as [string,string])]);checkpoint.value=renderOverrides.checkpoint||""
-    checkpoint.addEventListener("change",()=>{if(checkpoint.value)renderOverrides.checkpoint=checkpoint.value;else delete renderOverrides.checkpoint;syncMethods()})
+    checkpoint.addEventListener("change",()=>{if(checkpoint.value)renderOverrides.checkpoint=checkpoint.value;else delete renderOverrides.checkpoint;syncMethods();renderSettings()})
     modelSection.append(fields("Checkpoint",checkpoint))
     const loraSection=section("03 / LoRAs","Expression stack","Copy a saved stack, add installed LoRAs, or edit the inherited stack. Changes only affect this workshop.")
     const stackSource=select([["","Copy a saved stack…"],...(options.stacks||[]).map(item=>[item.id,item.name] as [string,string])]);
@@ -1056,6 +1059,28 @@ function openCharacterExpressions(
     renderFields.append(parameters)
     // Keep canvas and sampling together while separating identity and stack.
     modelSection.append(renderCanvasSettings(),renderFields)
+    if(method.value&&method.value!=="anima"&&method.value!=="illustrious"){
+      const referenceFields=element("div","ss-expression-render-fields")
+      if(method.value!=="krea-reference"){
+        const input=element("input","ss-input");input.value=referenceSettings.referenceAdapterModel||"";input.placeholder="Auto · one matching installed file";input.maxLength=500
+        input.addEventListener("change",()=>{referenceSettings.referenceAdapterModel=input.value.trim();saveSet()})
+        referenceFields.append(fields("Adapter weights · installed filename",input))
+      }
+      const encoder=element("input","ss-input");encoder.value=referenceSettings.referenceTextEncoder||"";encoder.placeholder="Auto · one matching text encoder";encoder.maxLength=500
+      encoder.addEventListener("change",()=>{referenceSettings.referenceTextEncoder=encoder.value.trim();saveSet()})
+      referenceFields.append(fields("Reference text encoder",encoder))
+      if(method.value!=="krea-reid"){
+        const input=element("input","ss-input");input.type="number";input.min="0";input.max=method.value==="krea-identity"?"10":method.value==="anima-ipadapter"?"2":"3";input.step="0.05"
+        input.value=String(referenceSettings.referenceStrength??REFERENCE_ADAPTERS.find(adapter=>adapter.id===method.value)?.strength??1)
+        input.addEventListener("change",()=>{if(input.reportValidity()&&Number.isFinite(input.valueAsNumber)){referenceSettings.referenceStrength=input.valueAsNumber;saveSet()}})
+        referenceFields.append(fields("Reference strength",input))
+      }
+      if(method.value==="krea-reference"){
+        const purpose=select([["keep the same subject","Keep the same subject"],["suggest the visual style","Visual style"],["copy pose and layout","Pose and layout"],["balanced","Balanced"]]);purpose.value=referenceSettings.referencePurpose||"keep the same subject"
+        purpose.addEventListener("change",()=>{referenceSettings.referencePurpose=purpose.value;saveSet()});referenceFields.append(fields("Use reference for",purpose))
+      }
+      modelSection.append(element("p","ss-muted",method.value==="krea-reid"?"ReID uses one portrait, cached reference attention, 8 steps and CFG 1.":"Reference nodes and matching weights must be installed on the selected backend."),referenceFields)
+    }
     const sections = [["Character",identity],["Rendering",modelSection],["LoRAs",loraSection],["Style",promptSection]] as const
     const navigation=element("nav","ss-expression-settings-nav")
     navigation.setAttribute("aria-label","Generation settings sections")
@@ -1337,7 +1362,7 @@ function openCharacterExpressions(
           }
           const image = stage === 0
             ? await options.request("render_folder_expression", {
-                model: options.model, direction: row.direction, family: method.value, referenceId: method.value ? reference?.id || "" : "", generation, renderOverrides: structuredClone(renderOverrides),
+                model: options.model, direction: row.direction, family: method.value, referenceSettings, referenceId: method.value ? reference?.id || "" : "", generation, renderOverrides: structuredClone(renderOverrides),
               }, progress, signal)
             : await options.request("process_folder_expression", { imageId: row.image?.id,
                 action: stage === 1 ? "enhance" : "remove-background",
@@ -1609,7 +1634,7 @@ function openCharacterExpressions(
         chooseReference.disabled = disabled || !method.value
         clearReference.disabled = disabled || !method.value
       }
-      method.onchange = syncReference
+      method.onchange = () => {syncReference();renderSettings();saveSet()}
       syncReference()
       referenceField.classList.add("ss-expression-config-reference")
       config.append(methodField, element("span", "ss-expression-config-divider"), referenceField, element("span", "ss-expression-config-divider"))
@@ -1989,6 +2014,7 @@ function openCharacterExpressions(
   const useSet = (value: unknown) => {
     if (disposed || !dialog.open) return
     const settings = cleanStudioExpressionSet(value)
+    if(settings.workshop){referenceSettings=cleanReferenceSettings(settings.workshop.reference);if([...method.options].some(option=>option.value===settings.workshop!.method))method.value=settings.workshop.method||""}
     const selected = new Set(settings.selected)
     if (options.cast) for (const label of Object.keys(options.cast.member.images)) {
       if (!settings.slots.some(slot => castExpressionKey(slot.label).toLowerCase() === label)) settings.slots.push({ label, direction: "" })

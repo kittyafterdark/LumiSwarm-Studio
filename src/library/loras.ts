@@ -64,6 +64,7 @@ function inferModelFamily(...values: string[]): ModelFamily {
   const compact = text.replace(/[^a-z0-9]+/g, "")
   if (/\banima\b|\banima1\b/.test(text) || (compact.includes("anima") && !compact.includes("animation"))) return "anima"
   if (/\billustrious\b|\bnoob\s*ai\b|\bwai\s*(?:nsfw|ani|illustrious)\b/.test(text)) return "illustrious"
+  if (/\bkrea\s*2\b/.test(text)) return "krea"
   if (/\bpony\b|\bpdxl\b/.test(text)) return "pony"
   if (/\bflux\b/.test(text)) return "flux"
   if (/\bchroma\b/.test(text)) return "chroma"
@@ -97,6 +98,7 @@ function modelSignalsCompatible(
 
 function familyLabel(family: ModelFamily): string {
   const labels: Record<ModelFamily, string> = {
+    krea: "Krea 2",
     anima: "Anima",
     illustrious: "Illustrious",
     pony: "Pony",

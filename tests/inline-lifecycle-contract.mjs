@@ -118,6 +118,7 @@ const replaySends = sent.length
 replay.handleTag({ chatId: 'chat', messageId: 'message', fullMatch: tagA, content: 'harbor', attrs: { request: 'generate', slot: 'quiet', output: 'url' }, isStreaming: false })
 assert.equal(sent.length, replaySends, 'A replay after its raw tag became a URL reuses the swipe-bound job')
 message = { ...message, content: tagA }
+replay.onSelectionEvent('MESSAGE_EDITED', {chatId:'chat', message})
 replay.onMessage({ type: 'tagged_image_job', data: { ...a, clientJobId: 'attempt-two', status: 'generating', updatedAt: 11 } })
 replay.onMessage({ type: 'tagged_image_job', data: { ...a, clientJobId: 'attempt-two', status: 'failed', error: 'Current attempt failed', updatedAt: 12 } })
 replay.onMessage({ type: 'tagged_image_job', data: { ...a, clientJobId: 'attempt-one', status: 'ready', inserted: true, imageUrl: '/api/v1/images/old', updatedAt: 12 } })
@@ -206,5 +207,25 @@ assert.match(diagnosticDialog.textContent,/Compiler: Anima/)
 diagnostics.destroy()
 assert.equal(document.querySelector('.ss-inline-prompt-diagnostics'),null)
 console.log('Prompt diagnostics: raw and compiled separation, safe text, readonly and disposal: PASS')
+// Old rows outside getRecent retain the full native event's swipe identity.
+const historicalMessage={id:'older-row',chat_id:'chat',content:tagA,swipe_id:1,swipes:[tagA,tagA]}
+const historical=new TaggedImageController({...ctx,messages:{...ctx.messages,getRecent:()=>[],getContent:()=>tagA}},defaultStudioBehavior(),()=>{},()=>false,()=>{})
+historical.onSelectionEvent('MESSAGE_SWIPED',{chatId:'chat',message:historicalMessage})
+assert.equal(historical.isSelected({...a,messageId:'older-row',swipeId:0}),false)
+assert.equal(historical.isSelected({...a,messageId:'older-row',swipeId:1}),true)
+historical.destroy()
+
+// Retained historical jobs must not do DOM work for unrelated rows.
+const scoped=new TaggedImageController(ctx,defaultStudioBehavior(),()=>{},()=>false,()=>{})
+for(let i=0;i<500;i++) scoped.jobs.set(String(i),{...a,id:String(i),messageId:'historical-'+i})
+let refreshes=0
+scoped.refreshJobWidget=()=>refreshes++
+scoped.onSelectionEvent('CHARACTER_MESSAGE_RENDERED',{chatId:'chat',messageId:'unrelated-row'})
+assert.equal(refreshes,0)
+scoped.onSelectionEvent('MESSAGE_EDITED',{chatId:'chat',messageId:'historical-3'})
+assert.equal(refreshes,1)
+scoped.destroy()
+console.log('500 retained jobs: unrelated row does zero widget refreshes; related edit refreshes one: PASS')
+
 dom.window.close()
 console.log('inline lifecycle: swipe/chat scope, stable frame identity, late actions/removal, no stale writes, and touch cancellation: ok')

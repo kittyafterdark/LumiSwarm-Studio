@@ -31,11 +31,17 @@ with sync_playwright() as pw:
         mock.library=t.cleanCastLibrary(data.library);emit({type:'cast_library_changed',library:mock.library});emit({type:'cast_result',requestId:data.requestId,data:mock.library});
       }else if(data.type==='generate_cast_background'){
         if(mock.fail){mock.fail=false;emit({type:'studio_error',requestId:data.requestId,error:'Provider unavailable'});return}
-        if(!data.review)throw new Error('Manual job must require review');mock.jobs=[{groupId:data.groupId,key:data.key,name:data.name,candidateId:'candidate-'+mock.sent.length,status:'queued',step:0,totalSteps:0,variant:data.variant}];emit({type:'cast_result',requestId:data.requestId,data:{status:'queued',backgroundJobs:mock.jobs}})
+        if(!data.review)throw new Error('Manual job must require review');mock.jobs=[{groupId:data.groupId,key:data.key,name:data.name,candidateId:'candidate-'+mock.sent.length,runId:'run-'+mock.sent.length,stoppable:true,status:'queued',step:0,totalSteps:0,variant:data.variant}];emit({type:'cast_result',requestId:data.requestId,data:{status:'queued',backgroundJobs:mock.jobs}})
+      }else if(data.type==='stop_cast_background'){
+        const job=mock.jobs.find(j=>j.key===data.key&&j.groupId===data.groupId&&j.runId===data.runId);if(!job)throw new Error('Missing run');mock.jobs=mock.jobs.filter(j=>j!==job);mock.lastStopped={...job,status:'discarded'};if(!mock.dropStopEvent)emit({type:'cast_background_job',requestId:data.requestId,data:mock.lastStopped});if(mock.dropStopEvent)emit({type:'cast_result',requestId:data.requestId,data:{job:mock.lastStopped}})
       }else if(data.type==='review_cast_background'){
         const job=mock.jobs.find(j=>j.key===data.key&&j.groupId===data.groupId&&j.candidateId===data.candidateId&&j.status==='review');if(!job)throw new Error('Missing review');mock.jobs=[];
         if(data.action==='accept'){if(!mock.folders.length)mock.folders=[{id:'cast-background-assets',name:'Background Assets',imageIds:[],binding:null}];mock.folders[0].imageIds.push(job.imageId);const group=mock.library.groups.find(g=>g.id===job.groupId);if(job.variant){const bg=group.backgrounds.find(b=>b.key===job.variant.sceneKey);bg.variants={...bg.variants,[job.variant.condition]:job.imageId}}else group.backgrounds.push({key:job.key,name:job.name,id:job.imageId,aliases:[]});mock.library=t.cleanCastLibrary(mock.library);emit({type:'cast_library_changed',library:mock.library,backgroundGenerated:true})}
-        emit({type:'cast_background_job',data:{...job,status:data.action==='accept'?'ready':'discarded'}});emit({type:'cast_result',requestId:data.requestId,data:{library:mock.library,backgroundJobs:mock.jobs}})
+        const terminal={...job,status:data.action==='accept'?'ready':'discarded'};
+        if(data.action==='accept'){emit({type:'cast_background_job',data:terminal});emit({type:'cast_result',requestId:data.requestId,data:{library:mock.library,backgroundJobs:mock.jobs}})}
+        else {if(!data.compactResult)throw new Error('Veto must use compact reply');emit({type:'cast_background_job',requestId:data.requestId,data:terminal})} // direct acknowledgement deliberately lost
+      }else if(data.type==='remove_cast_background'){
+        const group=mock.library.groups.find(g=>g.id===data.groupId),scene=group.backgrounds.find(b=>b.key===data.key);if(JSON.stringify(scene)!==data.expected)throw new Error('Stale scene');if(data.condition){delete scene.variants[data.condition];if(!Object.keys(scene.variants).length)delete scene.variants}else{group.backgrounds=group.backgrounds.filter(b=>b.key!==data.key);if(group.defaultBackground===data.key)group.defaultBackground=''}mock.library=t.cleanCastLibrary(mock.library);emit({type:'cast_library_changed',requestId:data.requestId,library:mock.library,backgroundRemoved:true}) // event-only acknowledgement
       }
     })}};
     window.workspace=new t.StudioCastWorkspace(ctx,document.querySelector('#cast'),()=>mock.folders,()=>{},(initial,choose,folderId)=>{mock.picked=folderId;mock.pickError='';const id=mock.nextImage||'background-1';mock.pickPromise=Promise.resolve().then(()=>choose({id,url:'/api/v1/images/'+id})).catch(error=>{mock.pickError=String(error.message||error)})},()=>({checkpoints:[{name:'Anima'},{name:'Other checkpoint'}],samplers:['euler','dpmpp'],schedulers:['normal'],stacks:[{id:'scenic',name:'Scenic details'}],connectionId:'swarm'}),(image,target)=>{mock.edited={image,target}});
@@ -73,7 +79,9 @@ with sync_playwright() as pw:
   assert action('background-accept').evaluate('(e)=>e.getBoundingClientRect().bottom<=innerHeight')
   assert modal.locator('.dialog-footer').evaluate('(e)=>e.scrollWidth<=e.clientWidth+2')
   page.screenshot(path=str(OUT/f'review-{width}.png'))
-  action('background-veto').click();page.wait_for_function('mock.jobs.length===0');page.locator('[form=ss-cast-background-generate]').wait_for()
+  saves_before_veto=page.evaluate('mock.sent.filter(x=>x.type==="save_cast_library").length')
+  action('background-veto').click();page.wait_for_function('mock.jobs.length===0');page.locator('[form=ss-cast-background-generate]').wait_for();page.wait_for_function('!document.querySelector("[form=ss-cast-background-generate]").disabled')
+  assert page.evaluate('mock.sent.filter(x=>x.type==="save_cast_library").length')==saves_before_veto
   assert page.locator('[name=prompt]').input_value()=='Empty library at dusk'
   assert page.locator('[name=steps]').input_value()=='43'
   action('background-reset-settings').click();assert page.locator('[name=steps]').input_value()==''
@@ -138,8 +146,10 @@ with sync_playwright() as pw:
   page.evaluate("mock.nextImage='background-night'")
   action('background-variant-import').and_(page.locator('[data-condition=moonlight]')).click()
   page.wait_for_function("mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').variants?.moonlight==='background-night'")
+  saves_before_remove=page.evaluate('mock.sent.filter(x=>x.type==="save_cast_library").length')
   action('background-variant-remove').and_(page.locator('[data-condition=moonlight]')).click()
   page.wait_for_function("!mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').variants?.moonlight")
+  assert page.evaluate('mock.sent.filter(x=>x.type==="save_cast_library").length')==saves_before_remove
   action('background-variant-generate').and_(page.locator('[data-condition=rain]')).click()
   assert page.locator('[name=creativity]').input_value()=='0.65'
   page.locator('[name=creativity]').fill('0.75')
@@ -149,6 +159,9 @@ with sync_playwright() as pw:
   modal.get_by_text('Awaiting your approval',exact=True).wait_for();action('background-accept').click()
   page.wait_for_function("mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').variants?.rain==='background-rain'")
   assert page.evaluate("mock.library.groups[1].backgrounds.find(b=>b.key==='scene-2').id==='background-4'")
+  action('background-generate').click();page.locator('[name=name]').fill('Stop me');page.locator('[name=key]').fill('stop-me');page.locator('[name=prompt]').fill('Empty room');page.locator('[form=ss-cast-background-generate]').click();modal.get_by_text('Queued',exact=True).wait_for()
+  action('background-stop').click();page.wait_for_function('mock.jobs.length===0');page.wait_for_function('!document.querySelector("[name=prompt]").disabled');assert page.locator('[name=prompt]').input_value()=='Empty room'
+  page.locator('[form=ss-cast-background-generate]').click();modal.get_by_text('Queued',exact=True).wait_for();page.evaluate("mock.emit({type:'cast_background_job',data:mock.lastStopped})");assert modal.get_by_text('Queued',exact=True).is_visible();page.evaluate("mock.dropStopEvent=true;mock.emit({type:'cast_background_job',data:{...mock.jobs[0],status:'generating',step:1,totalSteps:8}})");modal.get_by_text('Generating · 1/8',exact=True).wait_for();action('background-stop').click();page.wait_for_function('mock.jobs.length===0');page.wait_for_function('!document.querySelector("[name=prompt]").disabled');assert not modal.locator('[data-cast-error]').count()
   assert not errors,errors
   print(f'Cast background jobs and location variants UI {width}px: PASS',flush=True)
   page.close()

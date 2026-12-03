@@ -37,7 +37,7 @@ interface StudioExpressionGeneration {
   negative: string
 }
 
-interface StudioExpressionWorkshop { overrides: {checkpoint?:string;identity?:string;outfit?:string;identityNegative?:string;stack?:CastRecipeStackItem[]}; method?: string }
+interface StudioExpressionWorkshop { overrides: {checkpoint?:string;identity?:string;outfit?:string;identityNegative?:string;stack?:CastRecipeStackItem[]}; method?: string; reference?: Record<string,any> }
 interface StudioExpressionSet {
   workshop?: StudioExpressionWorkshop
   slots: Array<{ label: string; direction: string; bankId?: string }>
@@ -83,7 +83,7 @@ function cleanExpressionWorkshop(value:unknown):StudioExpressionWorkshop {
   const raw=recipeRecord(value), source=recipeRecord(raw.overrides), overrides:StudioExpressionWorkshop["overrides"]={}
   for(const key of ["identity","outfit","identityNegative","checkpoint"] as const)if(typeof source[key]==="string")overrides[key]=source[key].slice(0,key==="checkpoint"?500:EXPRESSION_PROMPT_LIMIT)
   if(Array.isArray(source.stack))overrides.stack=cleanCastRenderRecipe({stack:source.stack})!.stack
-  return {overrides,...(typeof raw.method==="string"&&["","anima","illustrious"].includes(raw.method)?{method:raw.method}:{})}
+  return {overrides,...(raw.reference?{reference:cleanReferenceSettings(raw.reference)}:{}),...(typeof raw.method==="string"&&["",...REFERENCE_ADAPTERS.map(adapter=>adapter.id)].includes(raw.method)?{method:raw.method}:{})}
 }
 function expressionAlternateLabel(label:string, existing:string[]):string {
   const base=castExpressionKey(label).toLowerCase().replace(/-alt-\d+$/, "").slice(0,32)

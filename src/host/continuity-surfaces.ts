@@ -344,7 +344,7 @@ class VisualLorebookHostController {
     const root = element("div", "ss-visual-lore-shell")
     root.dataset.detail = String(this.detail)
     root.innerHTML = `
-      <div class="ss-lore-overview"><header class="ss-lore-header"><div><span class="ss-eyebrow">WORLD ART DIRECTION</span><h1>Lore</h1><p>Give native lorebook entries a visual identity.</p></div><button class="ss-button" data-action="refresh-visual-lore">↻ Refresh</button></header>
+      <div class="ss-lore-overview"><header class="ss-lore-header">${academyWorkspaceHeading("lore","Lore","Give native lorebook entries a visual identity.",FOLDER_TREE_ICON)}<button class="ss-button" data-action="refresh-visual-lore">↻ Refresh</button></header>
       <div class="ss-lore-stats"><span><strong data-role="lore-count"></strong> entries</span><span><strong data-role="lore-configured"></strong> visual identities</span><span><strong data-role="lore-active"></strong> active visual layers</span></div></div>
       <div class="ss-visual-lore-workspace">
         <aside class="ss-lore-library">

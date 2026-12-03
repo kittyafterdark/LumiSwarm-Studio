@@ -3,18 +3,28 @@
   <h1>LumiSwarm Studio</h1>
   <p><strong>Make the art. Build the cast. Bring your stories to life.</strong></p>
   <p>A complete SwarmUI creative workspace inside Lumiverse.</p>
-  <p><img src="https://img.shields.io/badge/version-1.1.0--alpha.19.13-9b91d5" alt="Version 1.1.0-alpha.19.13" /> <img src="https://img.shields.io/badge/Lumiverse-0.15.8%2B-565c73" alt="Lumiverse 0.15.8 or newer" /> <img src="https://img.shields.io/badge/license-MIT-687e70" alt="MIT license" /></p>
-  <img src="docs/readme/cover.webp" alt="A sunlit library illustration alongside three Shoto expression sprites, artwork made using Studio" width="100%" />
+  <p><img src="https://img.shields.io/badge/version-2.0.0-9b91d5" alt="Version 2.0.0" /> <img src="https://img.shields.io/badge/Lumiverse-0.15.8%2B-565c73" alt="Lumiverse 0.15.8 or newer" /> <img src="https://img.shields.io/badge/license-MIT-687e70" alt="MIT license" /></p>
+  <img src="docs/readme/current/theater-katsuki.webp" alt="Katsuki and Mina in Story Theater, with separate expression sprites and a sunlit café background" width="100%" />
   <p><a href="#installation"><b>Install</b></a> · <a href="#the-studio"><b>Explore Studio</b></a> · <a href="#cast-your-story"><b>Cast</b></a> · <a href="#story-theater"><b>Theater</b></a> · <a href="#postproduction"><b>Finalize & Edit</b></a> · <a href="#documentation"><b>Guides</b></a></p>
 </div>
 
 LumiSwarm is a Spindle extension for [Lumiverse](https://github.com/prolix-oc/Lumiverse), built around your existing [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) connection. It brings image generation, character expression production, visual lore, interactive dialogue presentations, cinematic story playback and image postproduction into one responsive workspace. Generate a single CG, build an entire character's wardrobe, or let your roleplay gradually produce its own reusable visual assets.
 
+**Reference conditioning:** Generate and Expression Studio support Anima Ref, Anima IP-Adapter, Illustrious IPAdapter PLUS, Krea 2 Identity Edit V2, Krea 2 ReID and Krea Reference V11. [Node requirements and setup](docs/reference-adapters.md).
+
+**Host compatibility:** The base update works before the swarm-tag core PR merges. Optional host capabilities enable atomic attachment writes automatically; the base path keeps source checks, recovery and inline generation. See [compatibility and verification](docs/base-update-alpha208.md).
+
 **Output storage:** Settings → Generation → Keep Studio outputs only in Lumiverse requests no Swarm history copy across Studio generation surfaces. The account preference survives reopening and profile changes; custom graph nodes may still write their own files.
 
 It does not replace Lumiverse's native image generation tools. It works alongside them, with existing connection credentials and account-owned images.
 
-> **Current release: 1.1.0-alpha.19.13 (prerelease).** Optional capabilities depend on the installed Lumiverse runtime, SwarmUI backend, models and node packs. [Release history](CHANGELOG.md) · [Theater validation](docs/story-theater-validation.md)
+> **Current release: 2.0.0.** Optional capabilities depend on the installed Lumiverse runtime, SwarmUI backend, models and node packs. [Release history](CHANGELOG.md) · [Theater validation](docs/story-theater-validation.md)
+
+**What’s new in 2.0:** Studio shows curated release notes when you first enter the workspace after an announcement. Reopen them from Settings or the sparkle beside Output Library. [Announcement maintenance](docs/update-notice.md).
+
+### New to Studio?
+
+[**Meet Gabi in Studio Academy**](docs/academy/README.md). Open Studio Academy from the extension sidebar/launcher, or choose a Guide pill beside a workspace heading. Sixteen independent lessons across four courses include a general feature tour, contextual actions, Cast and expression production, visual lore, restoration, Finalize, Library, the café rehearsal, floating widgets and sidebar, Genesis, Settings and Theater controls. Lessons use isolated demo data in a host sandbox and require no GPU. Dismiss or restore contextual guides in Academy or Settings; completion is saved per account. Requires a host with the public sandbox-frame API.
 
 **Studio and Library performance (.19.7–.19.10):** Library inventory metadata is read once, folder members are indexed by ID, and offscreen thumbnails are lazy-loaded. Cold inventory results arrive incrementally; partial results are labeled, and failed warm refreshes preserve the previous complete inventory. Direct Library entry defers renderer discovery; Generate loads the required model/LoRA catalogs concurrently and discovers saved workflows on demand. Seven rarely used dialogs mount on first use. Warm Studio openings reuse validated renderer catalogs for five minutes; Refresh metadata forces discovery. Cast presentation uses a lightweight library read and handles escaped dialogue envelopes. [Performance audit, benchmarks and limitations](docs/studio-startup-performance.md).
 
@@ -71,7 +81,7 @@ For source installation troubleshooting and permission details, see the [technic
 
 ### Generate
 
-![Alpha.12 Generate workspace with prompt editor, Tune controls, preview and LoRA stack](docs/readme/generate.png)
+![Generate workspace with café scenery, prompt and rendering controls](docs/readme/current/generate.webp)
 
 A full generation workspace with positive and negative prompts, checkpoint and saved workflow selection, linked canvas dimensions, sampler, scheduler, steps, CFG and seed. Use an existing output or uploaded image as an init image, control creativity, stack native Swarm presets, and access model-component overrides and raw request JSON when needed.
 
@@ -81,7 +91,7 @@ Live progress and preview frames appear when supported by the host/provider. Reu
 
 ### Styles & LoRA library
 
-![Alpha.12 Styles workspace](docs/readme/styles.png)
+![Styles workspace](docs/readme/current/styles.webp)
 
 Create named Styles that combine prompt fragments, optional rendering settings and LoRA stacks. Browse compatible installed LoRAs by folder or keyword, preview model metadata, inspect triggers, and assemble ordered weighted stacks with per-item enablement. Import/export stack JSON and apply compatible stacks to Lumiverse Image Gen. Missing model downloads require explicit user action.
 
@@ -91,10 +101,10 @@ Saved Swarm presets and workflow parameters are available without leaving the wo
 
 <table>
 <tr>
-<td align="center" width="50%"><img src="docs/readme/generate-mobile.png" width="330" alt="Current mobile Generate workspace" /></td>
+<td align="center" width="50%"><img src="docs/readme/current/generate-mobile.webp" width="330" alt="Current mobile Generate workspace" /></td>
 <td align="center" width="50%"><img src="docs/screenshots/v21-composer-negative-open.png" width="330" alt="Earlier floating Quick Create interface" /></td>
 </tr>
-<tr><td align="center"><sub>Alpha.12 mobile Studio</sub></td><td align="center"><sub>Quick Create · earlier UI capture</sub></td></tr>
+<tr><td align="center"><sub>Mobile Studio · current UI</sub></td><td align="center"><sub>Quick Create · earlier UI capture</sub></td></tr>
 </table>
 
 Studio adapts to phones, with persistent workspace tabs, a compact generation toolbar, and retained drafts. The draggable floating Locket gives quick access to prompt creation, preview, recent images, Library and Append while you stay in the conversation. Theme-aware colors, adjustable geometry, opacity and custom CSS let the workspace blend into your Lumiverse setup.
@@ -154,6 +164,8 @@ Cast is a reusable library of actors, outfits, facial expressions and scenery. B
 
 <sub>Actual Studio-produced artwork supplied by the project author. Expression variants preserve a shared character identity and casual outfit.</sub>
 
+![Cast workspace with the café rehearsal members](docs/readme/current/cast.webp)
+
 ### Expression Studio & Wardrobes
 
 Create or import an expression pack, choose an identity and outfit prompt, and select the expressions to produce. The workshop supports a configurable generation recipe, optional references, upscale, background removal and local despill. Import external images or ZIP packs into empty slots without overwriting existing artwork.
@@ -161,6 +173,8 @@ Create or import an expression pack, choose an identity and outfit prompt, and s
 **Alpha.19.12: Expression Enhance polish.** Compact recipe picker with a fixed refresh icon and responsive inline model status; shared processing behavior is unchanged.
 
 **Alpha.19.11: Shared Finalize recipes.** In Expression Studio → Enhance, choose an existing saved Finalize recipe, then Finalize selected or Finalize all. Enabled stages run in order using each owned portrait’s recorded render context, with local despill and optional terminal WebP optimization. Only completed, acknowledged results replace Cast expressions; originals and intermediate derivatives remain available. Next / Publish bypasses the separate manual background stage. [Expression Workshop guide](docs/expression-workshop.md).
+
+![Expression Studio using a shared Finalize recipe](docs/readme/current/expression-finalize.webp)
 
 Wardrobes let a single member own multiple outfits, each with its own reference and expression collection. Move existing expressions between outfits without duplicating image files. The member retains their identity and presentation preferences. Historic dialogue keeps its authored wardrobe keys.
 
@@ -190,15 +204,11 @@ Choose Basics (6 expressions) or Full spread (20), automatic or review-first des
 
 ### Cast presentations & Member Atelier
 
-![Current Member Atelier with actual Shoto expression art and live presentation picker](docs/readme/atelier.png)
+![Member Atelier presentation picker with Mina and café scenery](docs/readme/current/atelier.webp)
 
 Choose from 50 named visual presentations, including VN stages, portrait overlaps, graphic panels, standees, editorial layouts and scene-backed designs. Character artwork, authored dialogue and speaker color remain separate from the surrounding narrative.
 
 Member Atelier provides a visual presentation picker and contextual transformation controls. Change stage side, scale, position, crop and desktop card width as personal member preferences; correct an incorrect expression for a single card without altering the written dialogue or the portable album defaults.
-
-![Earlier Cast presentation material samples](docs/screenshots/cast-material-three-voices-v48.png)
-
-<sub>Presentation family samples from an earlier design audit.</sub>
 
 The latest overlap refinements widen long dialogue, retain transparent OVA subtitles and distinguish paper, telemetry and capsule materials without replacing authored dialogue colors. [Overlap refinements](docs/cast-overlap-refinement-alpha1711.md).
 
@@ -222,7 +232,7 @@ These are bounded dialogue packets: narration outside the closing tag remains or
 
 **Background Workshop:** open Cast → Backgrounds → Generate to create a location with inherited or manually overridden checkpoint, sampling, canvas, seed, negative prompt and LoRA stack. Preview the candidate and accept or veto it before registering it in both the Cast and reusable Background Assets. Veto leaves the ordinary saved output intact; pending reviews survive closing the modal, not a backend restart.
 
-<table><tr><td width="50%"><img src="docs/readme/background-current-workshop.webp" alt="Background Workshop with generation settings" /></td><td><img src="docs/readme/background-current-review.webp" alt="Background candidate preview and approval controls" /></td></tr></table>
+<table><tr><td width="50%"><img src="docs/readme/current/background-workshop.webp" alt="Background Workshop with generation settings" /></td><td><img src="docs/readme/current/location-variants.webp" alt="Canonical café location and atmosphere variant slots" /></td></tr></table>
 
 [Cast Worlds](docs/cast-worlds-v1.md) · [Dynamic backgrounds](docs/cast-background-generation.md) · [Atmospheres](docs/cast-atmospheres.md)
 
@@ -232,9 +242,9 @@ Pocket inline cards retain their visual state in Theater's read-only shadow proj
 
 **Play your roleplay as a visual novel, then continue writing without leaving the stage.** Story Theater uses the conversation, Cast expressions, scenery, inline illustrations and authored HTML you already have. Open it from the Studio drawer or the floating toolkit's more-tools menu.
 
-![Native visual novel stage with two persistent actors and speaker-focused dialogue](docs/readme/theater-current-native.webp)
+![Native visual novel stage with two persistent actors and speaker-focused dialogue](docs/readme/current/theater-dialogue.webp)
 
-<sub>Alpha.17.12 compiled Chromium capture with supplied artwork and a mocked Lumiverse host.</sub>
+<sub>Alpha.19.13 compiled Chromium capture with supplied artwork and a mocked Lumiverse host.</sub>
 
 ### Four ways to tell the story
 
@@ -243,15 +253,13 @@ Pocket inline cards retain their visual state in Theater's read-only shadow proj
 - **Event CGs:** give inline illustrations their own fullscreen composition, with optional framing and a dedicated gallery.
 - **HTML islands:** preserve supported authored CSS, SVGs, typography and local disclosure controls in isolated, scrollable screens. Host actions are not replayed.
 
-<table><tr><td width="50%"><img src="docs/readme/theater-current-narration.webp" alt="Narration with both inactive actors still on stage" /></td><td><img src="docs/readme/theater-cg.webp" alt="Illustrated event CG in its own Theater screen" /></td></tr></table>
+<table><tr><td width="50%"><img src="docs/readme/current/theater-narration.webp" alt="Narration with both actors still on stage" /></td><td><img src="docs/readme/current/theater-katsuki.webp" alt="Katsuki speaks while Mina remains in the same café" /></td></tr></table>
 
 [Playback guide](docs/story-theater.md) · [HTML island validation](docs/story-theater-html-validation.md)
 
 ### Art direction & Theater Atelier
 
 Choose from nine built-in looks, including the original Theater. Each has its own visual language for narration, dialogue, CGs and navigation. Preview the four screen types, adjust tokens, save custom looks, and apply them globally or to an individual conversation.
-
-![Theater presentation family comparison](docs/readme/theater-art-gallery.webp)
 
 | Look | Style |
 | --- | --- |
@@ -265,26 +273,24 @@ Choose from nine built-in looks, including the original Theater. Each has its ow
 | Critical Hit | Bold diagonals, pop-art accents and graphic cut-ins |
 | Original | The original Theater presentation |
 
-![Ghost Protocol communication stage](docs/readme/theater-art-ghost.webp)
-
 The **Cast** inspector can keep each actor's presentation, use the Theater look's recommendation or temporarily override everyone with one of the 50 Cast templates. Compatible scenic cards can use native full-viewport staging; authored graphic cards can dock to the bottom instead. Independent dialogue, scene label and actor sizing preserve the visual hierarchy. These overrides never change the saved Cast album.
 
-![Theater Atelier visual presentation picker](docs/readme/theater-art-picker.webp)
+![Theater Atelier visual presentation picker](docs/readme/current/theater-looks.webp)
 
-[Art direction and token guide](docs/theater-art-direction.md) · [Stage geometry](docs/story-theater-density-validation.md) · [Mobile look comparison](docs/readme/theater-art-mobile.webp)
+[Art direction and token guide](docs/theater-art-direction.md) · [Stage geometry](docs/story-theater-density-validation.md) · [Mobile Theater](docs/readme/current/theater-mobile.webp)
 
 ### Stagecraft: actors, scenery, lighting & effects
 
 The stage has independent controls for actors, background, lighting and atmospheric effects. Use the quick settings shortcuts to enter the relevant inspector directly; preview appearance changes before applying them.
 
-![The current Theater scenery browser with saved backgrounds](docs/readme/theater-current-scenery.webp)
+![Theater scenery inspector with the café location](docs/readme/current/theater-scenery.webp)
 
 - **Actors:** retain the last known expression, control inactive actor emphasis and clear the stage when needed.
 - **Scenery:** follow the story's location, browse saved Cast locations and shared Background Assets, or choose one of nine local SVG patterns as a fallback, replacement or overlay. Manual saved-image selections can last for the current scene or be pinned for the Theater session. Adjust fit, zoom and focal point independently.
 - **Lighting:** follow story-directed moods and Cast atmosphere cues, or select a manual palette with independent strength and actor tint. Scene grading does not require a new image generation.
 - **Weather & stage FX:** persistent rain, snow, fog, petals, embers, dust, leaves, fireflies and wind; finite actor-targeted effects such as sparkles, impact and lightning. Manual overrides, intensity, motion preferences and reduced-motion support are independent of the look.
 
-![Theater lighting inspector with independent grading and actor tint](docs/readme/theater-current-lighting.webp)
+![Theater lighting inspector with independent grading and actor tint](docs/readme/current/theater-lighting.webp)
 
 [Stagecraft](docs/theater-stagecraft.md) · [Scenic direction](docs/theater-scenic-direction.md) · [Weather and FX](docs/theater-fx.md)
 
@@ -308,6 +314,8 @@ Standalone cues work with narration or any dialogue presentation. Valid cues are
 
 ![Stage Direction settings with scoped prompt injection and placement controls](docs/readme/theater-current-direction.webp)
 
+<sub>Earlier Stage Direction UI capture.</sub>
+
 [Stage Direction setup, syntax, macros and caching](docs/stage-direction.md)
 
 ### Keep playing, keep writing
@@ -316,9 +324,11 @@ Interactive Theater uses the native Lumiverse composer, reply generation, stop, 
 
 <table><tr><td width="50%"><img src="docs/readme/theater-current-waiting.webp" alt="Ghost Protocol mobile waiting screen" /></td><td><img src="docs/readme/theater-current-composer.webp" alt="Mobile Theater native reply composer" /></td></tr></table>
 
+<sub>Earlier mobile captures of the waiting screen and native composer.</sub>
+
 Tap or use keyboard navigation to complete an animated text reveal, then advance. Autoplay waits for the reveal to finish. Hide controls for a clean stage, switch swipes, revisit the message-grouped scene index, or jump directly to an illustrated event from the CG gallery. Reading position and appearance preferences are remembered locally.
 
-![Message-grouped scene index with expandable paragraph navigation](docs/readme/theater-current-index.webp)
+![Message-grouped scene index with expandable paragraph navigation](docs/readme/current/theater-index.webp)
 
 [Interactive Theater](docs/story-theater-live.md) · [Transport controls](docs/story-theater-transport-validation.md)
 
@@ -328,11 +338,11 @@ Tap or use keyboard navigation to complete an animated text reveal, then advance
 
 ### Edit: correct the artwork, not the entire scene
 
-![Current Studio Edit workspace](docs/readme/edit.png)
+![Layered Edit with Mina on an independent transparent canvas](docs/readme/current/edit-layers.webp)
 
 The local editor includes selection-aware brush/eraser, opacity and hardness, eyedropper and hex color, paint bucket, fill selection, transparency lock, transformations, crop, liquify push, magic wand, selection history, feathering and color despill. Combine manual selections with AI-assisted masks, then use them for local edits or transfer a selection to Inpaint. Magic Wand can select fully transparent regions. The Layers section offers a bounded stack of independent raster layers, including a shortcut for adding Underpaint below the artwork. Add, duplicate, rename, delete, reorder, hide, lock and adjust opacity; selections are shared in canvas coordinates. Use Move layer to drag or enter a whole-pixel offset, or Crop & transform to change canvas dimensions without resampling. Merge-down, flatten and geometry are undoable. Saves, exports and AI inputs use the visible composite PNG; editable layers remain local to the open session. AI results return flattened, with the previous layers available through Undo. Edit saves now transfer the full-resolution PNG in acknowledged chunks, report upload and reference-update stages, and leave PNG download available during a pending save.
 
-![Alpha.12 Smart Selection controls and mask preview](docs/readme/smart-selection.png)
+<table><tr><td width="50%"><img src="docs/readme/current/edit-brush.webp" alt="Brush tip and dynamics controls" /></td><td><img src="docs/readme/current/edit-pen.webp" alt="Bézier pen controls" /></td></tr></table>
 
 **Smart Selection** uses a compatible SAM2 installation to produce a mask from a click on the artwork. Replace, add or subtract selection masks, undo, refine edges and preserve the original source until you explicitly apply an edit. This release uses point-based segmentation, not text-prompt segmentation.
 
@@ -340,7 +350,7 @@ The local editor includes selection-aware brush/eraser, opacity and hardness, ey
 
 ### Finalize: reusable processing chains
 
-![Alpha.12 Finalize desktop workspace and processing stages](docs/readme/finalize.png)
+![Finalize workspace with a saved portrait finishing recipe](docs/readme/current/finalize.webp)
 
 Send an image from the Library, inspector or Edit into a finishing chain. Configure and reorder stages before starting, compare the original and current result, and save your setup as a reusable recipe. While processing, the artwork canvas shows the active stage or Render Lab candidate, its input until a provider preview arrives, and the latest live frame. Completed results return to before/after comparison. Cast-ready notifications can be dismissed without affecting the saved Cast assets; dismissal lasts for the current frontend session.
 
@@ -362,11 +372,13 @@ Each completed stage saves a separate derivative with parent provenance. Cancel 
 
 ## Library, provenance & Vacuum
 
-![Folder-first Library interface, earlier browser capture](docs/screenshots/v10-library-folders-desktop.png)
+![Current folder-first Library with nested Expressions collection](docs/readme/current/library.webp)
 
 Browse All outputs, Unfiled, Favorites, character folders and custom collections. Reuse recorded parameters, inspect metadata, manage images in bulk, and preserve the original when creating derivatives. Library folders organize references rather than copying files unnecessarily. Studio-managed Cast member/outfit expression folders and exported Cast expression collections appear under a virtual **Expressions** parent, with searchable descendants and unique available-image counts. Backgrounds, Favorites, character visual folders and custom collections stay at the Library root. No folder or image migration is required.
 
 **Expression folder cleanup (.19.13):** Each managed expression folder labels current Cast assets, known retained originals/source ancestors, unused-in-Cast images and unchecked images. Filter by usage, enter selection mode and select matching images across pages (up to 200 per operation). The backend rechecks current Cast usage, ownership and known Studio references before deleting. Deleting an original can remove a lossless refinement source; unused is not a host-wide reference audit. [Expression cleanup guide](docs/expression-asset-usage.md).
+
+<table><tr><td width="50%"><img src="docs/readme/current/library-expressions.webp" alt="Nested expression folders" /></td><td><img src="docs/readme/current/library-usage.webp" alt="Expression usage classification and filter" /></td></tr></table>
 
 Studio tracks asset lineage and current references so lifecycle decisions can distinguish a discarded draft from an image used by a Cast member, scene, chat or favorite. Vacuum provides metadata-aware cleanup review; check the reference coverage and proposed candidates before approving external cleanup. Swarm originals and Lumiverse copies are separate assets. Finalize also temporarily protects its source and candidates while the workspace is open.
 
@@ -395,6 +407,7 @@ Lumiverse manages actual generation credentials. If Swarm requires authenticatio
 
 | Guide | Contents |
 | --- | --- |
+| [Start here: Studio Academy](docs/academy/README.md) | Sixteen guided demonstrations, contextual guides and workflow starting points |
 | [Full technical reference](docs/feature-reference.md) | Setup, permissions, protocols, macros, workflows, metadata, troubleshooting; some layouts are historical |
 | [Prompt compilers](docs/prompt-compilers/README.md) | Family modes, identity binding, composition and transport |
 | [Visual Lore](docs/visual-lore-atelier.md) | Lore navigation and identity authoring |
@@ -447,10 +460,10 @@ The UI diagnostics require Python Playwright, Pillow and Chromium. See [the vali
 
 ## About the artwork and screenshots
 
-The illustrations, inline CGs and expression art above were generated using Studio, as supplied by the project author. The [artwork gallery](docs/readme/gallery.md) also includes pre-standalone work, explicitly labeled. The current Theater and Background Workshop screenshots were captured from the compiled Alpha.17.12 frontend with a mocked host/provider. Earlier presentation galleries and Studio screens are retained as illustrative captures from previous releases; some use supplied art and others use fixture images. They illustrate the interface, not independently verified live GPU results.
+The illustrations, inline CGs and expression art were supplied by the project author. The refreshed screenshots in `docs/readme/current/` use the actual compiled Alpha.19.13 frontend with a mocked host and provider, a separate café scenery image, and two transparent actor sprites. The dialogue and rendering settings are demonstration fixtures, not historical generation metadata or live GPU results. Earlier UI captures remain labeled; the [artwork gallery](docs/readme/gallery.md) preserves additional illustrations and earlier work. The [Academy preview](docs/academy/README.md) explains the isolated lesson and reproducible capture procedure.
 
 <div align="center">
-  <img src="docs/readme/atelier-mobile.png" width="280" alt="Alpha.12 mobile Member Atelier" />
+  <img src="docs/readme/current/academy-mobile.webp" width="280" alt="Mobile café rehearsal with Gabi" />
   <p><strong>Built for the space between a generation and the story it belongs to.</strong></p>
   <sub>MIT licensed · LumiSwarm Studio is an independent Lumiverse extension. Lumiverse and SwarmUI are separate projects.</sub>
 </div>

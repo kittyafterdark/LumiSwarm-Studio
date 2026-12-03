@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 // A dependency-free regression fixture for the same validator used by the
 // frontend's bank import and the backend's per-user JSON persistence.
 const recipeSource = readFileSync('src/state/recipes.ts', 'utf8')
-const expressionSource = readFileSync('src/state/expression-set.ts', 'utf8')
+const expressionSource = readFileSync('src/state/reference-adapters.ts', 'utf8')+'\n'+readFileSync('src/state/expression-set.ts', 'utf8')
 const validate = runInNewContext(stripTypeScriptTypes(recipeSource + '\n' + expressionSource, { mode: 'transform' }) + `
   ({ cleanStudioExpressionBank, cleanStudioExpressionSet, EXPRESSION_SPREAD, EXPRESSION_BASICS })`, {})
 assert.equal(validate.EXPRESSION_SPREAD.length, 20)

@@ -30,6 +30,7 @@ function reportStudioError(scope: string, error: unknown, details?: unknown): vo
 }
 
 type ModelFamily =
+  | "krea"
   | "anima"
   | "illustrious"
   | "pony"

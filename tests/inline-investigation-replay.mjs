@@ -1,3 +1,4 @@
+import { tagHostCapabilities, assertTagPatchSupported } from './fixtures/tag-host-compatibility.mjs'
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 
@@ -125,6 +126,7 @@ class MockSwarmDownloadSocket extends EventTarget {
 globalThis.WebSocket = MockSwarmDownloadSocket
 
 globalThis.spindle = {
+  host: { capabilities: { ...tagHostCapabilities } },
   uuid: { v4: async () => crypto.randomUUID() },
   registerMacroInterceptor(handler) { visualMacroHandler = handler },
   registerMacro(definition) {
@@ -379,8 +381,12 @@ train⠀platform,⠀waving, <preset:composition></swarm-image>`,
       const target = taggedMessages.find((message) => message.id === messageId)
       assert.ok(target)
       await new Promise((resolve) => setTimeout(resolve, 1))
+      assertTagPatchSupported(spindle.host, patch)
+      if(patch.expectedSource?.swipes&&JSON.stringify(patch.expectedSource.swipes)!==JSON.stringify(target.swipes||[]))throw Error("MESSAGE_SOURCE_CHANGED")
+      if(patch.expectedSource?.content!==undefined&&patch.expectedSource.content!==target.content)throw Error("MESSAGE_SOURCE_CHANGED")
       if (patch.content !== undefined) target.content = patch.content
       if (patch.swipes !== undefined) { target.swipes = [...patch.swipes]; target.content = target.swipes[target.swipe_id] }
+      if(patch.metadata_patch)target.metadata={...target.metadata,...patch.metadata_patch}
       if (patch.metadata !== undefined) target.metadata = patch.metadata
     },
   },

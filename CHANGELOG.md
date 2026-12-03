@@ -1,3 +1,83 @@
+## 2.0.0 - A little more creative freedom
+
+- Bring together Studio Academy, layered Edit, smoother Cast and inline image recovery, and expanded Anima/Krea reference methods from the alpha series below.
+- Introduce Studio-only curated release announcements on workspace entry, with per-account acknowledgement and optional Academy lesson links. Close dismisses for the session; Got it saves without blocking work.
+- Reopen What’s new from Settings or the sparkle beside Output Library. Announcement revisions are independent of package versions; Workshop is unchanged.
+
+## 1.1.0-alpha.20.9 - Anima and Krea reference methods
+
+- Add explicit Anima IP-Adapter (SigLIP2), Krea 2 Identity Edit V2, ReID and Reference V11 methods to Generate and Expression Studio. Keep legacy Anima Ref and Illustrious IPAdapter behavior.
+- Discover installed node ports/defaults and matching weight choices before dispatch; reject unavailable, ambiguous, mismatched or conflicting adapter configurations.
+- Persist method and reference settings through profile reuse and expression workshops; retain the existing image picker and account-scoped reference reads.
+- Preserve native Identity Edit grounding/target-latent wiring, ReID cached reference attention and its 8-step CFG-1 recipe, and V11 guide-card-to-encoder conditioning.
+
+## 1.1.0-alpha.20.8 - Base update without an unmerged host requirement
+
+- Keep extension-side swarm-tag recovery, preview, progress fairness, finishing and ownership improvements usable on released Lumiverse.
+- Use atomic source updates only when `chat-conditional-message-v1` is advertised. Otherwise re-read and validate immediately before the established write; retain selected-swipe behavior and merge fresh metadata when native metadata patches are unavailable.
+- Default integration fixtures to released-host capabilities and add older/base/PR host matrices, including generation, attachment, removal, parser, restart, replay, cancellation and progress fairness.
+- Keep the separately prepared core PR optional. Its atomicity and native protected-example/swipe-delivery fixes remain host enhancements.
+
+## 1.1.0-alpha.20.7 - Academy curriculum and completion
+
+- Expand Academy to sixteen lessons and four courses. Add widgets/sidebar, Cast Genesis, Settings and Theater controls; extend Styles, Visuals, Cast and Library lessons.
+- Remove the unnecessary Finalize tutorial recipe polling deadline and reuse its workspace across adjacent steps.
+- Completion saves no longer wait for the initial preference read. Allow returning while saving; surface unconfirmed completion retry in the catalog and reconcile missing acknowledgements without replaying writes. Skip redundant backend preference storage writes.
+- Add contextual guides for Genesis, Settings and Theater controls; keep the existing lesson IDs and account-scoped checkmarks.
+
+## 1.1.0-alpha.20.6 - Academy courses
+
+- Add a Take course action to each four-lesson curriculum section. Continue in order through fresh isolated practice frames with a session-local route, confirmed individual completion, and a final course summary.
+- Retain completed lesson checkmarks when leaving a course; replay starts from the first workshop. Reuse the existing document cache and preference reconciliation rather than introducing new backend operations.
+- Use Gabi's existing investigation artwork in the loading panel.
+
+## 1.1.0-alpha.20.5 - Academy launch and transport recovery
+
+- Give lesson introductions an explicit practice-workspace panel and accent-aware primary action. Center the preparation screen around Gabi, distinguish transfer/unpack/frame startup, and add cancellation.
+- Reuse validated demo-only documents for the frontend controller lifetime; every lesson creates a fresh isolated frame. Retry one missing read response with a fresh correlation ID rather than restarting the entire document. Retain the existing sequential 96 KiB protocol and size validation.
+- Let practice start independently of the initial preference read. Reconcile timed-out preference writes against authoritative storage without automatically replaying mutations. Clear caches on account logout or teardown.
+- Add compiled browser regressions for delayed responses, cache reuse, cancellation and lost preference acknowledgements. See [Academy validation](docs/academy/validation.md).
+
+## 1.1.0-alpha.20.4 - Academy graduation and field guide
+
+- Add a completion screen with confirmed account progress, retry on preference failure, and origin-aware navigation back to the catalog or workspace. Preserve the catalog's scroll and focus. Keep the standalone cafe rehearsal freely explorable.
+- Replace host-only context-menu text lists with isolated miniature illustrations, entry buttons, pointer artwork and adjacent action previews. Existing live practice controls remain unchanged.
+- Theme the Academy parent dialog using Studio appearance variables and custom swatches; add Gabi's existing thumbs-up artwork to the introduction header. The sandbox lessons retain their authored demo theme.
+
+## 1.1.0-alpha.20.3 - Academy catalog polish
+
+- Group the twelve Academy lessons into three curriculum sections, with accessible responsive cards, separate titles and descriptions, a completion meter and contextual guide controls.
+- Update Lior's isolated Visuals demonstration to `1boy, extremely long black hair, red eyes`. No live character data changes.
+
+## 1.1.0-alpha.20.2 - Background lifecycle pass
+
+- Add scoped manual Stop for queued/running scene and location-variant jobs, with abort propagation, exact run identity and stale callback protection. Preserve completed outputs and retry settings.
+- Make Veto independent of the Cast save queue and library reads. Acknowledge Veto and Stop from either the correlated terminal event or direct reply.
+- Remove scene/variant references using a scoped, snapshot-guarded operation. Recover confirmed mutations after a lost reply or post-commit storage error; retain artwork and unrelated Cast data.
+- Distinguish operation and save timeouts, allow more time for acceptance optimization, and add backend/compiled Chromium regressions. See [background lifecycle](docs/background-lifecycle-alpha202.md) and [upstream Cast lifecycle handoff](docs/cast-display-lifecycle-handoff.md).
+
+## 1.1.0-alpha.20.1 - Cast lifecycle pass
+
+- Stop scheduling history scans for ordinary generation-token events. Completed Cast and Stage Direction marker changes and committed message lifecycle events invalidate a cached hydration plan. Cache mounted marker/direction projections, unmounted direction checkpoints, and revision-scoped expression/wardrobe indexes; continue large hydration batches without rereading history. Prioritize visible rows and bound each frame to six card operations with a cooperative time budget.
+- Scope preference invalidation to affected cards and members; reuse exact card identities. Restore native fallback text for missing/invalid assets, corrupt packets and spans repurposed by the host. No host prose reconstruction or stored-message mutation.
+- Recover malformed nested display envelopes without duplicate outer tags; preserve surrounding prose and readable fallback for unsupported or oversized packets. Empty packets do not claim adjacent speech. Align UTF-8 payload decoding with the 16,000 UTF-16-unit parser limit. Keep generation/admission rules unchanged.
+- Add compiled Chromium work-count regressions and backend projection recovery tests. See [Cast lifecycle audit](docs/cast-lifecycle-alpha201.md) for validation, remaining upstream preprocessing limitations, and live smoke tests. No new permissions or host API changes.
+
+## 1.1.0-alpha.20.0 - Studio Academy
+
+- Add a lazily opened Academy catalog with twelve guided demonstrations, including a ten-step overview and an eight-step contextual-actions tour. Open from the sidebar/launcher, Settings or compact workspace Guide pills. Generate navigation remains unchanged.
+- Standardize specialized workspace headings, with contextual guides for nested workshops and Theater. Dismiss or restore guide pills independently of per-account lesson completion; all lessons remain replayable.
+- Run real compiled Studio and Theater components with isolated demonstration data in the public Spindle sandbox frame. Gabi's responsive floating bubble highlights controls without touching live artwork, chats or providers. Host-only actions are explicitly illustrative rather than executable. No new permissions or dependencies.
+- Fetch practice documents on demand via bounded, cancelable chunks. Keep the regular Studio startup free of tutorial artwork downloads. The backend includes two compressed practice documents; older hosts without sandbox support do not expose the Academy.
+- Verify all twelve lessons at three viewport widths, account-isolated preferences, cancellation and malformed transfers, contextual entry points, completion and replay. Fix narrow-screen Lore navigation between lesson steps. See the Academy documentation for validation and limitations.
+
+## Academy documentation preview (alpha.19.13 preparation)
+
+- Add a neutral Katsuki portrait, three cafe dialogue beats and a reversible expression change lesson; refresh the relevant screenshots and record the planned per-surface guide entry points.
+- Refresh README screens with the compiled current UI and an isolated café fixture: separate Mina and Katsuki sprites, scenery and dialogue. Preserve earlier artwork and UI captures in the documentation archive.
+- Add a standalone four-step Story Theater lesson with floating chibi Gabi, responsive spotlight positioning, Back/Next/Skip and free playback. No account access or live generation. This is not yet integrated into installed Studio.
+- Add workflow starting points, optimized demo assets and a reproducible Chromium capture/export script. No runtime, manifest or dependency changes.
+
 ## 1.1.0-alpha.19.13 - Expression asset usage and cleanup
 
 - Label managed expression-folder thumbnails Cast asset, Original, Unused or Unchecked. Use all persisted Casts, including linked, hidden, archived and detached identities, and permanent provenance plus recent records to identify known source ancestors. Record direct delivery source IDs for future native-import optimization lineage. Unknown provenance is not guessed.

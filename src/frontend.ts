@@ -2,9 +2,11 @@
 // The build concatenates the ordered source modules into the single Spindle entry artifact.
 export {
   defaultStudioBehavior,
+  UPDATE_NOTICE, UPDATE_NOTICE_STYLE, UPDATE_NOTICE_ICON, StudioUpdateNoticeController,
   studioNativePreset, nativeImageGenAvailable, upsertStudioNativePreset, studioCharacterImageAction, studioUploadAvatar, studioAvatarCropRect,
   sanitizeGenerationRecipe, sanitizeStudioDefaults, sanitizeRenderStyles, resolveGenerationConfig, recipeParameters,
   normalizeWorkspaceState,
+  REFERENCE_ADAPTERS, referenceAdapterOptions, referenceAdapterMethod,
   StudioFinalizeWorkspace, finalizeStage, finalizeRecipe, finalizeComparison, combineAnimaReferences,
   StudioEditWorkspace, editWand, editCombineSelection, editMorph, editFeather, editClearPixels, editDespill, editPushPixels, editPaintPixel, editBrushCoverage, editTipCoverage, editGradientFraction, editSmudgeRegion, editPenSplit, editPenPath, editClonePixel, editExtensionMask, editOutpaintMask, editCanvasFits, editCanvasOffset, editTransformMask,
   StudioController, StudioRecoveryController, TaggedImageController, MiniPlayerController,

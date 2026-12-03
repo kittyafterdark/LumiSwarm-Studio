@@ -1,5 +1,5 @@
-"""Compiled Studio + patched native interceptor and prose reconciler.
-Usage: LUMIVERSE_SOURCE=/path/to/patched/Lumiverse python tests/inline-preview-browser.py
+"""Compiled Studio + base or PR native interceptor and prose reconciler.
+Usage: LUMIVERSE_SOURCE=/path/to/Lumiverse python tests/inline-preview-browser.py
 Requires Node 22+, Python Playwright and Chromium. Host work/readiness hooks and
 chat/provider events are mocked; no live provider or native chat writes.
 """
@@ -7,7 +7,7 @@ import os, subprocess, base64
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
-CORE=Path(os.environ['LUMIVERSE_SOURCE'])
+CORE=Path(os.environ.get('LUMIVERSE_SOURCE','C:/Lumiverse'))
 # Type-strip actual host modules. Only their external readiness and display-work
 # dependencies are stubbed, not the interception or reconciliation algorithm.
 core_sources=[CORE/'frontend/src/lib/spindle/message-interceptors.ts',CORE/'frontend/src/lib/reconcileMessageHtml.ts']

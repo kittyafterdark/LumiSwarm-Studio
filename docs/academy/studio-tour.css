@@ -1,0 +1,6 @@
+/* Isolated practice layout only. Live Studio is never scaled. */
+.host-modal[hidden]{display:none}
+@media(min-width:900px){html{zoom:.88;--app-scaled-viewport-width:calc(100vw / .88);--app-scaled-viewport-height:calc(100dvh / .88)}}
+.academy-studio-tour{position:fixed;inset:0;z-index:2147483646;pointer-events:auto;overflow:hidden}
+
+::view-transition-old(root),::view-transition-new(root){animation-duration:220ms;animation-timing-function:ease-in-out}

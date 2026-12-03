@@ -178,7 +178,10 @@ class StudioController {
   private manualAnimaRefs: (StudioExpressionImage|null)[]=[null,null]
   private manualAnimaPair=""
   private manualAnimaBusy=false
+  onOpenUpdateNotice: (()=>void)|null=null
   private manualAnimaEpoch=0
+  private referenceMethodSettings=new Map<string,{model:string;encoder:string;strength:string;purpose:string}>()
+  private activeReferenceMethod="anima"
   private editUpscaleAccept: ((image:CurrentImage)=>Promise<void>) | null = null
   private visualLore: VisualLorebookHostController | null = null
   private readonly manualLoreSelection = new Map<string, ManualLoreSelection>()
@@ -363,6 +366,7 @@ class StudioController {
     this.buildV3()
     this.restoreWorkspaceState()
     this.bind()
+    this.syncReferenceControls()
     this.updateContextControls()
     this.updatePresetViewport()
     window.visualViewport?.addEventListener("resize", this.updatePresetViewport)
@@ -840,13 +844,14 @@ class StudioController {
           </div>
           <div class="ss-top-actions">
             <button class="ss-icon-button ss-header-library" data-action="open-output-library" title="Open output library" aria-label="Open output library">${LIBRARY_ICON}</button>
+            <button type="button" class="ss-icon-button ss-update-notice-trigger" data-action="open-update-notice" title="What’s new" aria-label="What’s new">${UPDATE_NOTICE_ICON}</button>
             <div class="ss-config-wrap">
               <button class="ss-icon-button ss-config-button" data-action="toggle-config" aria-expanded="false" title="Studio settings" aria-label="Studio settings">${SETTINGS_ICON}</button>
               <div class="ss-settings-layer" data-role="config-popover" hidden>
                 <button class="ss-settings-backdrop" data-action="close-settings" aria-label="Close Studio settings"></button>
                 <section class="ss-settings-dialog" role="dialog" aria-modal="true" aria-label="Swarm Studio settings">
                   <header class="ss-settings-header">
-                    <div class="ss-settings-title"><strong>Studio settings</strong><span>Generation behavior, appearance, and Swarm metadata</span></div>
+                    <div class="ss-settings-title"><div class="ss-academy-title-row"><strong>Studio settings</strong>${academyGuideMarkup("settings")}</div><span>Generation behavior, appearance, and Swarm metadata</span></div>
                     <button class="ss-icon-button" data-action="close-settings" title="Close settings" aria-label="Close settings">×</button>
                   </header>
                   <nav class="ss-settings-tabs" aria-label="Settings sections">
@@ -871,6 +876,8 @@ class StudioController {
                   </nav>
                   <div class="ss-settings-content">
                     <div class="ss-settings-panel" data-settings-panel="general">
+                      <section class="ss-config-section"><div class="ss-config-section-head"><strong>What’s new</strong><span>Studio ${UPDATE_NOTICE.version} · curated release notes</span></div><button type="button" class="ss-button" data-action="open-update-notice">${UPDATE_NOTICE_ICON} What’s new</button></section>
+                      ${activeAcademy?`<section class="ss-config-section"><div class="ss-config-section-head"><strong>Studio Academy</strong><span>Discover features, replay lessons or restore contextual Guide pills.</span></div><button type="button" class="ss-button" data-academy-open="all">${ACADEMY_ICON} Open Academy</button></section>`:""}
                       <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Current behavior</strong><span>Notifications and floating widget</span></div>
                         <label class="ss-settings-toggle">
@@ -1269,7 +1276,7 @@ are removed when CSS is applied.</pre>
                 </div>
                     <div class="ss-seed-actions"><button class="ss-button" data-action="random-seed-mobile" title="Set seed to -1 for a random generation">${RANDOM_SEED_ICON}<span>Random</span></button><button class="ss-button" data-action="use-output-seed" title="Reuse the latest generated output's seed">${CURRENT_SEED_ICON}<span>Use output seed</span></button></div>
                     <div class="ss-field-help ss-seed-hint">-1 generates a random seed.</div>
-                    <details class="ss-finalize-ref-tune"><summary>Anima reference conditioning <span aria-hidden="true">⌄</span></summary><div class="ss-sampling-pair"><label class="ss-field"><span>Reference guidance</span><input class="ss-input" type="number" data-role="anima-ref-guidance" min="1" max="12" step="0.25" value="4.5"></label><label class="ss-field"><span>Guidance end</span><input class="ss-input" type="number" data-role="anima-ref-end" min="0" max="1" step="0.05" value="1"></label></div><div class="ss-anima-ref-slots"><button class="ss-button" data-action="anima-ref-pick" data-index="0"><img data-role="anima-ref-thumb-0" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-0">Reference A</span></button><button class="ss-button" data-action="anima-ref-pick" data-index="1"><img data-role="anima-ref-thumb-1" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-1">Reference B</span></button><button class="ss-icon-button" data-action="anima-ref-clear" title="Clear manual references" aria-label="Clear manual references">${editIcon("erase")}</button></div><p class="ss-muted ss-tiny" data-role="anima-ref-info">Use the active character binding, or choose one or two saved references. Two are stitched left/right; describe subjects in that order. Text CFG is independent.</p></details>
+                    <details class="ss-finalize-ref-tune"><summary>Reference conditioning <span aria-hidden="true">⌄</span></summary><label class="ss-field"><span>Reference method</span><select class="ss-select" data-role="reference-adapter">${REFERENCE_ADAPTERS.map(adapter=>`<option value="${adapter.id}">${adapter.label}</option>`).join("")}</select></label><label class="ss-field" data-role="reference-weight-field"><span>Adapter weights · installed filename</span><input class="ss-input" data-role="reference-adapter-model" placeholder="Auto · one matching installed file"></label><label class="ss-field" data-role="reference-encoder-field"><span>Text encoder · installed filename</span><input class="ss-input" data-role="reference-text-encoder" placeholder="Auto · one matching text encoder"></label><label class="ss-field" data-role="reference-strength-field"><span>Reference strength</span><input class="ss-input" data-role="reference-strength" type="number" min="0" max="3" step="0.05" value="0.65"></label><label class="ss-field" data-role="reference-purpose-field"><span>Use reference for</span><select class="ss-select" data-role="reference-purpose"><option value="keep the same subject">Keep the same subject</option><option value="suggest the visual style">Visual style</option><option value="copy pose and layout">Pose and layout</option><option value="balanced">Balanced</option></select></label><div class="ss-sampling-pair" data-role="legacy-reference-guidance"><label class="ss-field"><span>Reference guidance</span><input class="ss-input" type="number" data-role="anima-ref-guidance" min="1" max="12" step="0.25" value="4.5"></label><label class="ss-field"><span>Guidance end</span><input class="ss-input" type="number" data-role="anima-ref-end" min="0" max="1" step="0.05" value="1"></label></div><div class="ss-anima-ref-slots"><button class="ss-button" data-action="anima-ref-pick" data-index="0"><img data-role="anima-ref-thumb-0" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-0">Reference A</span></button><button class="ss-button" data-action="anima-ref-pick" data-index="1"><img data-role="anima-ref-thumb-1" alt="" hidden>${LIBRARY_ICON}<span data-role="anima-ref-slot-1">Reference B</span></button><button class="ss-icon-button" data-action="anima-ref-clear" title="Clear manual references" aria-label="Clear manual references">${editIcon("erase")}</button></div><p class="ss-muted ss-tiny" data-role="anima-ref-info">Use the active character binding, or choose one or two saved references. Two are stitched left/right; describe subjects in that order. Text CFG is independent.</p></details>
                     <div class="ss-sampling-pair">
                 <div class="ss-field ss-wide">
                   <label>Sampler</label>
@@ -1454,7 +1461,7 @@ are removed when CSS is applied.</pre>
         <section data-studio-page="edit" aria-label="Edit artwork" hidden></section>
         <section data-studio-page="finalize" aria-label="Finalize artwork" hidden></section>
         <section class="ss-styles-workspace" data-studio-page="styles" aria-label="Styles" hidden>
-          <header class="ss-styles-header"><strong>Styles</strong><span class="ss-muted ss-tiny" data-role="dock-summary">0 models · 0 stacked</span></header>
+          <header class="ss-styles-header">${academyWorkspaceHeading("styles","Styles","Reusable visual direction",SPARKLE_ICON)}<span class="ss-muted ss-tiny" data-role="dock-summary">0 models · 0 stacked</span></header>
           <div class="ss-styles-columns" data-role="styles-columns" data-collapsed="false">
           <section class="ss-style-column ss-style-editor-column" data-style-column="saved" data-mobile-pane="style">
           <button class="ss-button ss-style-collapse" data-action="style-collapse" aria-expanded="true" aria-label="Collapse Styles editor">Styles ‹</button>
@@ -1716,7 +1723,7 @@ are removed when CSS is applied.</pre>
         <div class="ss-output-library" data-role="output-library" data-view="folders" data-selection-mode="false" hidden>
           <header class="ss-library-head">
             <div class="ss-library-head-copy">
-              <strong data-role="library-heading">Output library</strong>
+              <div class="ss-academy-title-row"><strong data-role="library-heading">Output library</strong>${academyGuideMarkup("library")}</div>
               <span class="ss-muted ss-tiny" data-role="library-inventory-status" role="status">Lumiverse-owned Swarm Studio images and virtual folders</span>
             </div>
             <label class="ss-library-folder-search">
@@ -1948,12 +1955,12 @@ are removed when CSS is applied.</pre>
                     <label class="ss-field"><span>Base LoRA stack</span><select class="ss-select" data-role="visual-stack"><option value="">No bound stack</option></select></label>
                   </div>
                   <div class="ss-anima-settings">
-                    <label class="ss-toggle-line ss-anima-toggle"><input type="checkbox" data-role="visual-anima-reference"><span>Use Anima Reference Adapter</span></label>
+                    <label class="ss-toggle-line ss-anima-toggle"><input type="checkbox" data-role="visual-anima-reference"><span>Use reference conditioning</span></label>
                     <label class="ss-field"><span>Character reference image URL</span><input class="ss-input" data-role="visual-anima-url" placeholder="Lumiverse image URL"></label>
                     <div>
                       <div class="ss-anima-actions">
-                        <a class="ss-anima-setup" href="https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter#quick-start" target="_blank" rel="noopener noreferrer">ComfyUI node setup</a>
-                        <button type="button" class="ss-button" data-action="download-anima-reference">Download adapter weights</button>
+                        <a class="ss-anima-setup" href="https://github.com/ArcAnima/ComfyUI-Anima-Ref-Adapter#quick-start" target="_blank" rel="noopener noreferrer">Anima Ref node setup</a>
+                        <button type="button" class="ss-button" data-action="download-anima-reference">Download Anima Ref weights</button>
                       </div>
                       <p class="ss-muted ss-tiny ss-anima-status" data-role="anima-download-status" role="status"></p>
                     </div>
@@ -1971,7 +1978,7 @@ are removed when CSS is applied.</pre>
                     <label class="ss-field"><span>Optional checkpoint override</span><select class="ss-select" data-role="library-look-checkpoint"><option value="">Inherit character checkpoint</option></select></label>
                     <label class="ss-field"><span>Optional LoRA stack</span><select class="ss-select" data-role="library-look-stack"><option value="">No additional LoRAs</option></select></label>
                     <label class="ss-field ss-library-look-wide"><span>Trigger words</span><input class="ss-input" data-role="library-look-triggers" placeholder="formal outfit, tailored suit"></label>
-                    <label class="ss-field"><span>Anima Reference Adapter</span><select class="ss-select" data-role="library-look-anima-reference"><option value="inherit">Inherit character setting</option><option value="on">Use Anima Reference Adapter</option><option value="off">Turn off for this look</option></select></label>
+                    <label class="ss-field"><span>Reference conditioning</span><select class="ss-select" data-role="library-look-anima-reference"><option value="inherit">Inherit character setting</option><option value="on">Use reference conditioning</option><option value="off">Turn off for this look</option></select></label>
                     <label class="ss-field"><span>Reference / init image URL</span><input class="ss-input" data-role="library-look-reference" placeholder="Lumiverse image URL"></label>
                     <label class="ss-field"><span>Thumbnail URL</span><input class="ss-input" data-role="library-look-thumbnail" placeholder="Defaults to reference"></label>
                     <label class="ss-field ss-library-look-wide"><span>Continuity notes</span><textarea class="ss-textarea" data-role="library-look-notes" placeholder="Immutable details, seasonal variations, scene constraints…"></textarea></label>
@@ -2241,6 +2248,7 @@ are removed when CSS is applied.</pre>
     })
 
     this.root.addEventListener("change", (event) => {
+      if ((event.target as HTMLElement).dataset.role === "reference-adapter") { this.syncReferenceControls(true); void this.updateManualAnimaRefs() }
       const target = event.target as HTMLElement
       const presetToggle = target.closest<HTMLInputElement>('[data-role="preset-enabled"]')
       if (presetToggle?.dataset.presetIndex) {
@@ -2337,6 +2345,7 @@ are removed when CSS is applied.</pre>
         return
       }
       if (action === "refresh-metadata") this.refreshMetadata()
+      if (action === "open-update-notice") { this.closeConfigPopover();this.onOpenUpdateNotice?.();return }
       if (action === "toggle-config") this.toggleConfigPopover(button)
       if (action === "close-settings") this.closeConfigPopover()
       if (action === "settings-tab") this.setSettingsTab(button.dataset.settingsTab || "general")
@@ -6983,6 +6992,12 @@ are removed when CSS is applied.</pre>
     assign("cfg", parameters.cfgScale)
     assign("anima-ref-guidance", parameters.animaRefGuidance ?? 4.5)
     assign("anima-ref-end", parameters.animaRefEnd ?? 1)
+    assign("reference-adapter", referenceAdapterMethod(parameters.referenceAdapter))
+    assign("reference-adapter-model", parameters.referenceAdapterModel || "")
+    assign("reference-text-encoder", parameters.referenceTextEncoder || "")
+    assign("reference-strength", parameters.referenceStrength ?? REFERENCE_ADAPTERS.find(adapter=>adapter.id===referenceAdapterMethod(parameters.referenceAdapter))!.strength)
+    assign("reference-purpose", parameters.referencePurpose || "keep the same subject")
+    this.syncReferenceControls()
     assign("seed", parameters.seed)
     assign("sampler", parameters.sampler)
     assign("scheduler", parameters.scheduler)
@@ -8739,6 +8754,11 @@ are removed when CSS is applied.</pre>
       cfgScale: clamp(numberValue(this.get<HTMLInputElement>('[data-role="cfg"]'), 7), 1, 30),
       animaRefGuidance: finalizeNumber(numberValue(this.get<HTMLInputElement>('[data-role="anima-ref-guidance"]'),4.5),4.5,1,12),
       animaRefEnd: finalizeNumber(numberValue(this.get<HTMLInputElement>('[data-role="anima-ref-end"]'),1),1,0,1),
+      referenceAdapter: referenceAdapterMethod(optional("reference-adapter")),
+      referenceAdapterModel: optional("reference-adapter-model") || undefined,
+      referenceTextEncoder: optional("reference-text-encoder") || undefined,
+      referenceStrength: numberValue(this.get<HTMLInputElement>('[data-role="reference-strength"]'),1),
+      referencePurpose: optional("reference-purpose") || undefined,
       seed: Math.trunc(numberValue(this.get<HTMLInputElement>('[data-role="seed"]'), -1)),
       sampler: optional("sampler") || undefined,
       scheduler: optional("scheduler") || undefined,
@@ -8777,11 +8797,36 @@ are removed when CSS is applied.</pre>
     return parameters
   }
 
+  private syncReferenceControls(reset = false):void {
+    const method=referenceAdapterMethod(this.root.querySelector<HTMLSelectElement>('[data-role="reference-adapter"]')?.value)
+    const legacy=method==="anima",strength=this.root.querySelector<HTMLInputElement>('[data-role="reference-strength"]')
+    if(reset){
+      const model=this.get<HTMLInputElement>('[data-role="reference-adapter-model"]'),encoder=this.get<HTMLInputElement>('[data-role="reference-text-encoder"]'),purpose=this.get<HTMLSelectElement>('[data-role="reference-purpose"]')
+      this.referenceMethodSettings.set(this.activeReferenceMethod,{model:model.value,encoder:encoder.value,strength:strength?.value||"",purpose:purpose.value})
+      const previous=this.referenceMethodSettings.get(method)
+      model.value=previous?.model||"";encoder.value=previous?.encoder||"";purpose.value=previous?.purpose||"keep the same subject"
+      if(strength)strength.value=previous?.strength||String(REFERENCE_ADAPTERS.find(adapter=>adapter.id===method)!.strength)
+    }
+    this.activeReferenceMethod=method
+    const visible=(role:string,on:boolean)=>{const node=this.root.querySelector<HTMLElement>(`[data-role="${role}"]`);if(node)node.hidden=!on}
+    visible("legacy-reference-guidance",legacy);visible("reference-strength-field",!legacy&&method!=="krea-reid")
+    visible("reference-weight-field",!legacy&&method!=="illustrious"&&method!=="krea-reference")
+    visible("reference-encoder-field",!legacy&&method!=="illustrious")
+    visible("reference-purpose-field",method==="krea-reference")
+    if(strength){strength.max=method==="krea-identity"?"10":method==="anima-ipadapter"||method==="illustrious"?"2":"3"}
+    const second=this.root.querySelector<HTMLButtonElement>('[data-action="anima-ref-pick"][data-index="1"]');if(second)second.disabled=!legacy
+  }
+
   private async updateManualAnimaRefs():Promise<void>{
     const epoch=++this.manualAnimaEpoch;this.manualAnimaPair="";this.manualAnimaBusy=false
     const refs=this.manualAnimaRefs.filter((v):v is StudioExpressionImage=>Boolean(v))
     for(let i=0;i<2;i++){const node=this.root.querySelector<HTMLElement>(`[data-role="anima-ref-slot-${i}"]`);if(node)node.textContent=this.manualAnimaRefs[i]?`Reference ${i===0?"A":"B"} · selected`:`Reference ${i===0?"A":"B"}`;const thumb=this.root.querySelector<HTMLImageElement>(`[data-role="anima-ref-thumb-${i}"]`);if(thumb){const ref=this.manualAnimaRefs[i];thumb.hidden=!ref;if(ref)thumb.src=`/api/v1/images/${encodeURIComponent(ref.id)}`;else thumb.removeAttribute("src")}}
     const status=this.root.querySelector<HTMLElement>('[data-role="anima-ref-info"]');if(!status)return
+    const method=referenceAdapterMethod(this.root.querySelector<HTMLSelectElement>('[data-role="reference-adapter"]')?.value)
+    if(method!=="anima"){
+      status.textContent=refs.length>1?"Choose one reference for this method. Clear references, then select Reference A.":method==="krea-reid"?"ReID uses one prepared portrait, cached reference attention, 8 steps and CFG 1. Choose a saved image or use the active character binding.":"Uses one reference image. Installed nodes and matching model weights are checked before rendering."
+      return
+    }
     if(refs.length<2){status.textContent=refs.length?"Manual reference selected · overrides the character binding for Generate only.":"Use the active character binding, or choose one or two saved references. Text CFG is independent.";return}
     this.manualAnimaBusy=true;status.textContent="Preparing left/right composite…"
     try{const data=await combineAnimaReferences(refs);if(epoch===this.manualAnimaEpoch){this.manualAnimaPair=data;status.textContent="Two references stitched left/right. Describe A first, B second. Shared adapter guidance."}}
@@ -8791,8 +8836,9 @@ are removed when CSS is applied.</pre>
   private generate(edit?: StudioInpaintEdit, sourceImage?: CurrentImage, inline = false): void {
     if (this.generating || !this.state.connection || (this.connectionRequestId && !this.connectionHydrated)) return
     const manualRefs=!edit&&!inline?this.manualAnimaRefs.filter((v):v is StudioExpressionImage=>Boolean(v)):[]
+    if(manualRefs.length>1&&referenceAdapterMethod(this.get<HTMLSelectElement>('[data-role="reference-adapter"]').value)!=="anima"){this.setRunStatus("Choose one reference image for this method.",true);return}
     if(manualRefs.length&&(this.manualAnimaBusy||(manualRefs.length===2&&!this.manualAnimaPair))){this.setRunStatus("Wait for the reference composite or reselect the images.",true);return}
-    if(manualRefs.length&&this.state.initImage){this.setRunStatus("Manual Anima references are for text-to-image. Use Finalize for reference-assisted img2img.",true);return}
+    if(manualRefs.length&&this.state.initImage){this.setRunStatus("Manual references are for text-to-image. Use Finalize for reference-assisted img2img.",true);return}
     const selectedWorkflowName = this.get<HTMLSelectElement>('[data-role="workflow-select"]').value
     if (!edit && selectedWorkflowName && this.state.selectedWorkflow?.name !== selectedWorkflowName) {
       this.setRunStatus("Wait for the selected workflow controls to finish loading.", true)

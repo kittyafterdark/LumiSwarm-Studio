@@ -37,11 +37,13 @@ function castIslandContent(root: ShadowRoot): HTMLElement {
   return content
 }
 function castDecodeIsland(encoded: string): string {
-  if (!/^[\w-]{1,22000}$/.test(encoded)) return ""
+  // A 16,000 UTF-16-unit packet can occupy 48,000 UTF-8 bytes.
+  if (!/^[\w-]{1,64000}$/.test(encoded)) return ""
   try {
     const base64=encoded.replace(/-/g,"+").replace(/_/g,"/")
     const bytes=Uint8Array.from(atob(base64), c=>c.charCodeAt(0))
-    return new TextDecoder("utf-8",{fatal:true}).decode(bytes)
+    const decoded=new TextDecoder("utf-8",{fatal:true}).decode(bytes)
+    return decoded.length<=16000?decoded:""
   } catch { return "" }
 }
 function castEscapeIsland(text: string): string {
@@ -55,13 +57,29 @@ class StudioCastNarrative {
   private disposed = false
   private queued = false
   private frame = 0
+  private planDirty = false
+  private pendingHydrations: {element:Element;run:()=>void}[] = []
+  private pendingHydrationIndex=0
+  private readonly fallbackSignatures=new WeakMap<HTMLElement,string>()
+  private readonly cardIdentities=new WeakMap<HTMLElement,{input:string;id:string}>()
+  private markerCache=new WeakMap<Element,HTMLElement[]>()
+  private directionCache=new WeakMap<Element,{markers:HTMLElement[];input:string;user:boolean;outgoing:StageSceneState;cards:{host:HTMLElement;direction:StageSceneState}[]}>()
+  private historyDirections=new Map<string,{source:string;input:string;outgoing:StageSceneState}>()
+  private renderLibrary: {source:StudioCastLibrary;chatId:string;group:StudioCastLibrary;assets:CastRenderIndex}|null=null
+  private cachedRenderLibrary(){
+    if(this.renderLibrary?.source!==this.library||this.renderLibrary.chatId!==this.chatId){
+      const group=castLibraryForChat(this.library,this.chatId)
+      this.renderLibrary={source:this.library,chatId:this.chatId,group,assets:castRenderAssetIndex(group)}
+    }
+    return this.renderLibrary
+  }
   private observer: MutationObserver | null = null
   private loadId = ""
   private cleanups: (()=>void)[]=[]
   private mounts=new WeakMap<HTMLElement,CastIslandMount>()
   private stageDirections=new WeakMap<HTMLElement,StageSceneState>()
-  // The original wardrobe quick picker is retained, but all post-render
-  // reconciliation, source caches, and text mutation machinery are DELETED.
+  // Cache only exact marker projections and direction checkpoints; never
+  // reconstruct or modify the surrounding host narration.
   private quickMenu:HTMLElement|null=null
   private quickMemberId=""
   private quickFilter="all"
@@ -85,9 +103,13 @@ class StudioCastNarrative {
     if(!/^\d{1,5}$/.test(index))return ""
     const selected=typeof swipe==="number"&&Number.isInteger(swipe)&&swipe>=0?String(swipe):"-"
     const packet=[host.dataset.ssCastKey,host.dataset.ssCastBackground,host.dataset.ssCastPacket,...(host.dataset.ssCastRequestedExpression?[host.dataset.ssCastRequestedExpression]:[]),...(host.dataset.ssCastWardrobe?["wardrobe="+host.dataset.ssCastWardrobe]:[]),...(host.dataset.ssCastAtmosphere?["atmosphere="+host.dataset.ssCastAtmosphere]:[])].join("|")
-    return `${messageId}:${index}:${selected}:${widgetKeyHash(packet)}:${widgetKeyHash([...packet].reverse().join(""))}`
+    const input=JSON.stringify([messageId,index,selected,packet]),cached=this.cardIdentities.get(host)
+    if(cached?.input===input)return cached.id
+    const id=`${messageId}:${index}:${selected}:${widgetKeyHash(packet)}:${widgetKeyHash([...packet].reverse().join(""))}`
+    this.cardIdentities.set(host,{input,id});return id
   }
-  private cardMember(key:string,library:StudioCastLibrary,wardrobe=""):StudioCastMember|undefined {
+  private cardMember(key:string,library:StudioCastLibrary,wardrobe="",index?:CastRenderIndex):StudioCastMember|undefined {
+    if(index)return wardrobe?index.prefixMembers.find(m=>key===m.prefix.toLowerCase()||key.startsWith(m.prefix.toLowerCase()+"-")):index.membersByKey.get(key)||undefined
     if(wardrobe)return castMembers(library).filter(m=>key===m.prefix.toLowerCase()||key.startsWith(m.prefix.toLowerCase()+"-")).sort((a,b)=>b.prefix.length-a.prefix.length)[0]
     // Prefer an exact expression match, not an ambiguous prefix.
     const matches=castMembers(library).filter(m=>key===m.prefix.toLowerCase()||Object.keys(m.images).some(label=>key===`${m.prefix}-${label}`.toLowerCase()))
@@ -97,14 +119,14 @@ class StudioCastNarrative {
     if(!pref)return library
     return {...library,members:library.members.map(item=>item.id===memberId?{...item,presentation:pref.presentation??item.presentation,presentationSide:pref.side??item.presentationSide,crop:pref.crop??item.crop}:item)}
   }
-  private renderCard(host:HTMLElement,library:StudioCastLibrary,override?:CastCardOverride):string {
-    const original=String(host.dataset.ssCastKey||"").toLowerCase(),body=castDecodeIsland(host.dataset.ssCastPacket||"")
+  private renderCard(host:HTMLElement,library:StudioCastLibrary,override?:CastCardOverride,assets?:CastRenderIndex,decodedBody?:string):string {
+    const original=String(host.dataset.ssCastKey||"").toLowerCase(),body=decodedBody??castDecodeIsland(host.dataset.ssCastPacket||"")
     const direction=this.stageDirections.get(host)
     const requestedBackground=castKey(host.dataset.ssCastBackground)||""
     const directedBackground=direction?.sceneDirected?direction.scene:""
     const background=requestedBackground||directedBackground
     const wardrobe=castKey(host.dataset.ssCastWardrobe)||""
-    const member=this.cardMember(original,library,wardrobe)
+    const member=this.cardMember(original,library,wardrobe,assets)
     const owned=member&&override?.memberId===member.id?override:undefined
     const label=owned?.expression&&member?.images[owned.expression]?owned.expression:""
     const requested=castKey(host.dataset.ssCastRequestedExpression).toLowerCase()
@@ -121,7 +143,7 @@ class StudioCastNarrative {
     // the saved Cast flag or how legacy explicit packet moods are rendered.
     if(direction?.lightingDirected&&group)scoped={...scoped,groups:scoped.groups.map(item=>item.id===group.id?{...item,atmosphere:{...cleanCastAtmosphereSettings(item.atmosphere),enabled:true}}:item)}
     const packet=`<swarm-cast=${key}${wardrobe&&!selected?` wardrobe=${wardrobe}`:""}${effectiveBackground?` background=${effectiveBackground}`:""}${atmosphere?` atmosphere=${atmosphere}`:""}>${body}</swarm-cast>`
-    const html=renderCastTags(packet,scoped,castEscapeIsland,direction?.weather||"")
+    const html=renderCastTags(packet,scoped,castEscapeIsland,direction?.weather||"",assets)
     return html===packet?"":html
   }
   private paintCardGeometry(content:HTMLElement,override?:CastCardOverride):void {
@@ -616,7 +638,7 @@ class StudioCastNarrative {
     const off=ctx.onBackendMessage((payload:any)=>{
       if(this.cardLoadId&&payload?.requestId===this.cardLoadId){
         if(payload.type==="cast_card_overrides_result"&&payload.chatId===this.chatId){
-          this.clearCardLoad();this.cardLoadError="";this.cardOverrides=cleanCastCardOverrides(payload.data);this.memberPreferences=cleanCastMemberPreferences(payload.preferences);this.cardLoaded=true;this.libraryRevision++;this.schedule()
+          this.clearCardLoad();this.cardLoadError="";this.cardOverrides=cleanCastCardOverrides(payload.data);this.memberPreferences=cleanCastMemberPreferences(payload.preferences);this.cardLoaded=true;this.schedule()
           this.cardLoadNotice?.ready()
         }else if(payload.type==="studio_error")this.failCardLoad(String(payload.error||"Could not load Atelier preferences."),this.cardLoadAttempt)
       }
@@ -632,13 +654,13 @@ class StudioCastNarrative {
           }else if(pending.scope==="member"&&payload.type==="cast_member_preference_result"&&payload.memberId===pending.memberId){
             this.memberPreferences[pending.memberId]=cleanCastMemberPreference(payload.preference);confirmed=true
           }
-          if(confirmed){this.libraryRevision++;this.schedule()}
+          if(confirmed)this.schedule()
         }
         if(this.cardEditor===pending.dialog)pending.done(confirmed?undefined:String(payload.error||"Could not save settings"))
 
       }
       if(payload?.type==="cast_member_preference_changed"&&castKey(payload.memberId)){
-        this.memberPreferences[payload.memberId]=cleanCastMemberPreference(payload.preference);this.libraryRevision++;this.schedule()
+        this.memberPreferences[payload.memberId]=cleanCastMemberPreference(payload.preference);this.schedule()
       }
       if(payload?.type==="cast_result"&&payload.requestId===this.loadId) this.setLibrary(payload.data)
       if(payload?.type==="cast_library_changed")this.setLibrary(payload.library)
@@ -671,15 +693,29 @@ class StudioCastNarrative {
       if(payload?.type==="cast_chat_changed"&&String(this.ctx.getActiveChat?.()?.chatId||"")!==this.chatId)this.reload()
     })
     if(typeof off==="function")this.cleanups.push(off)
-    for(const name of ["CHAT_SWITCHED","MESSAGE_EDITED","MESSAGE_SWIPED","SWIPE_EDITED","CHARACTER_MESSAGE_RENDERED","GENERATION_STARTED","GENERATION_TOKEN","STREAM_TOKEN_RECEIVED","GENERATION_ENDED","GENERATION_STOPPED"]){
-      const unsub=ctx.events?.on?.(name,(payload:any)=>{if(name==="STREAM_TOKEN_RECEIVED"&&(payload?.type==="reasoning"||payload?.chatId!==this.chatId))return;if(name==="CHAT_SWITCHED"){if(String(this.ctx.getActiveChat?.()?.chatId||"")!==this.chatId)this.reload()}else{if(["MESSAGE_EDITED","MESSAGE_SWIPED","SWIPE_EDITED"].includes(name))this.closeCardEditor();this.schedule()}})
+    // Ordinary token events do not alter a completed Cast island. Only exact
+    // marker mutations and committed lifecycle changes invalidate the plan.
+    for(const name of ["CHAT_SWITCHED","MESSAGE_EDITED","MESSAGE_SWIPED","SWIPE_EDITED","MESSAGE_DELETED","MESSAGE_SENT","CHARACTER_MESSAGE_RENDERED","GENERATION_STARTED","GENERATION_ENDED","GENERATION_STOPPED"]){
+      const unsub=ctx.events?.on?.(name,(payload:any)=>{
+        if(name!=="CHAT_SWITCHED"&&payload?.chatId&&payload.chatId!==this.chatId)return
+        if(name==="CHAT_SWITCHED"&&String(this.ctx.getActiveChat?.()?.chatId||"")!==this.chatId){this.reload();return}
+        if(["MESSAGE_EDITED","MESSAGE_SWIPED","SWIPE_EDITED","MESSAGE_DELETED"].includes(name))this.closeCardEditor()
+        this.schedule()
+      })
       if(typeof unsub==="function")this.cleanups.push(unsub)
     }
-    // React owns the source. Direction marker or slot changes can alter later
-    // cards, even when the later cards' packet identities do not change.
+    // React owns the source. Invalidate only ancestors of changed markers;
+    // ordinary text and mutations inside our Shadow Roots never trigger work.
     this.observer=new MutationObserver(records=>{
       const selector="[data-ss-cast-slot],[data-ss-stage-cue]"
-      if(records.some(record=>record.type==="attributes" || [...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1 && ((node as Element).matches?.(selector) || (node as Element).querySelector?.(selector)))))this.schedule()
+      let changed=false
+      for(const record of records){
+        if(record.type!=="attributes"&&![...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1 && ((node as Element).matches?.(selector) || (node as Element).querySelector?.(selector))))continue
+        changed=true
+        if(record.type==="attributes"&&record.target instanceof HTMLElement&&record.attributeName==="data-ss-cast-slot"&&record.target.dataset.ssCastSlot!=="1")this.releaseCard(record.target)
+        for(let ancestor:Element|null=record.target instanceof Element?record.target:record.target.parentElement;ancestor;ancestor=ancestor.parentElement){this.markerCache.delete(ancestor);this.directionCache.delete(ancestor)}
+      }
+      if(changed)this.schedule()
     })
     // React can reuse a placeholder and update only its packet attributes.
     // Observe only our exact source markers, never general host UI attributes.
@@ -705,6 +741,7 @@ class StudioCastNarrative {
       this.library=cleanCastLibrary(null);this.librarySignature=""
     }
     this.libraryRevision++
+    this.pendingHydrations=[];this.pendingHydrationIndex=0;this.markerCache=new WeakMap();this.directionCache=new WeakMap();this.historyDirections.clear();this.renderLibrary=null
     this.loadId=createRequestId()
     this.ctx.sendToBackend({type:"load_cast_library",requestId:this.loadId,presentationOnly:true})
     if(castKey(this.chatId))this.requestCardOverrides(0)
@@ -723,13 +760,63 @@ class StudioCastNarrative {
     this.schedule()
   }
   private schedule=():void=>{
+    if(this.disposed)return
+    this.planDirty=true
+    this.requestHydrationFrame()
+  }
+  private requestHydrationFrame():void{
     if(this.disposed||this.queued)return
     this.queued=true
-    this.frame=requestAnimationFrame(()=>{this.queued=false;this.frame=0;if(!this.disposed)this.hydrate()})
+    this.frame=requestAnimationFrame(()=>{
+      this.queued=false;this.frame=0
+      if(this.disposed)return
+      if(String(this.ctx.getActiveChat?.()?.chatId||"")!==this.chatId){this.reload();return}
+      if(this.planDirty){this.planDirty=false;this.hydrate()}
+      // Rebuild the plan on newer events, but otherwise do not traverse history
+      // again just to continue a batch. Cap even unusually cheap card mounts.
+      const start=performance.now();let processed=0
+      while(this.pendingHydrationIndex<this.pendingHydrations.length&&processed<6&&(processed===0||performance.now()-start<6)){
+        this.pendingHydrations[this.pendingHydrationIndex++].run();processed++
+      }
+      if(this.pendingHydrationIndex>=this.pendingHydrations.length){this.pendingHydrations=[];this.pendingHydrationIndex=0}
+      if(this.pendingHydrations.length||this.planDirty)this.requestHydrationFrame()
+    })
+  }
+  private releaseCard(host:HTMLElement):void{
+    // React may repurpose a span for native prose. Leave unrelated Shadow
+    // Roots alone, but expose the native text of a former Studio island.
+    const root=host.shadowRoot,content=root?.querySelector<HTMLElement>(".ss-cast-island-content")
+    if(root&&content){
+      if(content.innerHTML!=="<slot></slot>")content.replaceChildren(document.createElement("slot"))
+      if(castIslandStyleSheet&&"adoptedStyleSheets" in root&&root.adoptedStyleSheets.includes(castIslandStyleSheet))root.adoptedStyleSheets=root.adoptedStyleSheets.filter(sheet=>sheet!==castIslandStyleSheet)
+      root.querySelector('style[data-ss-cast-island-style="1"]')?.remove()
+    }
+    this.mounts.delete(host);this.fallbackSignatures.delete(host);this.stageDirections.delete(host)
+  }
+  private rowDirections(element:Element,direction:StageSceneState,user:boolean){
+    let markers=this.markerCache.get(element)
+    if(!markers){
+      const selector="[data-ss-cast-slot='1'],span[data-ss-stage-cue]"
+      if(!element.querySelector(selector))markers=[]
+      else markers=[...(theaterContentRoot(element)||element).querySelectorAll<HTMLElement>(selector)]
+      this.markerCache.set(element,markers)
+    }
+    const input=JSON.stringify(direction),cached=this.directionCache.get(element)
+    if(cached?.markers===markers&&cached.input===input&&cached.user===user)return cached
+    const outgoing={...direction},cards:{host:HTMLElement;direction:StageSceneState}[]=[]
+    for(const host of markers){
+      if(host.hasAttribute('data-ss-stage-cue')){
+        if(!user&&!host.closest('pre,code,blockquote,[data-lumiverse-html-island]')){const cue=stageCueDecode(host.dataset.ssStageCue||'');if(cue)stageSceneCue(outgoing,cue)}
+        continue
+      }
+      if(user){this.releaseCard(host);continue}
+      stageSceneAdvance(outgoing,castKey(host.dataset.ssCastBackground).toLowerCase(),castAtmosphereKey(host.dataset.ssCastAtmosphere))
+      cards.push({host,direction:{...outgoing}})
+    }
+    const result={markers,input,user,outgoing,cards};this.directionCache.set(element,result);return result
   }
   private hydrate():void{
-    if(String(this.ctx.getActiveChat?.()?.chatId||"")!==this.chatId){this.reload();return}
-    const group=castLibraryForChat(this.library,this.chatId)
+    const {group,assets}=this.cachedRenderLibrary()
     const recent=this.recentCardMessages()
     const localRecent=recent.filter((m:any)=>!m.chat_id||m.chat_id===this.chatId)
     const meta=new Map<string,any>(localRecent.map((m:any)=>[m.id,m]))
@@ -737,70 +824,92 @@ class StudioCastNarrative {
     const mounted=new Map(rows.map(r=>[r.messageId,r.element]))
     const ordered=this.ctx.messages?.listMessageIds?.()||[]
     const order=ordered.length?ordered:rows.map(r=>r.messageId)
-    // Rebuild direction from the selected message order on every hydration.
-    // A virtualized row may be recovered from available canonical history;
-    // an unknown gap clears state rather than leaking a later scene backward.
-    let direction=stageSceneState()
+    const historyDirections=new Map<string,{source:string;input:string;outgoing:StageSceneState}>()
+    const jobs:{element:Element;run:()=>void}[]=[]
+    let running=stageSceneState()
     for(const messageId of order){
       const message=meta.get(messageId),element=mounted.get(messageId)
-      if(!element){if(message?.is_user===false&&typeof message.content==='string')stageSceneHistory(direction,message.content);else if(!message||message.is_user!==true)direction=stageSceneState();continue}
-      if(!element.querySelector("[data-ss-cast-slot='1'],span[data-ss-stage-cue]"))continue
+      if(!element){
+        if(message?.is_user===false&&typeof message.content==='string'){
+          const input=JSON.stringify(running),source=message.content,prior=this.historyDirections.get(messageId)
+          const next=prior?.input===input&&prior.source===source?prior:{source,input,outgoing:{...running}}
+          if(next!==prior)stageSceneHistory(next.outgoing,source)
+          historyDirections.set(messageId,next);running=next.outgoing
+        }else if(!message||message.is_user!==true)running=stageSceneState()
+        continue
+      }
       const swipe=message?.swipe_id
-      const source=theaterContentRoot(element)||element
-      for(const host of source.querySelectorAll<HTMLElement>("[data-ss-cast-slot='1'],span[data-ss-stage-cue]")){
-        if(host.hasAttribute('data-ss-stage-cue')){if(message?.is_user!==true&&!host.closest('pre,code,blockquote,[data-lumiverse-html-island]')){const cue=stageCueDecode(host.dataset.ssStageCue||'');if(cue)stageSceneCue(direction,cue)}continue}
-        stageSceneAdvance(direction,castKey(host.dataset.ssCastBackground).toLowerCase(),castAtmosphereKey(host.dataset.ssCastAtmosphere))
-        this.stageDirections.set(host,{...direction})
+      const projected=this.rowDirections(element,running,message?.is_user===true)
+      running=projected.outgoing
+      for(const {host,direction} of projected.cards){
+        this.stageDirections.set(host,direction)
         const key=host.dataset.ssCastKey||"",data=host.dataset.ssCastPacket||""
-        if(!/^[\p{L}\p{N}_-]{1,130}$/u.test(key)||!data)continue
         const explicitBackground=castKey(host.dataset.ssCastBackground)||""
         const background=explicitBackground||(direction.sceneDirected?direction.scene:"")
-        // Check exact inputs before decoding, hashing and resolving members.
-        // Direction is advanced even for unchanged slots above.
-        const signature=JSON.stringify([this.chatId,messageId,swipe,host.dataset.ssCastIndex,key,data,explicitBackground,background,host.dataset.ssCastWardrobe,host.dataset.ssCastRequestedExpression,host.dataset.ssCastAtmosphere,direction.lightingDirected?direction.lighting:"",direction.weather,direction.sceneDirected,this.libraryRevision,group.activeGroupId])
-        const previous=this.mounts.get(host)
-        if(previous?.signature===signature)continue
-        if(!castDecodeIsland(data))continue
-        const identity=this.cardIdentity(host,messageId,swipe),candidate=this.cardOverrides[identity]
-        const member=this.cardMember(key.toLowerCase(),group,castKey(host.dataset.ssCastWardrobe))
+        // Resolve using the revision-scoped index and memoized card identity.
+        // Preferences affect only their member/card, not the whole library.
+        const valid=/^[\p{L}\p{N}_-]{1,130}$/u.test(key)&&/^[\w-]{1,64000}$/.test(data)
+        const identity=valid?this.cardIdentity(host,messageId,swipe):"",candidate=this.cardOverrides[identity]
+        const member=valid?this.cardMember(key.toLowerCase(),group,castKey(host.dataset.ssCastWardrobe),assets):undefined
         const local=candidate?.memberId===member?.id?candidate:undefined
         const preference=member?this.memberPreferences[member.id]:undefined
-        const override=member&&preference?castMemberCardGeometry(member.id,preference,local?.expression):local
-        const scoped=member?this.preferredLibrary(group,member.id,preference):group
-        const html=this.renderCard(host,scoped,override)
-        // No image in library? Keep the native fallback quotation readable.
-        if(!html){
-          // If an outfit was removed after hydration, reveal the original
-          // readable quote rather than leaving stale artwork in its Shadow DOM.
-          if(host.shadowRoot){const content=castIslandContent(host.shadowRoot);if(content.innerHTML!=="<slot></slot>")content.replaceChildren(document.createElement("slot"));this.mounts.set(host,{root:host.shadowRoot,content,signature})}
-          continue
-        }
-        const root=host.shadowRoot||host.attachShadow({mode:"open"})
-        castAttachIslandStyle(root)
-        const content=previous?.content?.isConnected ? previous.content : castIslandContent(root)
-        if(content.innerHTML!==html)content.innerHTML=html
-        this.paintCardGeometry(content,override)
-        const hydratedCard=content.querySelector<HTMLElement>("[data-swarm-cast]")
-        if(hydratedCard&&member){
-          hydratedCard.dataset.castMemberId=member.id
-          if(!host.dataset.ssCastAtmosphere&&direction.lightingDirected)hydratedCard.dataset.castStageInheritedMood=direction.lighting
-          else delete hydratedCard.dataset.castStageInheritedMood
-          if(!explicitBackground&&direction.sceneDirected)hydratedCard.dataset.castStageInheritedScene=direction.scene
-          else delete hydratedCard.dataset.castStageInheritedScene
-          // Explicit scenery survives even if the chosen card is not a scene template.
-          if(background!=="none"){
-            const castGroup=scoped.groups.find(item=>item.id===member.groupId),bg=castGroup?.backgrounds.find(item=>item.key===background||item.aliases.includes(background))||((explicitBackground||!background)?castGroup?.backgrounds.find(item=>item.key===castGroup.defaultBackground):undefined)
-            if(bg&&(background||bg.variants&&hydratedCard.style.getPropertyValue("--cast-world"))){hydratedCard.dataset.castSceneId=bg.id;hydratedCard.dataset.castSceneUrl=`/api/v1/images/${encodeURIComponent(bg.id)}`;if(bg.variants)hydratedCard.dataset.castLocationBase=hydratedCard.dataset.castSceneUrl}
+        const signature=JSON.stringify([this.chatId,messageId,swipe,host.dataset.ssCastIndex,valid?key:"",valid?data:"",explicitBackground,background,host.dataset.ssCastWardrobe,host.dataset.ssCastRequestedExpression,host.dataset.ssCastAtmosphere,direction.lightingDirected?direction.lighting:"",direction.weather,direction.sceneDirected,this.libraryRevision,group.activeGroupId,local,preference])
+        const previous=this.mounts.get(host)
+        if(previous?.signature===signature||this.fallbackSignatures.get(host)===signature)continue
+        jobs.push({element,run:()=>{
+          if(!host.isConnected||!element.contains(host)||this.disposed)return
+          const decoded=valid?castDecodeIsland(data):""
+          const override=member&&preference?castMemberCardGeometry(member.id,preference,local?.expression):local
+          const scoped=member?this.preferredLibrary(group,member.id,preference):group
+          const html=decoded?this.renderCard(host,scoped,override,assets,decoded):""
+          // No image in library? Keep the native fallback quotation readable.
+          if(!html){
+            // If an outfit was removed after hydration, reveal the original
+            // readable quote rather than leaving stale artwork in its Shadow DOM.
+            if(host.shadowRoot){const content=castIslandContent(host.shadowRoot);if(content.innerHTML!=="<slot></slot>")content.replaceChildren(document.createElement("slot"));this.mounts.set(host,{root:host.shadowRoot,content,signature})}
+            this.fallbackSignatures.set(host,signature)
+            return
           }
-        }
-        // Lazy image loading keeps a many-expression message inexpensive.
-        for(const image of content.querySelectorAll<HTMLImageElement>("img")){image.loading="lazy";image.decoding="async"}
-        this.mounts.set(host,{root,content,signature})
+          this.fallbackSignatures.delete(host)
+          const root=host.shadowRoot||host.attachShadow({mode:"open"})
+          castAttachIslandStyle(root)
+          const content=previous?.content?.isConnected ? previous.content : castIslandContent(root)
+          if(content.innerHTML!==html)content.innerHTML=html
+          this.paintCardGeometry(content,override)
+          const hydratedCard=content.querySelector<HTMLElement>("[data-swarm-cast]")
+          if(hydratedCard&&member){
+            hydratedCard.dataset.castMemberId=member.id
+            if(!host.dataset.ssCastAtmosphere&&direction.lightingDirected)hydratedCard.dataset.castStageInheritedMood=direction.lighting
+            else delete hydratedCard.dataset.castStageInheritedMood
+            if(!explicitBackground&&direction.sceneDirected)hydratedCard.dataset.castStageInheritedScene=direction.scene
+            else delete hydratedCard.dataset.castStageInheritedScene
+            // Explicit scenery survives even if the chosen card is not a scene template.
+            if(background!=="none"){
+              const castGroup=scoped.groups.find(item=>item.id===member.groupId),bg=castGroup?.backgrounds.find(item=>item.key===background||item.aliases.includes(background))||((explicitBackground||!background)?castGroup?.backgrounds.find(item=>item.key===castGroup.defaultBackground):undefined)
+              if(bg&&(background||bg.variants&&hydratedCard.style.getPropertyValue("--cast-world"))){hydratedCard.dataset.castSceneId=bg.id;hydratedCard.dataset.castSceneUrl=`/api/v1/images/${encodeURIComponent(bg.id)}`;if(bg.variants)hydratedCard.dataset.castLocationBase=hydratedCard.dataset.castSceneUrl}
+            }
+          }
+          // Lazy image loading keeps a many-expression message inexpensive.
+          for(const image of content.querySelectorAll<HTMLImageElement>("img")){image.loading="lazy";image.decoding="async"}
+          this.mounts.set(host,{root,content,signature})
+        }})
       }
     }
+    this.historyDirections=historyDirections
+    // Visible rows first, without measuring every individual card. DOM order
+    // within a row remains stable and no placeholder is moved or rewritten.
+    if(jobs.length>6){
+      const priorities=new Map<Element,number>()
+      for(const job of jobs)if(!priorities.has(job.element)){
+        const rect=job.element.getBoundingClientRect()
+        priorities.set(job.element,rect.bottom>=0&&rect.top<=window.innerHeight?0:Math.min(Math.abs(rect.bottom),Math.abs(rect.top-window.innerHeight))+1)
+      }
+      jobs.sort((a,b)=>priorities.get(a.element)!-priorities.get(b.element)!)
+    }
+    this.pendingHydrations=jobs;this.pendingHydrationIndex=0
   }
   destroy():void{
-    this.disposed=true;this.clearCardLoad();this.observer?.disconnect();this.observer=null
+    this.disposed=true;this.pendingHydrations=[];this.historyDirections.clear();this.renderLibrary=null;this.clearCardLoad();this.observer?.disconnect();this.observer=null
     if(this.frame)cancelAnimationFrame(this.frame)
     this.closeQuickMenu();this.closeCardEditor()
     if(this.cardSave){window.clearTimeout(this.cardSave.timer);this.cardSave=null}

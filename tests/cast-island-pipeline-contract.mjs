@@ -51,3 +51,22 @@ assert.equal(transform('`'+escapedPacket+'`'),'`'+escapedPacket+'`','Escaped syn
 assert.equal(transform('```html\n'+escapedPacket+'\n```'),'```html\n'+escapedPacket+'\n```')
 assert.equal(transform(escapedProjection),escapedProjection)
 console.log('CAST ISLAND CONTRACT PASS: exact source order, braille color, multi-packet, foreign controls, streaming partial, idempotence')
+
+// Malformed render envelopes must not leak a raw tag next to the inner card.
+// The strict production/admission grammar is unchanged by this display repair.
+const nested='Before <swarm-cast=Shoto-neutral>Outer prose. <swarm-cast=Shoto-approval>"Owned dialogue."</swarm-cast> More prose.</swarm-cast> After.'
+const recovered=transform(nested)
+assert.equal((recovered.match(/data-ss-cast-slot="1"/g)||[]).length,1)
+assert.ok(recovered.startsWith('Before Outer prose. ')&&recovered.endsWith(' More prose. After.'))
+assert.doesNotMatch(recovered,/<\/?swarm-cast[=>]/i)
+assert.equal(transform('Before <swarm-cast=Shoto-neutral unsupported=1>"Readable."</swarm-cast> After.'),'Before "Readable." After.')
+assert.equal(transform('Before <swarm-cast=Shoto-neutral>" "</swarm-cast> "Outside."'),'Before  "Outside."')
+assert.equal(transform('Before &lt;swarm-cast=Shoto-neutral&gt;unfinished'),'Before ')
+assert.equal(transform('Before &lt;swarm-cast=Shoto-neutral'),'Before ')
+const long='漢'.repeat(16000)
+const longProjected=transform(`<swarm-cast=Shoto-neutral>${long}</swarm-cast>`)
+assert.equal(Buffer.from(longProjected.match(/data-ss-cast-packet="([\w-]+)"/)[1],'base64url').toString(),long)
+assert.equal(transform(`<swarm-cast=Shoto-neutral>${long}a</swarm-cast>`),long+'a','oversized packets degrade to readable prose')
+assert.equal(transform('```html\n'+nested),'```html\n'+nested,'unfinished code fence remains literal')
+assert.equal(transform('<!--'+nested),'<!--'+nested,'unfinished foreign comment remains literal')
+console.log('Cast recovery PASS: nested and malformed wrappers, empty body, escaped pending, Unicode boundary and protected regions')
