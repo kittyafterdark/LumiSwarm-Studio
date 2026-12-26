@@ -25,7 +25,7 @@ function theaterActorTimeline(frames:TheaterFrame[],clears:ReadonlySet<string>=n
 }
 function theaterStageDefaults(art:TheaterArtSettings){
  const id=art.preset
- return {actors:art.actors??(['renai','reverie','ghost'].includes(id)),limit:art.actorLimit??2,saturation:art.actorSaturation??(id==='renai'?30:0),scale:art.actorScale??92,opacity:art.actorOpacity??100,actorBrightness:art.actorBrightness??75,motion:art.actorMotion!==false,scenery:art.scenery??({ghost:'crt',reverie:'celestial',velvet:'deco',ephemera:'manuscript','paper-riot':'halftone',critical:'halftone'} as Partial<Record<TheaterArtId,TheaterSceneryId>>)[id]??'none',placement:art.sceneryPlacement??'fallback',tint:art.sceneryTint||theaterArtPalette(art)[3],patternOpacity:art.sceneryOpacity??65,patternScale:art.sceneryScale??100,brightness:art.brightness??100,vignette:art.vignette??0}
+ return {actors:art.actors??(['renai','reverie','ghost'].includes(id)),limit:art.actorLimit??2,saturation:art.actorSaturation??(id==='renai'?30:0),scale:art.actorScale??92,opacity:art.actorOpacity??100,actorBrightness:art.actorBrightness??75,motion:art.actorMotion!==false,scenery:art.scenery??({ghost:'crt',reverie:'celestial',velvet:'deco',ephemera:'manuscript','paper-riot':'halftone',critical:'halftone',redline:'halftone','low-tide':'ink'} as Partial<Record<TheaterArtId,TheaterSceneryId>>)[id]??'none',placement:art.sceneryPlacement??'fallback',tint:art.sceneryTint||theaterArtPalette(art)[3],patternOpacity:art.sceneryOpacity??65,patternScale:art.sceneryScale??100,brightness:art.brightness??100,vignette:art.vignette??0}
 }
 // Positions are based on the latest observed side; opposing actors never share a slot.
 // An explicit side wins for the most recent actor, then other actors take free slots.
@@ -115,12 +115,13 @@ const THEATER_STAGECRAFT_CSS=`
 .stagecraft-actors{z-index:0;inset:auto;overflow:hidden;isolation:isolate}
 .stage-actor-memory{position:absolute;bottom:0;left:var(--actor-x,50%);width:min(48%,580px);height:92%;margin:0;display:flex;align-items:flex-end;justify-content:center;opacity:0;transform:translateX(-50%) scale(var(--actor-scale,.92));transform-origin:center bottom;filter:saturate(var(--actor-sat,.15)) brightness(var(--actor-brightness,.75));transition:opacity .28s ease,filter .28s ease,transform .28s ease,left .28s ease;}
 .stage-actor-memory[data-visible=true]{opacity:var(--actor-opacity,.76)}
-.stage-actor-memory img{width:100%;height:100%;object-fit:contain;object-position:bottom center;display:block;filter:drop-shadow(0 8px 24px #0005)}
+.shell[data-art=redline] > .stagecraft-actors[data-mode=native] .stage-actor-memory[data-active=true]{--cut-shadow:drop-shadow(-4px 0 var(--ink)) drop-shadow(9px 3px var(--accent))}
+.stage-actor-memory img{width:100%;height:100%;object-fit:contain;object-position:bottom center;display:block;filter:var(--cut-shadow,drop-shadow(0 8px 24px #0005))}
 .stage-actor-memory figcaption{display:none}.stagecraft-actors[data-actor-count="3"] .stage-actor-memory,.stagecraft-actors[data-actor-count="4"] .stage-actor-memory{width:33%}
 .stagecraft-actors[data-mode=world] .stage-actor-memory{height:92%;width:50%}
 .shell[data-actors-visible=true][data-screen=narration] .frame[data-kind=narration]{margin-top:auto;margin-bottom:0;gap:8px;max-width:min(var(--art-width),100%)}
-.shell[data-actors-visible=true][data-screen=narration] .prose{background:linear-gradient(0deg,color-mix(in srgb,var(--art-bg) 94%,transparent),color-mix(in srgb,var(--art-bg) 78%,transparent));text-shadow:0 2px 4px #0008;}
-.shell[data-art=renai][data-actors-visible=true] .frame[data-kind=narration]{max-width:min(1100px,100%)}
+.shell[data-actors-visible=true][data-screen=narration]:where(:not([data-narration=renai],[data-narration=redline],[data-narration=low-tide])) .prose{background:linear-gradient(0deg,color-mix(in srgb,var(--art-bg) 94%,transparent),color-mix(in srgb,var(--art-bg) 78%,transparent));text-shadow:0 2px 4px #0008;}
+
 .shell[data-art=ghost] .stage-actor-memory{height:54%;bottom:33%;width:min(40%,360px);border:1px solid var(--accent);background:radial-gradient(ellipse,#31553c,#07130b);overflow:hidden;filter:saturate(var(--actor-sat)) sepia(.5) hue-rotate(65deg) brightness(var(--actor-brightness,.75));}
 .shell[data-art=ghost] .stage-actor-memory img{object-fit:cover;object-position:50% 14%}.shell[data-art=ghost] .stage-actor-memory::after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(0deg,#05100955 0 1px,transparent 1px 3px)}
 .shell[data-art=ephemera] .stage-actor-memory{bottom:26%;height:64%;padding:9px 9px 24px;background:var(--plate);border:1px solid var(--accent);box-shadow:0 4px 10px #0005;transform:translateX(-50%) rotate(-3deg) scale(var(--actor-scale))}.shell[data-art=ephemera] .stage-actor-memory:nth-child(even){transform:translateX(-50%) rotate(3deg) scale(var(--actor-scale))}.shell[data-art=ephemera] .stage-actor-memory figcaption{display:block;position:absolute;bottom:5px;color:var(--ink);font:italic 11px Georgia}
@@ -140,7 +141,7 @@ const THEATER_STAGECRAFT_CSS=`
 .shell[data-stage-mood]:not([data-stage-mood=none])[data-art=ghost] .scenery{filter:var(--cast-atmosphere-scene,brightness(1)) brightness(var(--stage-brightness,1)) grayscale(1)}
 .shell[data-stage-mood]:not([data-stage-mood=none])[data-art=ephemera] .scenery{filter:var(--cast-atmosphere-scene,brightness(1)) brightness(var(--stage-brightness,1)) sepia(.5) blur(var(--art-blur))}
 .shell[data-stage-mood]:not([data-stage-mood=none]) .stagecraft-light{background:radial-gradient(ellipse at 50% 44%,transparent 35%,rgba(0,0,0,var(--stage-vignette,0)) 100%),var(--cast-atmosphere-wash)}
-.shell[data-stage-mood]:not([data-stage-mood=none]) .stage-actor-memory img{filter:var(--cast-atmosphere-actor,brightness(1)) drop-shadow(0 8px 24px #0005)}
+.shell[data-stage-mood]:not([data-stage-mood=none]) .stage-actor-memory img{filter:var(--cast-atmosphere-actor,brightness(1)) var(--cut-shadow,drop-shadow(0 8px 24px #0005))}
 .shell[data-stage-mood-transition=true] .scenery,.shell[data-stage-mood-transition=true] .stage-actor-memory img{transition:filter .25s ease}
 @media(prefers-reduced-motion:reduce){.stage-actor-memory,.shell[data-stage-mood-transition=true] .scenery,.shell[data-stage-mood-transition=true] .stage-actor-memory img{transition:none!important}}
 `
@@ -163,6 +164,8 @@ function theaterNativeCast(f:TheaterFrame,art:TheaterArtSettings,projection:HTML
  const composition=CAST_PRESENTATION_INDEX.get(card.dataset.castPreset||'')?.composition
  if(art.staging!=='native'&&composition!=='scene')return null
  const dock=document.createElement('section');dock.className='native-dialogue';dock.dataset.sourcePreset=card.dataset.castPreset||''
+ dock.dataset.side=actor.side
+ dock.dataset.ink=card.dataset.castInk||raw.dataset.castInk||'auto'
  const head=document.createElement('div');head.className='native-dialogue-head';const name=document.createElement('strong');name.textContent=actor.name;const mood=document.createElement('small');mood.textContent=actor.expression;head.append(name,mood)
  const text=document.createElement('div');text.className='native-quote';text.dataset.swarmCastDialogue='true';const voice=raw.style.getPropertyValue('--cast-voice').trim();if(voice&&voice.length<80&&!/[;{}]/.test(voice)&&!/url\s*\(|var\s*\(/i.test(voice)&&CSS.supports('color',voice)){text.style.color=voice;dock.style.setProperty('--native-voice',voice)}
  theaterInlinePaint(dialogue,text);for(const child of [...dialogue.childNodes]){const copy=theaterCopy(child,false);if(copy)text.append(copy)}

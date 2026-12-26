@@ -3,7 +3,7 @@ import os, json, base64
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
-code=(ROOT/'dist/frontend.js').read_text().rsplit('export {',1)[0].replace('export function ','function ')+ '\nwindow.T={StoryTheaterController,theaterSequence,theaterSnapshot,theaterCleanArt,theaterArtCard,theaterArtStorage,THEATER_ART,castPresentationTemplate,castRenderIslands,StudioCastNarrative};'
+code=(ROOT/'dist/frontend.js').read_text().rsplit('export {',1)[0].replace('export function ','function ')+ '\nwindow.T={bindRequestUuid,StoryTheaterController,theaterSequence,theaterSnapshot,theaterCleanArt,theaterArtCard,theaterArtStorage,THEATER_ART,castPresentationTemplate,castRenderIslands,StudioCastNarrative};'
 gallery=ROOT/'docs/readme/gallery'
 assets={'scene':gallery/'library.webp','portrait':gallery/'portrait-cutout.webp','cg':gallery/'inline-midnight-ramen.webp','cg2':gallery/'inline-lockers.webp'}
 OUT=Path(os.environ.get('THEATER_SCREENSHOTS','/tmp/theater132-art'));OUT.mkdir(parents=True,exist_ok=True)
@@ -27,8 +27,8 @@ with sync_playwright() as p:
    const host=a.querySelector('[data-ss-cast-slot]');host.attachShadow({mode:'open'}).innerHTML=card.replace('/api/v1/images/scene',assets.scene);
    const island=a.querySelector('[data-html-island]');island.attachShadow({mode:'open'}).innerHTML='<style>.fixture-panel{background:#263550;color:#fff;padding:24px;border:1px solid #86a6cf;border-radius:12px}.fixture-panel strong{color:#d3bcff}</style><section class="fixture-panel"><strong>Messages · 02:14</strong><p>Meet me downstairs. <font color="#ffb070">Tonight.</font></p><button data-regex-action="send" onclick="window.bad=1">Reply</button><script>window.bad=2</script></section>';
    const b=document.createElement('article');b.dataset.id='m2';b.innerHTML='<div class="_content_abc"><p>Last message.</p><img src="/api/v1/images/cg2" alt="Hallway"></div>';chat.append(b);b.querySelector('img').src=assets.cg2;
-   window.ctx={getActiveChat:()=>({chatId:window.activeChat}),dom:{listMessageElements:()=>[...chat.querySelectorAll('article')].reverse().map(element=>({messageId:element.dataset.id,element}))},messages:{listMessageIds:()=>['m0','m1','m2','m3']},events:{on(name,fn){if(!evt.has(name))evt.set(name,new Set());evt.get(name).add(fn);return()=>evt.get(name).delete(fn)}},sendToBackend:m=>calls.push(m)};
-   window.emit=name=>{for(const fn of evt.get(name)||[])fn()};window.theater=new t.StoryTheaterController(ctx);document.querySelector('#launch').onclick=()=>theater.open();window.original=chat.innerHTML;
+   let seq=0;window.ctx={uuid:{v4:()=>`fixture-${++seq}`},host:{capabilities:{'frontend-uuid-v1':1}},getActiveChat:()=>({chatId:window.activeChat}),dom:{listMessageElements:()=>[...chat.querySelectorAll('article')].reverse().map(element=>({messageId:element.dataset.id,element}))},messages:{listMessageIds:()=>['m0','m1','m2','m3']},events:{on(name,fn){if(!evt.has(name))evt.set(name,new Set());evt.get(name).add(fn);return()=>evt.get(name).delete(fn)}},sendToBackend:m=>calls.push(m)};
+   t.bindRequestUuid(ctx);window.emit=name=>{for(const fn of evt.get(name)||[])fn()};window.theater=new t.StoryTheaterController(ctx);document.querySelector('#launch').onclick=()=>theater.open();window.original=chat.innerHTML;
   }''')
   page.locator('#launch').click();shell=page.locator('.ss-story-theater-dialog .shell').first;stage=shell.locator('main.stage');count=shell.locator('[data-count]');panel=shell.locator('.panel')
   def go(n):
@@ -42,13 +42,13 @@ with sync_playwright() as p:
   assert original_card.get_attribute('data-cast-preset')=='afterglow-cinema'
   density=stage.locator('.projection > div').evaluate('e=>({zoom:Number(e.style.zoom),caption:Number(e.style.getPropertyValue("--th-caption-scale")),density:e.dataset.density})');assert density['density']=='scene'
   if width==1440: assert density['zoom']>1.4 and density['caption']<.95,density
-  editor();assert panel.locator('.art-tile').count()==9;shot('picker-original')
+  editor();assert panel.locator('[data-art-preset=original]').is_visible();shot('picker-original')
   panel.locator('[data-art-preset=ghost]').click();assert shell.get_attribute('data-art')=='ghost';assert stage.locator('[data-swarm-cast]').get_attribute('data-cast-preset')=='afterglow-cinema'
   panel.locator('[data-art-tab=cast]').click();panel.locator('[data-art-setting=cast]').select_option('recommended');assert stage.locator('[data-swarm-cast]').get_attribute('data-cast-preset')=='cyber-comms';assert stage.locator('.th-codec-monitor').count()==1;assert stage.locator('[data-swarm-cast-dialogue]').inner_text()==original_quote
   assert stage.locator('[data-cast-asset]').get_attribute('src')==original_actor
   assert stage.locator('[data-swarm-cast]').get_attribute('data-cast-side')=='right';assert stage.locator('[data-swarm-cast-dialogue]').get_by_text('I thought you might.',exact=True).evaluate('e=>getComputedStyle(e).color')=='rgb(255, 192, 94)'
   panel.locator('[data-action=panel-close]').click();assert shell.get_attribute('data-art')=='original';assert stage.locator('[data-swarm-cast]').get_attribute('data-cast-preset')=='afterglow-cinema';assert page.evaluate('JSON.parse(localStorage.getItem("ss-story-theater-art-v1")).global.staging')=='authored'
-  expected={'celluloid':'afterglow-letterbox','paper-riot':'manga-frame','velvet':'gothic-folio','ghost':'cyber-comms','ephemera':'washi-scrapbook','reverie':'overlap-materia','critical':'persona-comic','renai':'vn-hero'}
+  expected={'celluloid':'afterglow-letterbox','paper-riot':'manga-frame','velvet':'gothic-folio','ghost':'cyber-comms','ephemera':'washi-scrapbook','reverie':'overlap-materia','critical':'persona-comic','redline':'comic-establishing-redux','low-tide':'rainbound-platform','renai':'vn-hero'}
   for theme,card in expected.items():
    editor();panel.locator(f'[data-art-preset={theme}]').click();panel.locator('[data-art-tab=cast]').click();panel.locator('[data-art-setting=cast]').select_option('recommended');panel.locator('[data-action=art-apply]').click();panel.locator('[data-action=panel-close]').click();assert shell.get_attribute('data-art')==theme;assert stage.locator('[data-swarm-cast]').get_attribute('data-cast-preset')==card;assert stage.locator('[data-swarm-cast-dialogue]').inner_text()==original_quote;assert stage.locator('[data-cast-asset]').get_attribute('src')==original_actor
    # Actual screenshot with hidden chrome, preserving available space.

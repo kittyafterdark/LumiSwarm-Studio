@@ -1,5 +1,5 @@
 // Theater-only art direction. No mutation of Cast, chat, or backend settings.
-type TheaterArtId='original'|'celluloid'|'paper-riot'|'velvet'|'ghost'|'ephemera'|'reverie'|'critical'|'renai'
+type TheaterArtId='original'|'celluloid'|'paper-riot'|'velvet'|'ghost'|'ephemera'|'reverie'|'critical'|'renai'|'redline'|'low-tide'
 interface TheaterArtPreset {id:TheaterArtId;name:string;tag:string;card:string;palette:[string,string,string,string,string];font:string;weather:TheaterWeather;transition:string;labels:[string,string,string,string];tools:[string,string,string];mark:string}
 const THEATER_ART: TheaterArtPreset[]=[
  {id:'original',name:'Original Theater',tag:'The familiar stage',card:'vn-hero',palette:['#100e17','#18151e','#f3eff5','#d3bcff','#b4a9bd'],font:'serif',weather:'none',transition:'dissolve',labels:['Narration','Cast stage','Event CG','HTML island'],tools:['Story Theater','Story backlog','CG gallery'],mark:'◆'},
@@ -10,7 +10,9 @@ const THEATER_ART: TheaterArtPreset[]=[
  {id:'ephemera',name:'Ephemera',tag:'Journal · taped memories',card:'washi-scrapbook',palette:['#c3ae92','#f7efdb','#49362a','#85503d','#685243'],font:'serif',weather:'none',transition:'page',labels:['A page from the journal','Remembered words','Photograph','Clipping'],tools:['ephemera · keepsakes','Page index','Photo album'],mark:'↪'},
  {id:'reverie',name:'Frosted Reverie',tag:'Dream · floating iridescence',card:'overlap-materia',palette:['#292c49','#37354d','#fff3fc','#e6c6f4','#d3c6e2'],font:'serif',weather:'petals',transition:'dissolve',labels:['A drifting thought','A presence','Dream fragment','Echo'],tools:['frosted reverie','Dream threads','Fragments'],mark:'✧'},
  {id:'critical',name:'Critical Hit',tag:'Pop art · hard-cut energy',card:'persona-comic',palette:['#16171c','#fff4d9','#fff4d9','#ff5262','#c5b9ad'],font:'sans',weather:'none',transition:'slash',labels:['STORY BEAT!','VOICE / CUT IN','SPECIAL EVENT!','INCOMING!'],tools:['CRITICAL HIT!!','Beat list','Event unlocks'],mark:'▶▶'},
- {id:'renai',name:'Ren’ai',tag:'Classic visual novel',card:'vn-hero',palette:['#172334','#1c293f','#f3f6ff','#a6c7ff','#b4c3d9'],font:'sans',weather:'none',transition:'dissolve',labels:['Narration','Dialogue','Event CG','Interlude'],tools:['Ren’ai · Story Mode','Backlog','CG collection'],mark:'▼'},
+ {id:'renai',name:'Ren’ai',tag:'Twilight · visual novel',card:'vn-hero',palette:['#19162e','#302748','#fff6fa','#ffbcd2','#d7cce5'],font:'book',weather:'none',transition:'dissolve',labels:['Narration','Dialogue','Event CG','Interlude'],tools:['Ren’ai · Story Mode','Backlog','CG collection'],mark:'▼'},
+ {id:'redline',name:'Redline',tag:'Street print · cut-paper dialogue',card:'comic-establishing-redux',palette:['#0d0c10','#141217','#fffdf4','#ff4051','#ddd8da'],font:'sans',weather:'none',transition:'slash',labels:['After hours','Cut-in','Flash frame','Signal'],tools:['REDLINE','Scene cuts','Flash frames'],mark:'▶'},
+ {id:'low-tide',name:'Low Tide',tag:'Harbor noir · worn transcripts',card:'rainbound-platform',palette:['#101c1c','#192625','#f4e6c9','#ff975e','#aec6b7'],font:'book',weather:'dust',transition:'fade',labels:['Observation','Testimony','Evidence','Correspondence'],tools:['Low Tide','Field notes','Evidence file'],mark:'▸'},
 ]
 const THEATER_ART_INDEX=new Map(THEATER_ART.map(p=>[p.id,p]))
 const THEATER_ART_KEY='ss-story-theater-art-v1'

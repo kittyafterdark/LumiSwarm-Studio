@@ -36,6 +36,15 @@ with sync_playwright() as p:
   go(1);assert shell.get_attribute('data-native')=='true';assert stage.locator('.projection').count()==0;assert stage.locator('.native-quote').inner_text()=='“I thought you might come back.”';assert visible()==1
   assert layer.locator('[data-active=true]').evaluate('e=>getComputedStyle(e).filter')=='none';assert layer.locator('[data-active=true]').evaluate('e=>getComputedStyle(e).opacity')=='1';shot('first')
   go(3);assert visible()==2;assert layer.locator('[data-actor-id="member:shoto"]').evaluate('e=>getComputedStyle(e).filter')=='saturate(0.3) brightness(0.75)';assert layer.locator('[data-active=true]').get_attribute('data-actor-id')=='member:ren';assert stage.locator('.native-quote').evaluate('e=>getComputedStyle(e).color')=='rgb(239, 202, 255)';assert stage.locator('.native-location').inner_text()=='The library';assert stage.locator('.native-dialogue').bounding_box()['width']<=width;shot('native-dialogue')
+  for look in ['redline','low-tide','renai']:
+   editor();panel.locator('[data-art-tab=looks]').click();tile=panel.locator(f'[data-art-preset="{look}"]');tile.click()
+   assert tile.get_attribute('aria-pressed')=='true';assert tile.locator('.native-dialogue').count()==1
+   panel.locator('[data-action=art-apply]').click();page.keyboard.press('Escape')
+   assert shell.get_attribute('data-art')==look and stage.locator('.native-quote').inner_text()=='“You were waiting?”'
+   assert stage.locator('.native-quote').evaluate('e=>getComputedStyle(e).color')=='rgb(239, 202, 255)'
+   assert stage.evaluate('s=>s.scrollWidth<=s.clientWidth+1 && s.querySelector(".native-quote").getBoundingClientRect().bottom<=s.getBoundingClientRect().bottom+1')
+   assert stage.locator('.native-dialogue-head').bounding_box()['y'] < stage.locator('.native-quote').bounding_box()['y']
+   shot(look+'-pair');go(1);shot(look+'-solo');go(2);shot(look+'-story');go(3)
   go(4);assert visible()==2;assert layer.locator('[data-active=true]').count()==0;shot('narration');go(6);assert layer.locator('[data-active=true]').get_attribute('data-expression')=='amusement';go(3);assert layer.locator('[data-actor-id="member:shoto"]').get_attribute('data-expression')=='deadpan'
   editor();panel.locator('[data-art-tab=cast]').click();panel.locator('[data-art-setting=staging]').select_option('authored');assert stage.locator('[data-swarm-cast]').get_attribute('data-cast-preset')=='vn-hero';assert visible()==1;assert shell.get_attribute('data-card-dock')=='true';panel.locator('[data-art-setting=dockCards]').uncheck();assert shell.get_attribute('data-card-dock')=='false';panel.locator('[data-art-setting=dockCards]').check();panel.locator('[data-art-setting=staging]').select_option('auto');assert stage.locator('.native-dialogue').count()==1
   panel.locator('[data-art-tab=effects]').click();panel.locator('[data-stage-tab=actors]').click();panel.locator('[data-art-setting=actors]').uncheck();assert visible()==1;assert layer.locator('[data-active=true]').count()==1;panel.locator('[data-art-setting=actors]').check();assert visible()==2

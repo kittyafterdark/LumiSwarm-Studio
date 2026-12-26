@@ -1,4 +1,4 @@
-# Theater Art Direction · Alpha.13.2
+# Theater Art Direction
 
 Open Story Theater → Settings → Theater Atelier. The original look remains the default. The editor previews a draft in the active stage; use Apply presentation to persist it. Closing without applying discards the draft. The visual picker samples the currently available rendered content; preview types without a captured example use a fallback.
 
@@ -13,11 +13,17 @@ Open Story Theater → Settings → Theater Atelier. The original look remains t
 | Ephemera | washi-scrapbook | Journal, taped photos and page transition |
 | Frosted Reverie | overlap-materia | Floating translucent composition, petals |
 | Critical Hit | persona-comic | Bold diagonal graphic composition, slash transition |
-| Ren’ai | vn-hero | Classic VN stage and grounded dialogue |
+| Ren’ai | vn-hero | Twilight visual novel, in-flow speaker and scene, rose-edged reading panel |
+| Redline | comic-establishing-redux | High-contrast screen print, offset cutout, angular captions |
+| Low Tide | rainbound-platform | Weathered transcript, amber ink, evidence photos and dust |
+
+On wide stages, Low Tide places a transcript opposite a lone speaker. Multiple speakers or widths below 800px use the lower stage. Redline offsets dialogue opposite the speaker on wide stages. Ren’ai keeps a centered, low reading surface. Long text scrolls with the stage. Choose **Cast → Override: preset card** to match the thumbnails, or keep the original cards.
+
+**Offline design contract:** after `npm run build`, run `node scripts/build-theater-lab.mjs` and open `artifacts/theater-lab.html`. The responsive file contains the compiled player, existing fixture artwork and a memory-only demo host. Try normal, long, missing-backdrop and empty sequences. No installation, account, persistent preferences or live commands.
 
 ## Editor
 
-- **Looks:** nine built-in options, including Original; preview narration, Cast, CG or HTML. Switching looks preserves explicit overrides.
+- **Looks:** eleven built-in options, including Original; preview narration, Cast, CG or HTML. Switching looks preserves explicit overrides.
 - **Cast:** keep original cards (default), override with the preset recommendation, or choose another Atelier card. The override is local to playback. It re-renders available actor and dialogue data through the existing renderer, retaining identity, authored text/inline colors, expression, side, crop and compatible transforms. Template-specific decorations are not transplanted. Missing inputs fall back to the original card. Ghost Protocol's extra monitor is available with its recommended comms card; Stagecraft can replace it with a labeled last-seen portrait, not an inferred addressee.
 - **Scenic sizing:** viewport fitting compensates for enlarged scenic labels and dialogue furniture independently of actor scale; overlapping expressive bubbles retain their normal geometry. The Cast tab has separate 60–140% dialogue and scene-label controls. Seamless scenery removes the embedded background on compatible world stages; not all card types support it.
 - **Tokens:** palette (five editable colors), host palette option, font family, narration size, reading width, material radius/opacity, scene dimming/blur, independent narration layout, HTML surround, CG frame and transition. Host palette uses available supported six-digit hex tokens, falling back to the chosen palette for other formats. Authored colors and inner HTML styling retain priority. These controls affect Theater and supported card surfaces rather than arbitrary template CSS. Existing text reveal speed and playback settings remain available in the normal Settings panel.

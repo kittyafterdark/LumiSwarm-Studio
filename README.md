@@ -261,11 +261,13 @@ Pocket inline cards retain their visual state in Theater's read-only shadow proj
 
 ### Art direction & Theater Atelier
 
-Choose from nine built-in looks, including the original Theater. Each has its own visual language for narration, dialogue, CGs and navigation. Preview the four screen types, adjust tokens, save custom looks, and apply them globally or to an individual conversation.
+Choose from eleven built-in looks, including the original Theater. Each has its own visual language for narration, dialogue, CGs and navigation. Preview the four screen types, adjust tokens, save custom looks, and apply them globally or to an individual conversation.
 
 | Look | Style |
 | --- | --- |
-| Ren’ai | Classic visual novel, independent sprites and grounded dialogue |
+| Ren’ai | Twilight visual novel, rose trim, independent sprites and a low dialogue panel |
+| Redline | Scarlet cut-paper captions, ink outlines and slash cuts |
+| Low Tide | Weathered harbor noir, serif transcripts and evidence prints |
 | Celluloid | Film framing, intertitles and restrained subtitles |
 | Paper Riot | Manga panels, ink and halftones |
 | Velvet Requiem | Ornamental theatrical folio |

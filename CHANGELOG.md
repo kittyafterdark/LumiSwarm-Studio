@@ -1,3 +1,8 @@
+## Unreleased
+
+- Keep Close and Got it visible in What’s new on scaled phones, in landscape and above a shortened viewport.
+- Rework Ren’ai’s dialogue and narration. Add Redline and Low Tide to Story Theater → Settings → Look.
+
 ## 2.1.0 - A place for every setting
 
 - Group workspace switches, automation and storage in General; keep parser, protocol and finishing recipes in Inline Art. Update Academy navigation and add component selection practice.
