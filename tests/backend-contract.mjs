@@ -868,6 +868,22 @@ async function request(type, extra = {}) {
   return response.payload
 }
 
+// A paused expression set remains cancelled across subsequent activity requests.
+{
+  const jobs = "cast-genesis-jobs.json"
+  userFiles.set(jobs, [{ id: "paused-expression-set", groupId: "crew", key: "mina", status: "error", completed: 3 }])
+  try {
+    await request("cancel_remaining_studio_jobs")
+    const saved = userFiles.get(jobs)[0]
+    assert.equal(saved.status, "cancelled")
+    assert.equal(saved.completed, 3)
+    const activity = await request("list_cast_genesis_activity")
+    assert.equal(activity.data[0].status, "cancelled")
+  } finally {
+    userFiles.delete(jobs)
+  }
+}
+
 // Verify the notice RPC is registered in the compiled worker and is idempotent.
 {
   const first=await request('get_studio_update_notice');

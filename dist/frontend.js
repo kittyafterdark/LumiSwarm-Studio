@@ -739,7 +739,9 @@ const EXPRESSION_SPREAD = [
         "narrowed eyes, one eyebrow lifted, tight mouth"
     ]
 ];
-const EXPRESSION_CUSTOM_LIMIT = 24;
+const EXPRESSION_CUSTOM_LIMIT = 256;
+const EXPRESSION_BANK_LIMIT = 1000;
+const EXPRESSION_PACK_LIMIT = EXPRESSION_SPREAD.length + EXPRESSION_CUSTOM_LIMIT;
 const EXPRESSION_DEFAULT_RECIPE = {
     width: 768,
     height: 768,
@@ -752,7 +754,7 @@ function cleanStudioExpressionBank(value) {
     if (!Array.isArray(value)) return [];
     const bank = new Map();
     const builtIns = new Set(EXPRESSION_SPREAD.map(([label])=>label));
-    for (const raw of value.slice(0, 150)){
+    for (const raw of value.slice(0, EXPRESSION_BANK_LIMIT)){
         const data = recipeRecord(raw);
         const label = cleanExpressionLabel(data.label);
         if (!label || builtIns.has(label.toLowerCase()) || typeof data.direction !== "string") continue;
@@ -808,7 +810,7 @@ function cleanExpressionWorkshop(value) {
 function expressionAlternateLabel(label, existing) {
     const base = castExpressionKey(label).toLowerCase().replace(/-alt-\d+$/, "").slice(0, 32);
     const used = new Set(existing.map((s)=>castExpressionKey(s).toLowerCase()));
-    for(let i = 1; i <= 64; i++){
+    for(let i = 1; i <= EXPRESSION_CUSTOM_LIMIT; i++){
         const candidate = `${base}-alt-${i}`;
         if (!used.has(candidate)) return candidate;
     }
@@ -1634,7 +1636,8 @@ function castAtmosphereVisual(key, settings, nativeLighting = false) {
     };
 }
 const CAST_WARDROBE_LIMIT = 12;
-const CAST_WARDROBE_ASSET_LIMIT = CAST_WARDROBE_LIMIT * 64;
+const CAST_EXPRESSION_LIMIT = 512;
+const CAST_WARDROBE_ASSET_LIMIT = CAST_WARDROBE_LIMIT * CAST_EXPRESSION_LIMIT;
 function cleanCastCardOverride(value) {
     const raw = recipeRecord(value), memberId = castKey(raw.memberId);
     if (!memberId) return null;
@@ -1755,7 +1758,7 @@ function cleanCastWardrobes(value, member) {
         const key = castKey(item?.key).toLowerCase();
         if (!key || rows.some((row)=>row.key === key)) continue;
         const slots = Object.create(null);
-        for (const [label, asset] of Object.entries(recipeRecord(item.slots)).slice(0, 64)){
+        for (const [label, asset] of Object.entries(recipeRecord(item.slots)).slice(0, CAST_EXPRESSION_LIMIT)){
             const slot = castKey(label).toLowerCase(), id = castKey(asset).toLowerCase();
             if (slot && id && Object.hasOwn(member.images, id) && !used.has(id) && !Object.hasOwn(slots, slot)) {
                 slots[slot] = id;
@@ -1872,7 +1875,7 @@ function castMergeWardrobe(member, key, updated) {
     const wardrobes = castWardrobes(member), wardrobe = wardrobes.find((item)=>item.key === key);
     if (!wardrobe || !castWardrobeAvailable(member, wardrobe)) throw new Error("That wardrobe was removed, hidden or archived while the workshop was open.");
     const entries = Object.entries(updated.images);
-    if (entries.length > 64) throw new Error("A wardrobe can hold up to 64 expressions.");
+    if (entries.length > CAST_EXPRESSION_LIMIT) throw new Error(`A wardrobe can hold up to ${CAST_EXPRESSION_LIMIT} expressions.`);
     const images = Object.assign(Object.create(null), member.images);
     const slots = Object.create(null);
     const reserved = new Set(Object.keys(images));
@@ -1908,7 +1911,7 @@ function castMoveWardrobeAssets(member, source, dest, moves) {
     const rows = castWardrobes(member), from = rows.find((row)=>row.key === source), to = rows.find((row)=>row.key === dest);
     if (!from || !to || !castWardrobeAvailable(member, from) || !castWardrobeAvailable(member, to) || from === to) throw new Error("Choose a different wardrobe.");
     const entries = Object.entries(moves), names = new Set();
-    if (!entries.length || Object.keys(to.slots).length + entries.length > 64) throw new Error("Select expressions within the destination's 64-slot limit.");
+    if (!entries.length || Object.keys(to.slots).length + entries.length > CAST_EXPRESSION_LIMIT) throw new Error(`Select expressions within the destination's ${CAST_EXPRESSION_LIMIT}-slot limit.`);
     for (const [label, newLabel] of entries){
         if (!from.slots[label] || !castKey(newLabel) || Object.hasOwn(to.slots, newLabel) || names.has(newLabel)) throw new Error("Expression names must be unique in the destination wardrobe.");
         names.add(newLabel);
@@ -1984,7 +1987,7 @@ function cleanCastLibrary(value) {
         const prefix = castKey(item.prefix);
         if (!prefix || !detached && members.some((member)=>member.groupId === item.groupId && member.prefix.toLowerCase() === prefix.toLowerCase())) continue;
         const images = Object.create(null);
-        for (const [label, image] of Object.entries(recipeRecord(item.images)).slice(0, Array.isArray(item.wardrobes) ? CAST_WARDROBE_ASSET_LIMIT : 64)){
+        for (const [label, image] of Object.entries(recipeRecord(item.images)).slice(0, Array.isArray(item.wardrobes) ? CAST_WARDROBE_ASSET_LIMIT : CAST_EXPRESSION_LIMIT)){
             const record = recipeRecord(image), key = castExpressionKey(label).toLowerCase();
             if (castKey(key) && castKey(record.id)) images[key] = {
                 id: record.id,
@@ -8540,7 +8543,7 @@ class CastBackgroundActivityTracker {
                 ...raw,
                 kind: "genesis",
                 genesisState: raw.status,
-                status: raw.status === "ready" ? "ready" : [
+                status: raw.status === "cancelled" ? "discarded" : raw.status === "ready" ? "ready" : [
                     "queued",
                     "review"
                 ].includes(raw.status) ? "queued" : [
@@ -8562,7 +8565,7 @@ class CastBackgroundActivityTracker {
                 value.groupId,
                 value.key
             ]);
-            if (snapshot && this.seen.has(id)) continue;
+            if (snapshot && this.seen.has(id) && value.status !== "discarded") continue;
             if (!snapshot) {
                 this.seen.add(id);
                 if (this.seen.size > 512) this.seen.delete(this.seen.values().next().value);
@@ -8600,7 +8603,8 @@ class CastBackgroundActivityTracker {
             } else {
                 this.jobs.delete(id);
                 if (job.status === "ready" && this.dismissed.get(id) === this.receipt(job)) continue;
-                this.last = job.status === "discarded" ? null : job;
+                if (job.status !== "discarded") this.last = job;
+                else if (this.last && this.identity(this.last) === id) this.last = null;
             }
         }
         return true;
@@ -13225,7 +13229,7 @@ async function unpackExpressionImages(files) {
                 8
             ].includes(method) || packed === 0xffffffff || size === 0xffffffff || size > 15 * 1024 * 1024) throw new Error("Unsupported or oversized expression ZIP entry: " + basename);
             total += size;
-            if (total > 120 * 1024 * 1024 || collected.length >= 64) throw new Error("Expression pack exceeds 64 images or 120 MB uncompressed.");
+            if (total > 120 * 1024 * 1024 || collected.length >= EXPRESSION_PACK_LIMIT) throw new Error(`Expression pack exceeds ${EXPRESSION_PACK_LIMIT} images or 120 MB uncompressed.`);
             if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) throw new Error("Expression ZIP contains an invalid image record.");
             const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
             if (start + packed > bytes.length) throw new Error("Expression ZIP image data extends beyond the archive.");
@@ -13260,7 +13264,7 @@ async function unpackExpressionImages(files) {
             }));
         }
     }
-    if (collected.length > 64) throw new Error("Select no more than 64 images per pack.");
+    if (collected.length > EXPRESSION_PACK_LIMIT) throw new Error(`Select no more than ${EXPRESSION_PACK_LIMIT} images per pack.`);
     return collected;
 }
 const EXPRESSION_BG_MODEL = "birefnet.safetensors";
@@ -13923,7 +13927,7 @@ function openCharacterExpressions(root, options) {
         const entry = bank.find((item)=>item.label.toLowerCase() === label.toLowerCase());
         if (entry) entry.direction = direction.slice(0, EXPRESSION_DIRECTION_LIMIT);
         else {
-            if (bank.length >= 150) return null;
+            if (bank.length >= EXPRESSION_BANK_LIMIT) return null;
             bank.push({
                 id: bankId(),
                 label,
@@ -14177,10 +14181,10 @@ function openCharacterExpressions(root, options) {
             void file.text().then((text)=>{
                 const parsed = JSON.parse(text);
                 const record = parsed && typeof parsed === "object" ? parsed : {};
-                if (record.format !== "lumiswarm-expression-bank-v1" || !Array.isArray(record.expressions) || record.expressions.length > 150) throw new Error("Invalid expression bank format.");
+                if (record.format !== "lumiswarm-expression-bank-v1" || !Array.isArray(record.expressions) || record.expressions.length > EXPRESSION_BANK_LIMIT) throw new Error("Invalid expression bank format.");
                 const entries = cleanStudioExpressionBank(record.expressions);
                 if (entries.length !== record.expressions.length) throw new Error("One or more template names are invalid or duplicated.");
-                if (bank.length + entries.filter((item)=>!bank.some((existing)=>existing.label.toLowerCase() === item.label.toLowerCase())).length > 150) throw new Error("Bank limit of 150 templates exceeded.");
+                if (bank.length + entries.filter((item)=>!bank.some((existing)=>existing.label.toLowerCase() === item.label.toLowerCase())).length > EXPRESSION_BANK_LIMIT) throw new Error(`Bank limit of ${EXPRESSION_BANK_LIMIT} templates exceeded.`);
                 for (const item of entries)upsertBank(item.label, item.direction);
                 saveBank();
                 paint();
@@ -15203,6 +15207,7 @@ function openCharacterExpressions(root, options) {
                     row.state = undefined;
                     completed++;
                 } catch (error) {
+                    if (error instanceof Error && error.name === "AbortError") activeRun?.controller.abort();
                     if (signal.aborted) {
                         if (!(error instanceof Error && error.name === "AbortError")) stopError = error instanceof Error ? error.message : String(error);
                         break;
@@ -19380,16 +19385,17 @@ class StudioCastWorkspace {
             ].map(([key, name])=>`<button role="tab" id="ss-cast-tab-${key}" data-cast-action="member-tab" data-tab="${key}" aria-selected="${state.tab === key}" aria-controls="ss-cast-member-content" tabindex="${state.tab === key ? '0' : '-1'}">${name}</button>`).join('')}</div><div id="ss-cast-member-content" role="tabpanel" aria-labelledby="ss-cast-tab-${state.tab}">${state.tab === 'identity' ? identityView(m) : state.tab === 'presentation' ? presentationView(c, m) : expressionsView(m)}</div></section>` : `<section class="empty workspace-empty"><span class="empty-stamp">${I('people')}</span><h2>Who’s joining the story?</h2><p>Add a character, a persona, or someone who exists only in your imagination. They don’t need a character card.</p>${button('Add your first member', 'new-member', 'primary', 'plus')}</section>`}</div>${footer()}`;
         }
         function memberGenesisJob(m) {
-            return [
+            const job = [
                 ...genesisJobs.values()
             ].filter((job)=>job.groupId === m.groupId && (job.memberId ? job.memberId === m.id : String(job.key).toLowerCase() === String(m.tag).toLowerCase())).sort((a, b)=>Number(b.updatedAt || 0) - Number(a.updatedAt || 0))[0];
+            return job?.status === "cancelled" ? undefined : job;
         }
         function genesisSlotKeys(job) {
             if (!job) return [];
             const keys = Array.isArray(job.slots) ? job.slots : (job.settings?.pipeline === "full" ? EXPRESSION_SPREAD : EXPRESSION_BASICS).map(([key])=>key);
             return [
                 ...new Set(keys.filter((key)=>typeof key === "string" && Boolean(castKey(key))))
-            ].slice(0, 64);
+            ].slice(0, CAST_EXPRESSION_LIMIT);
         }
         function memberGenesisSummary(m, job) {
             if (!job) return "";
@@ -20112,7 +20118,10 @@ class StudioCastWorkspace {
                 const total = Math.max(1, Number(job.total) || 1), done = Math.max(0, Math.min(total, Number(job.completed) || 0));
                 const member = currentCast()?.members.find((item)=>item.id === job.memberId);
                 const stage = review ? "Review design" : retry ? job.status === "interrupted" ? "Interrupted · safe to resume" : job.status === "stopped" ? "Stopped" : "Needs attention" : job.status === "ready" ? "Expressions ready" : job.stage || "Queued";
-                const actions = `${member ? button("Open member", "genesis-member", "small", "arrow", `data-id="${E(member.id)}"`) : ""}${review ? button("Approve design", "genesis-control", "small primary", "check", `data-id="${E(job.id)}" data-job-action="approve"`) : ""}${active || review ? button("Stop", "genesis-control", "small", "close", `data-id="${E(job.id)}" data-job-action="stop"`) : ""}${retry ? button("Resume", "genesis-control", "small primary", "reset", `data-id="${E(job.id)}" data-job-action="retry"`) : ""}`;
+                const actions = `${member ? button("Open member", "genesis-member", "small", "arrow", `data-id="${E(member.id)}"`) : ""}${review ? button("Approve design", "genesis-control", "small primary", "check", `data-id="${E(job.id)}" data-job-action="approve"`) : ""}${active || review ? button("Stop", "genesis-control", "small", "close", `data-id="${E(job.id)}" data-job-action="stop"`) : ""}${![
+                    "ready",
+                    "cancelled"
+                ].includes(job.status) ? button("Cancel expression set", "genesis-control", "small", "close", `data-id="${E(job.id)}" data-job-action="cancel"`) : ""}${retry ? button("Resume", "genesis-control", "small primary", "reset", `data-id="${E(job.id)}" data-job-action="retry"`) : ""}`;
                 return `<article class="cast-genesis-job" data-job-status="${E(job.status)}"><div class="cast-genesis-job-head">${member ? portrait(member) : `<span class="cast-genesis-job-mark">${I("people")}</span>`}<div class="grow"><strong>${E(job.name || job.key)}</strong><small>${E(stage)}${job.slot ? ` · ${E(job.slot)}` : ""}</small></div><span class="cast-genesis-job-count">${done}/${total}</span></div><progress max="${total}" value="${done}" aria-label="Completed expressions"></progress>${active && job.totalSteps ? `<small class="hint">Current pass · ${Math.max(0, Number(job.step) || 0)}/${Math.max(0, Number(job.totalSteps) || 0)}</small>` : ""}${review ? `<div class="cast-genesis-review"><label class="field">Proposed appearance<textarea readonly rows="5">${E(job.prompt)}</textarea></label></div>` : ""}${job.error ? `<p class="hint" role="status">${E(job.error)}</p>` : ""}${Array.isArray(job.warnings) && job.warnings.length ? `<p class="hint">${job.warnings.length} cleanup warning${job.warnings.length === 1 ? "" : "s"}. Intermediates may remain in Output Library.</p>` : ""}${actions ? `<div class="cast-genesis-job-actions">${actions}</div>` : ""}</article>`;
             }).join("");
         }
@@ -23628,6 +23637,12 @@ are removed when CSS is applied.</pre>
                     </div>
                     <div class="ss-settings-panel ss-provider-diagnostics" data-settings-panel="diagnostics" hidden>
                       <section class="ss-config-section">
+                        <div class="ss-config-section-head"><strong>Studio jobs</strong></div>
+                        <div class="ss-diagnostic-tools"><button type="button" class="ss-button ss-button-danger" data-action="cancel-remaining-jobs">Cancel all remaining jobs</button></div>
+                        <p class="ss-muted ss-tiny">Stops queued and active Studio generation for your account. Saved images are kept.</p>
+                        <p class="ss-muted ss-tiny" data-role="diagnostic-cancel-status" role="status"></p>
+                      </section>
+                      <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Provider timing</strong><span>Studio + native provider timings · no host log files</span></div>
                         <p class="ss-muted ss-tiny">Capture continues while Studio is closed. Up to 1,000 recent account-scoped events are kept in memory until the extension restarts. Export before restarting. No prompts, preview images or error bodies are captured; raw traces include internal IDs and slot names.</p>
                         <div class="ss-diagnostic-tools"><button type="button" class="ss-button" data-action="diagnostic-refresh">Refresh</button><button type="button" class="ss-button" data-action="diagnostic-live" aria-pressed="true">Pause live view</button><button type="button" class="ss-button" data-action="diagnostic-copy" disabled>Copy trace</button><button type="button" class="ss-button ss-button-primary" data-action="diagnostic-export" disabled>Save trace</button></div>
@@ -23884,6 +23899,7 @@ are removed when CSS is applied.</pre>
                 <img data-role="background-preview" alt="Cast background preview" hidden />
                 <span class="ss-background-activity-icon">${LANDSCAPE_ICON}</span>
                 <div class="ss-background-activity-copy"><strong data-role="background-label" role="status"></strong><small data-role="background-detail"></small><progress data-role="background-progress" max="100"></progress></div>
+                <button type="button" class="ss-button ss-button-danger ss-background-retry" data-action="cancel-genesis-activity" hidden>Cancel set</button>
                 <button type="button" class="ss-button ss-background-retry" data-action="retry-background-activity" hidden>Retry</button>
                 <button type="button" class="ss-icon-button" data-action="dismiss-background-ready" aria-label="Dismiss Cast ready notification" title="Dismiss notification" hidden>×</button>
               </div>
@@ -24890,6 +24906,10 @@ are removed when CSS is applied.</pre>
                 void this.saveNativePrompts(action === "save-native-character");
                 return;
             }
+            if (action === "cancel-genesis-activity") {
+                void this.cancelGenesisActivity();
+                return;
+            }
             if (action === "retry-background-activity") {
                 this.retryBackgroundActivity();
                 return;
@@ -24976,6 +24996,10 @@ are removed when CSS is applied.</pre>
             if (action === "close-settings") this.closeConfigPopover();
             if (action === "settings-tab") this.setSettingsTab(button.dataset.settingsTab || "general");
             if (action === "open-inline-settings") this.setSettingsTab("generation");
+            if (action === "cancel-remaining-jobs") {
+                void this.cancelRemainingJobs();
+                return;
+            }
             if (action === "diagnostic-refresh") this.refreshDiagnostics();
             if (action === "diagnostic-live") {
                 this.diagnosticLive = !this.diagnosticLive;
@@ -25582,6 +25606,31 @@ are removed when CSS is applied.</pre>
             this.renderBackgroundActivity();
         }
     }
+    async cancelGenesisActivity() {
+        const { job } = this.backgroundActivity.current();
+        const button = this.get('[data-action="cancel-genesis-activity"]');
+        if (button.disabled || job?.kind !== "genesis" || !job.runId || job.status === "ready") return;
+        button.disabled = true;
+        button.textContent = "Cancelling…";
+        try {
+            await this.editRequest("control_cast_genesis_job", {
+                id: job.runId,
+                action: "cancel"
+            }, undefined, undefined, 15_000);
+        } catch (error) {
+            this.backgroundRetryIdentity = JSON.stringify([
+                job.kind,
+                job.groupId,
+                job.key,
+                job.runId
+            ]);
+            this.backgroundRetryError = error instanceof Error ? error.message : String(error);
+            this.renderBackgroundActivity();
+        } finally{
+            button.disabled = false;
+            button.textContent = "Cancel set";
+        }
+    }
     renderBackgroundActivity() {
         const surface = this.get('[data-role="background-activity"]');
         const { job, label, detail, progress } = this.backgroundActivity.current();
@@ -25589,6 +25638,7 @@ are removed when CSS is applied.</pre>
         if (!job) return;
         surface.dataset.state = job.status;
         const retry = this.get('[data-action="retry-background-activity"]');
+        this.get('[data-action="cancel-genesis-activity"]').hidden = job.kind !== "genesis" || job.status === "ready" || !job.runId;
         retry.hidden = job.status !== "error" || !job.retryable || !job.runId;
         retry.disabled = Boolean(this.backgroundRetryRequest);
         retry.textContent = retry.disabled ? "Retrying…" : "Retry";
@@ -25601,7 +25651,7 @@ are removed when CSS is applied.</pre>
             job.key,
             job.runId
         ]);
-        const text = job.status === "error" && identity === this.backgroundRetryIdentity && this.backgroundRetryError ? `${detail} · ${this.backgroundRetryError}` : detail;
+        const text = identity === this.backgroundRetryIdentity && this.backgroundRetryError ? `${detail} · ${this.backgroundRetryError}` : detail;
         caption.textContent = text;
         caption.title = text;
         const image = this.get('[data-role="background-preview"]');
@@ -27633,6 +27683,22 @@ are removed when CSS is applied.</pre>
         } finally{
             this.inlineRecipeLoading = false;
             if (!this.disposed) this.renderInlineRecipeChoices();
+        }
+    }
+    async cancelRemainingJobs() {
+        const button = this.get('[data-action="cancel-remaining-jobs"]');
+        const status = this.get('[data-role="diagnostic-cancel-status"]');
+        if (button.disabled) return;
+        button.disabled = true;
+        status.textContent = "Cancelling Studio jobs…";
+        try {
+            await this.editRequest("cancel_remaining_studio_jobs", {}, undefined, undefined, 30_000);
+            status.textContent = "Studio jobs cancelled. Provider-side cancellation depends on the connection.";
+            this.refreshDiagnostics();
+        } catch (error) {
+            status.textContent = error instanceof Error ? error.message : String(error);
+        } finally{
+            button.disabled = false;
         }
     }
     diagnosticStatus(text) {

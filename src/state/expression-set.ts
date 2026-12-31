@@ -25,7 +25,9 @@ const EXPRESSION_SPREAD = [
   ["suspicion", "narrowed eyes, one eyebrow lifted, tight mouth"],
 ] as const
 
-const EXPRESSION_CUSTOM_LIMIT = 24
+const EXPRESSION_CUSTOM_LIMIT = 256
+const EXPRESSION_BANK_LIMIT = 1000
+const EXPRESSION_PACK_LIMIT = EXPRESSION_SPREAD.length + EXPRESSION_CUSTOM_LIMIT
 const EXPRESSION_DEFAULT_RECIPE = { width: 768, height: 768, steps: 24 }
 const EXPRESSION_DEFAULT_PREFIX = "solo, head and shoulders portrait, facing viewer, plain background"
 const EXPRESSION_PROMPT_LIMIT = 4000
@@ -52,7 +54,7 @@ function cleanStudioExpressionBank(value: unknown): StudioExpressionBankEntry[] 
   if (!Array.isArray(value)) return []
   const bank = new Map<string, StudioExpressionBankEntry>()
   const builtIns = new Set<string>(EXPRESSION_SPREAD.map(([label]) => label))
-  for (const raw of value.slice(0, 150)) {
+  for (const raw of value.slice(0, EXPRESSION_BANK_LIMIT)) {
     const data = recipeRecord(raw)
     const label = cleanExpressionLabel(data.label)
     if (!label || builtIns.has(label.toLowerCase()) || typeof data.direction !== "string") continue
@@ -88,7 +90,7 @@ function cleanExpressionWorkshop(value:unknown):StudioExpressionWorkshop {
 function expressionAlternateLabel(label:string, existing:string[]):string {
   const base=castExpressionKey(label).toLowerCase().replace(/-alt-\d+$/, "").slice(0,32)
   const used=new Set(existing.map(s=>castExpressionKey(s).toLowerCase()))
-  for(let i=1;i<=64;i++){const candidate=`${base}-alt-${i}`;if(!used.has(candidate))return candidate}
+  for(let i=1;i<=EXPRESSION_CUSTOM_LIMIT;i++){const candidate=`${base}-alt-${i}`;if(!used.has(candidate))return candidate}
   throw new Error("No alternate slots available.")
 }
 function cleanStudioExpressionSet(value: unknown): StudioExpressionSet {

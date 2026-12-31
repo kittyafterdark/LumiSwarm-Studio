@@ -753,7 +753,8 @@ const VISUAL_LORE_NAMESPACE = "swarm_studio_visuals"
 const STACK_PRESET_LIMIT = 40
 const PERSONA_VISUAL_PRESET_LIMIT = 80
 const GENERATION_RECORD_LIMIT = 100
-const OUTPUT_FOLDER_LIMIT = 80
+const OUTPUT_FOLDER_LIMIT = 1000
+const OUTPUT_FOLDER_IMAGE_LIMIT = 2000
 // Assistant messages may remain transient for a surprisingly long time after
 // generation ends, especially when several image tags finish together.
 const TAGGED_FINALIZE_RETRY_DELAYS_MS = [
@@ -2404,7 +2405,7 @@ function cleanOutputFolders(value: unknown): OutputFolder[] {
     return [{
       id,
       name,
-      imageIds: [...new Set(stringList(item.imageIds, 500))],
+      imageIds: [...new Set(stringList(item.imageIds, OUTPUT_FOLDER_IMAGE_LIMIT))],
       binding,
       updatedAt: Number(item.updatedAt) || Date.now(),
     }]
@@ -2434,7 +2435,7 @@ function cleanOutputFolders(value: unknown): OutputFolder[] {
       ...selected,
       id: `character:${characterId}`,
       name: bound?.name || selected.name,
-      imageIds: [...new Set(group.flatMap((candidate) => candidate.imageIds))].slice(0, 500),
+      imageIds: [...new Set(group.flatMap((candidate) => candidate.imageIds))].slice(0, OUTPUT_FOLDER_IMAGE_LIMIT),
       binding: bound?.binding || null,
       updatedAt: Math.max(...group.map((candidate) => candidate.updatedAt)),
     })
@@ -2554,6 +2555,7 @@ async function createOutputFolder(name: string, bindingType: string, userId?: st
   ) {
     throw new Error(`An output folder named “${cleanName}” already exists.`)
   }
+  if (folders.length >= OUTPUT_FOLDER_LIMIT) throw new Error("The Output Library has reached its folder limit.")
   folders.unshift({
     id: binding ? `character:${binding.characterId}` : await backendUuid(),
     name: cleanName,
@@ -2561,7 +2563,7 @@ async function createOutputFolder(name: string, bindingType: string, userId?: st
     binding,
     updatedAt: Date.now(),
   })
-  return persistOutputFolders(folders.slice(0, OUTPUT_FOLDER_LIMIT), userId)
+  return persistOutputFolders(folders, userId)
 }
 
 async function updateOutputFolderProfile(
@@ -2988,7 +2990,7 @@ async function setOutputsFavorite(
   if (!favorites) throw new Error("The Favorites folder could not be initialized.")
   const changed = new Set(cleanIds)
   favorites.imageIds = favorite
-    ? [...cleanIds, ...favorites.imageIds.filter((id) => !changed.has(id))].slice(0, 500)
+    ? [...cleanIds, ...favorites.imageIds.filter((id) => !changed.has(id))].slice(0, OUTPUT_FOLDER_IMAGE_LIMIT)
     : favorites.imageIds.filter((id) => !changed.has(id))
   favorites.updatedAt = Date.now()
   return persistOutputFolders(folders, userId)
@@ -5875,7 +5877,7 @@ async function ensureCharacterOutputFolder(
   if (folder.id === folderId && folder.name === characterName.slice(0, 80)) {
     folder.name = characterName.slice(0, 80)
   }
-  folder.imageIds = [imageId, ...folder.imageIds.filter((id) => id !== imageId)].slice(0, 500)
+  folder.imageIds = [imageId, ...folder.imageIds.filter((id) => id !== imageId)].slice(0, OUTPUT_FOLDER_IMAGE_LIMIT)
   folder.updatedAt = Date.now()
   await persistOutputFolders(folders, userId)
 }
@@ -6582,6 +6584,8 @@ async function runTaggedImageJob(
     job.prompt = asString(input.prompt)
     job.negativePrompt = asString(input.negativePrompt)
     job.ownerCharacterId = characterLayer.characterId
+    const latest = (await loadTaggedImageJobs(userId)).find(item => item.id === job.id)
+    if (latest?.status === "cancelled") return
     job.clientJobId = asString(input.clientJobId)
     job.generationInput = sanitizeStudioProfile({ input, recordHints: profile?.recordHints, updatedAt: Date.now() })?.input
     job.recordHints = asRecord(profile?.recordHints)
@@ -7915,7 +7919,7 @@ async function reserveCastBackgroundReceipt(source:string,userId?:string):Promis
 async function checkBackgroundCapacity(userId?:string):Promise<void> {
   const folders=await loadOutputFolders(userId),folder=folders.find(item=>item.id===CAST_BACKGROUND_FOLDER)
   if(folder?.binding)throw new Error("Background Assets must be an unbound output folder.")
-  if(folder ? folder.imageIds.length>=500 : folders.length>=OUTPUT_FOLDER_LIMIT)throw new Error("Background Assets is full. Free space in the Output Library before generating.")
+  if(folder ? folder.imageIds.length>=OUTPUT_FOLDER_IMAGE_LIMIT : folders.length>=OUTPUT_FOLDER_LIMIT)throw new Error("Background Assets is full. Free space in the Output Library before generating.")
 }
 async function archiveCastBackgroundAsset(imageId:string,userId?:string):Promise<void>{
   // Archive first: if the Cast was deleted or edited during generation the
@@ -8172,6 +8176,7 @@ async function saveGenesisJob(job:CastGenesisJob,userId?:string):Promise<void> {
   await withTaggedMessageFinalizeLock(genesisStorageLock(userId),async()=>{
     const rows=await readGenesisJobs(userId),index=rows.findIndex(item=>item.id===job.id)
     if(index<0)throw new Error("Genesis job no longer exists.")
+    if(rows[index].status==="cancelled")Object.assign(job,rows[index])
     rows[index]=structuredClone(job);await spindle.userStorage.setJson(GENESIS_FILE,rows,{userId})
   })
   spindle.sendToFrontend({type:"cast_genesis_job",data:publicGenesisJob(job,userId)},userId)
@@ -8418,12 +8423,20 @@ async function controlGenesisJob(id:string,action:string,userId?:string):Promise
   const job=(await readGenesisJobs(userId)).find(item=>item.id===id)
   if(!job)throw new Error("Genesis job not found.")
   const running=genesisRunning.get(genesisJobKey(userId,id))
+  if(action==="cancel"){
+    if(["ready","cancelled"].includes(job.status))return
+    running?.abort()
+    job.status="cancelled";job.stage="Cancelled";job.error="";job.slot=""
+    delete job.context
+    await saveGenesisJob(job,userId)
+    return
+  }
   if(action==="stop"){
     if(running){running.abort();return}
     if(job.status==="review"||genesisActive(job.status)){job.status="stopped";job.stage="Stopped";await saveGenesisJob(job,userId)}
     return
   }
-  if(running||job.status==="ready")throw new Error("This Genesis job is already running or complete.")
+  if(running||["ready","cancelled"].includes(job.status))throw new Error("This Genesis job is already running or complete.")
   if(job.memberId&&!(await readCastLibrary(userId)).members.some(member=>member.id===job.memberId&&member.groupId===job.groupId))throw new Error("The original member was removed. Start a new creation request instead.")
   if(action==="approve"&&job.status!=="review"||action==="retry"&&!(job.status==="error"||job.status==="stopped"||genesisActive(job.status)))throw new Error("This job cannot perform that action.")
   if(action!=="approve"&&action!=="retry")throw new Error("Unknown Genesis action.")
@@ -8841,7 +8854,7 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
       case "commit_cast_delivery_optimization": {
         const memberId=castKey(payload.memberId),wardrobeKey=castKey(payload.wardrobeKey)||"default"
         const entries=Array.isArray(payload.entries)?payload.entries:[]
-        if(!memberId||!entries.length||entries.length>64)throw new Error("Choose up to 64 saved expressions to optimize.")
+        if(!memberId||!entries.length||entries.length>CAST_EXPRESSION_LIMIT)throw new Error(`Choose up to ${CAST_EXPRESSION_LIMIT} saved expressions to optimize.`)
         const changes=entries.map((entry:any)=>({label:castKey(entry?.label),sourceId:castKey(entry?.sourceId),imageId:castKey(entry?.imageId)})) as {label:string;sourceId:string;imageId:string}[]
         if(changes.some(entry=>!entry.label||!entry.sourceId||!entry.imageId||entry.sourceId===entry.imageId)||new Set(changes.map(entry=>entry.label)).size!==changes.length)throw new Error("Invalid or duplicate optimization references.")
         await withTaggedMessageFinalizeLock(castLibraryLock(userId),async()=>{
@@ -8888,6 +8901,42 @@ async function handleMessage(payload: any, userId?: string): Promise<void> {
         traceProviderTiming(payload.accepted ? "inline-preview-cached" : "inline-preview-rejected", {
           attemptId, reason: payload.reason, previewCharacters: payload.previewCharacters,
         }, userId)
+        return
+      }
+      case "cancel_remaining_studio_jobs": {
+        if (!userId) throw new Error("This host did not supply an account scope.")
+        const prefix = generationKey(userId, "")
+        for (const [key, entry] of generationControllers) {
+          if (!key.startsWith(prefix) || savedTaggedAttempts.has(key)) continue
+          rememberStoppedGeneration(key)
+          entry.controller.abort()
+        }
+        for (const entries of [folderExpressionControllers, inlineUpscaleControllers]) {
+          for (const [key, controller] of entries) if (key.startsWith(prefix)) controller.abort()
+        }
+        for (const [key, job] of castBackgroundJobs) {
+          if (JSON.parse(key)[0] !== userId || !["queued", "generating"].includes(job.status)) continue
+          castBackgroundControllers.get(job)?.abort()
+          castBackgroundJobs.delete(key)
+          spindle.sendToFrontend({ type: "cast_background_job", data: { ...job, status: "discarded", retryable: false } }, userId)
+        }
+        await withTaggedMessageFinalizeLock("tagged-job-store:" + userId, async () => {
+          const rows = await loadTaggedImageJobs(userId)
+          const cancelled = rows.filter(job => ["queued", "generating"].includes(job.status)
+            && !savedTaggedAttempts.has(generationKey(userId, job.clientJobId)))
+          if (!cancelled.length) return
+          for (const job of cancelled) {
+            job.status = "cancelled"
+            job.error = "Generation stopped in Studio."
+            job.updatedAt = Date.now()
+          }
+          await persistTaggedImageJobs(rows, userId)
+          for (const job of cancelled) sendTaggedJobState(job, userId)
+        })
+        for (const job of await readGenesisJobs(userId)) {
+          if (!["ready", "cancelled"].includes(job.status)) await controlGenesisJob(job.id, "cancel", userId)
+        }
+        spindle.sendToFrontend({ type: "studio_jobs_cancelled", requestId, data: {} }, userId)
         return
       }
       case "read_studio_diagnostics": {

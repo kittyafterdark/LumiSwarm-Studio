@@ -1135,6 +1135,12 @@ are removed when CSS is applied.</pre>
                     </div>
                     <div class="ss-settings-panel ss-provider-diagnostics" data-settings-panel="diagnostics" hidden>
                       <section class="ss-config-section">
+                        <div class="ss-config-section-head"><strong>Studio jobs</strong></div>
+                        <div class="ss-diagnostic-tools"><button type="button" class="ss-button ss-button-danger" data-action="cancel-remaining-jobs">Cancel all remaining jobs</button></div>
+                        <p class="ss-muted ss-tiny">Stops queued and active Studio generation for your account. Saved images are kept.</p>
+                        <p class="ss-muted ss-tiny" data-role="diagnostic-cancel-status" role="status"></p>
+                      </section>
+                      <section class="ss-config-section">
                         <div class="ss-config-section-head"><strong>Provider timing</strong><span>Studio + native provider timings · no host log files</span></div>
                         <p class="ss-muted ss-tiny">Capture continues while Studio is closed. Up to 1,000 recent account-scoped events are kept in memory until the extension restarts. Export before restarting. No prompts, preview images or error bodies are captured; raw traces include internal IDs and slot names.</p>
                         <div class="ss-diagnostic-tools"><button type="button" class="ss-button" data-action="diagnostic-refresh">Refresh</button><button type="button" class="ss-button" data-action="diagnostic-live" aria-pressed="true">Pause live view</button><button type="button" class="ss-button" data-action="diagnostic-copy" disabled>Copy trace</button><button type="button" class="ss-button ss-button-primary" data-action="diagnostic-export" disabled>Save trace</button></div>
@@ -1391,6 +1397,7 @@ are removed when CSS is applied.</pre>
                 <img data-role="background-preview" alt="Cast background preview" hidden />
                 <span class="ss-background-activity-icon">${LANDSCAPE_ICON}</span>
                 <div class="ss-background-activity-copy"><strong data-role="background-label" role="status"></strong><small data-role="background-detail"></small><progress data-role="background-progress" max="100"></progress></div>
+                <button type="button" class="ss-button ss-button-danger ss-background-retry" data-action="cancel-genesis-activity" hidden>Cancel set</button>
                 <button type="button" class="ss-button ss-background-retry" data-action="retry-background-activity" hidden>Retry</button>
                 <button type="button" class="ss-icon-button" data-action="dismiss-background-ready" aria-label="Dismiss Cast ready notification" title="Dismiss notification" hidden>×</button>
               </div>
@@ -2338,6 +2345,7 @@ are removed when CSS is applied.</pre>
         return
       }
       if (action === "save-native-main" || action === "save-native-character") { void this.saveNativePrompts(action === "save-native-character"); return }
+      if (action === "cancel-genesis-activity") { void this.cancelGenesisActivity(); return }
       if (action === "retry-background-activity") { this.retryBackgroundActivity(); return }
       if (action === "dismiss-background-ready") { if(this.backgroundActivity.dismissReady()){this.renderBackgroundActivity();this.activity?.refreshBackgroundActivity()} return }
       if (action === "style-provenance") { this.toggleStyleProvenance(button); return }
@@ -2375,6 +2383,7 @@ are removed when CSS is applied.</pre>
       if (action === "close-settings") this.closeConfigPopover()
       if (action === "settings-tab") this.setSettingsTab(button.dataset.settingsTab || "general")
       if (action === "open-inline-settings") this.setSettingsTab("generation")
+      if (action === "cancel-remaining-jobs") { void this.cancelRemainingJobs(); return }
       if (action === "diagnostic-refresh") this.refreshDiagnostics()
       if (action === "diagnostic-live") {
         this.diagnosticLive = !this.diagnosticLive
@@ -2821,6 +2830,24 @@ are removed when CSS is applied.</pre>
     catch(error){window.clearTimeout(this.backgroundRetryTimer);this.backgroundRetryRequest="";this.backgroundRetryError=String(error);this.renderBackgroundActivity()}
   }
 
+  private async cancelGenesisActivity(): Promise<void> {
+    const { job } = this.backgroundActivity.current()
+    const button = this.get<HTMLButtonElement>('[data-action="cancel-genesis-activity"]')
+    if (button.disabled || job?.kind !== "genesis" || !job.runId || job.status === "ready") return
+    button.disabled = true
+    button.textContent = "Cancelling…"
+    try {
+      await this.editRequest("control_cast_genesis_job", { id: job.runId, action: "cancel" }, undefined, undefined, 15_000)
+    } catch (error) {
+      this.backgroundRetryIdentity = JSON.stringify([job.kind, job.groupId, job.key, job.runId])
+      this.backgroundRetryError = error instanceof Error ? error.message : String(error)
+      this.renderBackgroundActivity()
+    } finally {
+      button.disabled = false
+      button.textContent = "Cancel set"
+    }
+  }
+
   private renderBackgroundActivity(): void {
     const surface = this.get<HTMLElement>('[data-role="background-activity"]')
     const {job, label, detail, progress} = this.backgroundActivity.current()
@@ -2828,6 +2855,7 @@ are removed when CSS is applied.</pre>
     if (!job) return
     surface.dataset.state = job.status
     const retry=this.get<HTMLButtonElement>('[data-action="retry-background-activity"]')
+    this.get<HTMLButtonElement>('[data-action="cancel-genesis-activity"]').hidden = job.kind !== "genesis" || job.status === "ready" || !job.runId
     retry.hidden=job.status!=="error"||!job.retryable||!job.runId
     retry.disabled=Boolean(this.backgroundRetryRequest)
     retry.textContent=retry.disabled?"Retrying…":"Retry"
@@ -2835,7 +2863,7 @@ are removed when CSS is applied.</pre>
     this.get<HTMLElement>('[data-role="background-label"]').textContent = label
     const caption = this.get<HTMLElement>('[data-role="background-detail"]')
     const identity=JSON.stringify([job.kind||"background",job.groupId,job.key,job.runId])
-    const text=job.status==="error"&&identity===this.backgroundRetryIdentity&&this.backgroundRetryError?`${detail} · ${this.backgroundRetryError}`:detail
+    const text=identity===this.backgroundRetryIdentity&&this.backgroundRetryError?`${detail} · ${this.backgroundRetryError}`:detail
     caption.textContent = text; caption.title = text
     const image = this.get<HTMLImageElement>('[data-role="background-preview"]')
     const source = job.imageId ? `/api/v1/images/${encodeURIComponent(job.imageId)}` : job.preview
@@ -4824,6 +4852,23 @@ are removed when CSS is applied.</pre>
     catch{this.inlineRecipeChoices=null}
     finally{this.inlineRecipeLoading=false;if(!this.disposed)this.renderInlineRecipeChoices()}
   }
+  private async cancelRemainingJobs(): Promise<void> {
+    const button = this.get<HTMLButtonElement>('[data-action="cancel-remaining-jobs"]')
+    const status = this.get<HTMLElement>('[data-role="diagnostic-cancel-status"]')
+    if (button.disabled) return
+    button.disabled = true
+    status.textContent = "Cancelling Studio jobs…"
+    try {
+      await this.editRequest("cancel_remaining_studio_jobs", {}, undefined, undefined, 30_000)
+      status.textContent = "Studio jobs cancelled. Provider-side cancellation depends on the connection."
+      this.refreshDiagnostics()
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : String(error)
+    } finally {
+      button.disabled = false
+    }
+  }
+
   private diagnosticStatus(text: string): void {
     const el = this.root.querySelector('[data-role="diagnostic-status"]')
     if (el && el.textContent !== text) el.textContent = text

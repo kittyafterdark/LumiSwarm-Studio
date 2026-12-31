@@ -42,7 +42,7 @@ async function unpackExpressionImages(files: File[]): Promise<File[]> {
       if(!/\.(png|jpe?g|webp)$/i.test(basename)||filename.includes('__MACOSX'))continue
       if((flags&1)||![0,8].includes(method)||packed===0xffffffff||size===0xffffffff||size>15*1024*1024)throw new Error("Unsupported or oversized expression ZIP entry: "+basename)
       total+=size
-      if(total>120*1024*1024||collected.length>=64)throw new Error("Expression pack exceeds 64 images or 120 MB uncompressed.")
+      if(total>120*1024*1024||collected.length>=EXPRESSION_PACK_LIMIT)throw new Error(`Expression pack exceeds ${EXPRESSION_PACK_LIMIT} images or 120 MB uncompressed.`)
       if(local+30>bytes.length||view.getUint32(local,true)!==0x04034b50)throw new Error("Expression ZIP contains an invalid image record.")
       const start=local+30+view.getUint16(local+26,true)+view.getUint16(local+28,true)
       if(start+packed>bytes.length)throw new Error("Expression ZIP image data extends beyond the archive.")
@@ -71,7 +71,7 @@ async function unpackExpressionImages(files: File[]): Promise<File[]> {
       collected.push(new File([new Uint8Array(extracted).buffer],basename,{type:mime}))
     }
   }
-  if(collected.length>64)throw new Error("Select no more than 64 images per pack.")
+  if(collected.length>EXPRESSION_PACK_LIMIT)throw new Error(`Select no more than ${EXPRESSION_PACK_LIMIT} images per pack.`)
   return collected
 }
 
@@ -607,7 +607,7 @@ function openCharacterExpressions(
     const entry = bank.find(item => item.label.toLowerCase() === label.toLowerCase())
     if (entry) entry.direction = direction.slice(0, EXPRESSION_DIRECTION_LIMIT)
     else {
-      if (bank.length >= 150) return null
+      if (bank.length >= EXPRESSION_BANK_LIMIT) return null
       bank.push({ id: bankId(), label, direction: direction.slice(0, EXPRESSION_DIRECTION_LIMIT) })
     }
     saveBank()
@@ -815,10 +815,10 @@ function openCharacterExpressions(
       void file.text().then(text => {
         const parsed: unknown = JSON.parse(text)
         const record = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {}
-        if (record.format !== "lumiswarm-expression-bank-v1" || !Array.isArray(record.expressions) || record.expressions.length > 150) throw new Error("Invalid expression bank format.")
+        if (record.format !== "lumiswarm-expression-bank-v1" || !Array.isArray(record.expressions) || record.expressions.length > EXPRESSION_BANK_LIMIT) throw new Error("Invalid expression bank format.")
         const entries = cleanStudioExpressionBank(record.expressions)
         if (entries.length !== record.expressions.length) throw new Error("One or more template names are invalid or duplicated.")
-        if (bank.length + entries.filter(item => !bank.some(existing => existing.label.toLowerCase() === item.label.toLowerCase())).length > 150) throw new Error("Bank limit of 150 templates exceeded.")
+        if (bank.length + entries.filter(item => !bank.some(existing => existing.label.toLowerCase() === item.label.toLowerCase())).length > EXPRESSION_BANK_LIMIT) throw new Error(`Bank limit of ${EXPRESSION_BANK_LIMIT} templates exceeded.`)
         for (const item of entries) upsertBank(item.label, item.direction)
         saveBank()
         paint()
@@ -1388,6 +1388,7 @@ function openCharacterExpressions(
           row.state = undefined
           completed++
         } catch (error) {
+          if (error instanceof Error && error.name === "AbortError") activeRun?.controller.abort()
           if (signal.aborted) {
             if (!(error instanceof Error && error.name === "AbortError")) stopError = error instanceof Error ? error.message : String(error)
             break

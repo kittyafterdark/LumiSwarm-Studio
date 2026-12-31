@@ -133,7 +133,8 @@ interface StudioCastWardrobe {
   aliases: Record<string,string>
 }
 const CAST_WARDROBE_LIMIT=12
-const CAST_WARDROBE_ASSET_LIMIT=CAST_WARDROBE_LIMIT*64
+const CAST_EXPRESSION_LIMIT=512
+const CAST_WARDROBE_ASSET_LIMIT=CAST_WARDROBE_LIMIT*CAST_EXPRESSION_LIMIT
 interface StudioCastMember {
   // Membership IDs remain local to a cast; this optional key links shared identity.
   registryId?: string
@@ -267,7 +268,7 @@ function cleanCastWardrobes(value:unknown, member:Pick<StudioCastMember,"images"
     const key=castKey(item?.key).toLowerCase()
     if(!key||rows.some(row=>row.key===key))continue
     const slots=Object.create(null) as Record<string,string>
-    for(const [label,asset] of Object.entries(recipeRecord(item.slots)).slice(0,64)){
+    for(const [label,asset] of Object.entries(recipeRecord(item.slots)).slice(0,CAST_EXPRESSION_LIMIT)){
       const slot=castKey(label).toLowerCase(),id=castKey(asset).toLowerCase()
       if(slot&&id&&Object.hasOwn(member.images,id)&&!used.has(id)&&!Object.hasOwn(slots,slot)){slots[slot]=id;used.add(id)}
     }
@@ -328,7 +329,7 @@ function castMergeWardrobe(member:StudioCastMember,key:string,updated:StudioCast
   const wardrobes=castWardrobes(member),wardrobe=wardrobes.find(item=>item.key===key)
   if(!wardrobe||!castWardrobeAvailable(member,wardrobe))throw new Error("That wardrobe was removed, hidden or archived while the workshop was open.")
   const entries=Object.entries(updated.images)
-  if(entries.length>64)throw new Error("A wardrobe can hold up to 64 expressions.")
+  if(entries.length>CAST_EXPRESSION_LIMIT)throw new Error(`A wardrobe can hold up to ${CAST_EXPRESSION_LIMIT} expressions.`)
   const images=Object.assign(Object.create(null),member.images) as StudioCastMember["images"]
   const slots=Object.create(null) as Record<string,string>
   // Allocate against all old keys (even removed ones) during this operation.
@@ -354,7 +355,7 @@ function castMoveWardrobeAssets(member:StudioCastMember,source:string,dest:strin
   const rows=castWardrobes(member),from=rows.find(row=>row.key===source),to=rows.find(row=>row.key===dest)
   if(!from||!to||!castWardrobeAvailable(member,from)||!castWardrobeAvailable(member,to)||from===to)throw new Error("Choose a different wardrobe.")
   const entries=Object.entries(moves),names=new Set<string>()
-  if(!entries.length||Object.keys(to.slots).length+entries.length>64)throw new Error("Select expressions within the destination's 64-slot limit.")
+  if(!entries.length||Object.keys(to.slots).length+entries.length>CAST_EXPRESSION_LIMIT)throw new Error(`Select expressions within the destination's ${CAST_EXPRESSION_LIMIT}-slot limit.`)
   for(const [label,newLabel] of entries){
     if(!from.slots[label]||!castKey(newLabel)||Object.hasOwn(to.slots,newLabel)||names.has(newLabel))throw new Error("Expression names must be unique in the destination wardrobe.")
     names.add(newLabel)
@@ -392,7 +393,7 @@ function cleanCastLibrary(value: unknown): StudioCastLibrary {
     const prefix = castKey(item.prefix)
     if (!prefix || (!detached&&members.some(member => member.groupId === item.groupId && member.prefix.toLowerCase() === prefix.toLowerCase()))) continue
     const images = Object.create(null) as StudioCastMember["images"]
-    for (const [label, image] of Object.entries(recipeRecord(item.images)).slice(0, Array.isArray(item.wardrobes)?CAST_WARDROBE_ASSET_LIMIT:64)) {
+    for (const [label, image] of Object.entries(recipeRecord(item.images)).slice(0, Array.isArray(item.wardrobes)?CAST_WARDROBE_ASSET_LIMIT:CAST_EXPRESSION_LIMIT)) {
       const record = recipeRecord(image), key = castExpressionKey(label).toLowerCase()
       if (castKey(key) && castKey(record.id)) images[key] = { id: record.id, url: `/api/v1/images/${encodeURIComponent(record.id)}` }
     }

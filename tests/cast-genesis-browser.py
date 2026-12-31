@@ -96,6 +96,15 @@ with sync_playwright() as pw:
   if width in (1440,390):
    modal.locator('[data-genesis-jobs]').scroll_into_view_if_needed();page.screenshot(path=str(ROOT/f'test-results/genesis-ready-{width}.png'))
   # Shared nonblocking indicator tracks both categories; no ordinary image job is touched.
+  assert page.evaluate('''()=>{
+    const tracker = new t.CastBackgroundActivityTracker();
+    const set = {id:'paused-set',groupId:'crew',key:'mina',status:'error',completed:3,total:6};
+    tracker.accept({type:'cast_genesis_job',data:set});
+    if (tracker.current().label !== 'Cast production paused') return false;
+    tracker.accept({type:'cast_genesis_job',data:{...set,status:'cancelled'}});
+    tracker.accept({type:'cast_genesis_jobs_result',data:[{...set,status:'cancelled'}]});
+    return tracker.current().job === null;
+  }''')
   assert page.evaluate('''()=>{const tracker=new t.CastBackgroundActivityTracker();tracker.accept({type:'cast_genesis_job',data:{groupId:'crew',key:'mina',name:'Mina',status:'processing',stage:'Removing background',completed:2,total:6}});const a=tracker.current();tracker.accept({type:'cast_background_job',data:{groupId:'crew',key:'mina',status:'generating',step:2,totalSteps:8}});const b=tracker.current();tracker.accept({type:'cast_genesis_job',data:{groupId:'crew',key:'mina',status:'ready',completed:6,total:6}});const c=tracker.current();return a.label==='Removing background'&&a.detail.includes('2/6')&&b.count===2&&c.count===1&&c.label==='Rendering background'}''')
   modal.locator('[data-cast-action=genesis-member]').click();page.locator('.member-profile').get_by_text('Mina Ashido').wait_for()
   assert not errors,errors

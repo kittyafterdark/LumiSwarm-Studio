@@ -78,10 +78,10 @@ class CastBackgroundActivityTracker {
     if (!snapshot && !genesis && payload?.type !== "cast_background_job") return false
     for (const raw of snapshot ? (Array.isArray(payload.data) ? payload.data : []) : [payload.data]) {
       if (!raw) continue
-      const value = genesis ? {...raw,kind:"genesis",genesisState:raw.status,status:raw.status==="ready"?"ready":["queued","review"].includes(raw.status)?"queued":["designing","rendering","processing"].includes(raw.status)?"generating":"error"} : raw
+      const value = genesis ? {...raw,kind:"genesis",genesisState:raw.status,status:raw.status==="cancelled"?"discarded":raw.status==="ready"?"ready":["queued","review"].includes(raw.status)?"queued":["designing","rendering","processing"].includes(raw.status)?"generating":"error"} : raw
       if (!value || typeof value.groupId !== "string" || typeof value.key !== "string" || !["queued", "generating", "ready", "error", "review", "discarded"].includes(value.status)) continue
       const id = JSON.stringify([value.kind||"background", value.groupId, value.key])
-      if (snapshot && this.seen.has(id)) continue
+      if (snapshot && this.seen.has(id) && value.status !== "discarded") continue
       if (!snapshot) { this.seen.add(id); if (this.seen.size > 512) this.seen.delete(this.seen.values().next().value!) }
       const previous = this.jobs.get(id)
       const job: CastBackgroundActivity = { groupId: value.groupId, key: value.key, status: value.status,
@@ -92,7 +92,8 @@ class CastBackgroundActivityTracker {
       else {
         this.jobs.delete(id)
         if(job.status==="ready"&&this.dismissed.get(id)===this.receipt(job))continue
-        this.last = job.status === "discarded" ? null : job
+        if (job.status !== "discarded") this.last = job
+        else if (this.last && this.identity(this.last) === id) this.last = null
       }
     }
     return true
